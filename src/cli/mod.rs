@@ -215,6 +215,18 @@ enum Command {
         #[arg(long)]
         cancel_subagents: bool,
     },
+    /// Agent only: declare the run failed instead of working around an error
+    /// (missing access, broken git, unreachable service). The reason goes on
+    /// the thread and the task is parked as crashed, not auto-resumed. End the
+    /// reply right after it.
+    Fail {
+        task_id: String,
+        /// What failed and what the human must fix
+        reason: String,
+        /// Agent session ID
+        #[arg(long)]
+        session: Option<String>,
+    },
     /// Append context to a task.
     Context {
         task_id: String,
@@ -800,6 +812,7 @@ impl Command {
             | Command::Detach { task_id, .. }
             | Command::Done { task_id, .. }
             | Command::Edits { task_id, .. }
+            | Command::Fail { task_id, .. }
             | Command::Edit { task_id, .. }
             | Command::Integrate { task_id, .. }
             | Command::Move { task_id, .. }
@@ -1591,6 +1604,17 @@ fn dispatch(cli: Cli) -> Result<ExitCode> {
                 Ok(None) => eprintln!("Failed to complete task {task_id}"),
                 Err(err) => eprintln!("Error: {err}"),
             }
+        }
+        Command::Fail {
+            task_id,
+            reason,
+            session,
+        } => {
+            let session_id = env_session(session);
+            ops.fail_task(&task_id, &session_id, &reason)?;
+            println!(
+                "Task {task_id} failed: {reason}\nEnd your reply now; it will not be auto-resumed."
+            );
         }
         Command::Context {
             task_id,

@@ -1686,6 +1686,31 @@ impl Operations {
         self.stop_session(&session_id)
     }
 
+    /// Agent-declared failure: the agent hit an error it must not work around
+    /// (missing access, a broken tool, an unreachable service) and cannot ask
+    /// the human. Records `AGENT_FAILED` with the reason on the thread; when the
+    /// session exits, the task is parked as crashed instead of auto-resumed.
+    pub fn fail_task(&self, task_id: &str, session_id: &str, reason: &str) -> Result<Task> {
+        let reason = reason.trim();
+        if reason.is_empty() {
+            return Err(KanbanError::Invalid(
+                "a failure reason is required: say what failed and what the human must fix".into(),
+            ));
+        }
+        let Some(task) = self.get_task(task_id)? else {
+            return Err(KanbanError::Invalid(format!("Task {task_id} not found")));
+        };
+        self.require_current_agent_session(&task, session_id)?;
+        crate::core::runner_failure::record(
+            self.data_root(),
+            task_id,
+            crate::core::runner_failure::AGENT_FAILED,
+            reason,
+        )?;
+        self.get_task(task_id)?
+            .ok_or_else(|| KanbanError::Invalid(format!("Task {task_id} not found")))
+    }
+
     pub fn complete_task(
         &self,
         task_id: &str,
@@ -6266,6 +6291,21 @@ impl Operations {
             session_mgr.close_session(session_id)?;
             return Ok(AgentExitOutcome::Closed);
         };
+        if task.run_failure.as_deref() == Some(crate::core::runner_failure::AGENT_FAILED) {
+            // The agent declared `kanban fail`: resuming would only repeat it.
+            session_mgr.crash_session(session_id)?;
+            if task.is_subagent() {
+                self.fail_subagent(&task.id, "agent declared failure (see its thread)")?;
+            } else if let Ok(notifier) = self.notifier() {
+                notifier.stranded(
+                    &task.id,
+                    &task.title,
+                    "Agent declared failure (kanban fail); see the thread for the reason. \
+                     Fix the cause, then re-run or recover the task.",
+                );
+            }
+            return Ok(AgentExitOutcome::ResumeExhausted);
+        }
         if self.thread_manager()?.has_open_questions(&task.id)? {
             // Waiting for a human answer, not stranded.
             session_mgr.close_session(session_id)?;
