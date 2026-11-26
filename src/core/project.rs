@@ -574,12 +574,29 @@ fn read_project_file(path: &Path) -> Result<Option<ProjectFile>> {
 
 /// Store root: `$KANBAN_HOME` > `$XDG_DATA_HOME/kanban4ai` >
 /// `$HOME/.local/share/kanban4ai`.
+///
+/// A regular file at the resolved path is a retired-store marker (the live
+/// store moved): fail with its note instead of creating an empty store there.
 pub fn store_root() -> Result<PathBuf> {
-    resolve_store_root(
+    let root = resolve_store_root(
         std::env::var_os(STORE_ROOT_ENV),
         std::env::var_os(XDG_DATA_HOME_ENV),
         std::env::var_os(HOME_ENV),
-    )
+    )?;
+    check_store_marker(&root)?;
+    Ok(root)
+}
+
+fn check_store_marker(root: &Path) -> Result<()> {
+    if !fs::metadata(root).is_ok_and(|meta| meta.is_file()) {
+        return Ok(());
+    }
+    let note = fs::read_to_string(root).unwrap_or_default();
+    Err(KanbanError::Invalid(format!(
+        "the kanban store {} is a retired-store marker, not a store: {}",
+        root.display(),
+        note.trim()
+    )))
 }
 
 fn resolve_store_root(
@@ -686,6 +703,17 @@ mod tests {
         )
         .unwrap();
         assert_eq!(root, PathBuf::from("/tmp/store"));
+    }
+
+    #[test]
+    fn retired_store_marker_fails_loudly() {
+        let dir = tempfile::tempdir().unwrap();
+        assert!(check_store_marker(dir.path()).is_ok());
+        assert!(check_store_marker(&dir.path().join("missing")).is_ok());
+        let marker = dir.path().join("kanban4ai");
+        fs::write(&marker, "moved to /live/store\n").unwrap();
+        let err = check_store_marker(&marker).unwrap_err().to_string();
+        assert!(err.contains("retired-store marker") && err.contains("moved to /live/store"));
     }
 
     #[test]

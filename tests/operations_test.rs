@@ -1964,6 +1964,43 @@ fn auto_resume_budget_exhaustion_crashes_stranded_task() {
 }
 
 #[test]
+fn agent_declared_failure_crashes_instead_of_auto_resuming() {
+    let (dir, ops, recorder) = ops_with_recorder(true);
+    let task = ops.create_task(NewTask::titled("Git is down")).unwrap();
+    ops.take_task(&task.id, "ses-fail", true).unwrap().unwrap();
+    recorder.calls.lock().unwrap().clear();
+
+    assert!(
+        ops.fail_task(&task.id, "ses-other", "git push refused")
+            .is_err()
+    );
+    assert!(ops.fail_task(&task.id, "ses-fail", "  ").is_err());
+    let failed = ops
+        .fail_task(&task.id, "ses-fail", "git push refused: no credentials")
+        .unwrap();
+    assert_eq!(failed.run_failure.as_deref(), Some("AGENT_FAILED"));
+
+    let outcome = ops.reconcile_agent_exit(&task.id, "ses-fail", 0).unwrap();
+
+    assert_eq!(outcome, AgentExitOutcome::ResumeExhausted);
+    assert!(recorder.calls().is_empty());
+    assert_eq!(
+        SessionManager::new(dir.path()).session_state("ses-fail", 300),
+        Some(SessionState::Crashed)
+    );
+    let thread = ThreadManager::new(dir.path())
+        .unwrap()
+        .load(&task.id)
+        .unwrap();
+    assert!(
+        thread
+            .messages
+            .iter()
+            .any(|message| { message.body == "AGENT_FAILED — git push refused: no credentials" })
+    );
+}
+
+#[test]
 fn auto_resume_launch_failure_is_reported_and_crashes_new_session() {
     let (dir, setup_ops, _recorder) = ops_with_recorder(true);
     let task = setup_ops

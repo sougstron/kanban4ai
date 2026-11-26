@@ -10,10 +10,15 @@ use crate::core::thread::ThreadManager;
 /// while silence mode is on. The full rule is [`silence_mode_note`].
 fn clarification_line(task: &Task) -> String {
     if task.silence {
-        "- Silence mode: do not ask the human. Decide unclear points yourself and record each dispute with suggest (details below).\n".to_string()
+        format!(
+            "- Silence mode: do not ask the human. Decide unclear points yourself and record each dispute with suggest (details below).\n\
+- Errors are not ambiguity: if a required tool, access or service fails (git, network, credentials, permissions, a missing store or binary) and you cannot fix it within the task, do not work around it or fall back to stale copies, backups or old data. Stop with: \"$KANBAN_CMD\" fail {} <what failed and what the human must fix>\n",
+            task.id
+        )
     } else {
         format!(
-            "- Ask whenever clarification is needed with: \"$KANBAN_CMD\" ask {} <question> --agent\n",
+            "- Ask whenever clarification is needed with: \"$KANBAN_CMD\" ask {} <question> --agent\n\
+- If a required tool, access or service fails (git, network, credentials, permissions, a missing store or binary) and you cannot fix it within the task, ask instead of working around it or falling back to stale copies, backups or old data.\n",
             task.id
         )
     }
@@ -23,7 +28,7 @@ fn clarification_line(task: &Task) -> String {
 /// surrounding sentence names what an unfinished reply strands.
 fn long_wait_finish_clause(silence: bool) -> &'static str {
     if silence {
-        "the done command above, or kanban wait that declared waiting, or the waiting/detach command if you are waiting on a declared long-running result. Do not ask; a question is refused"
+        "the done command above, or kanban wait that declared waiting, or the waiting/detach command if you are waiting on a declared long-running result, or the fail command after an error you must not work around. Do not ask; a question is refused"
     } else {
         "the done command above, the ask command if you are blocked, or kanban wait that declared waiting, or the waiting/detach command if you are waiting on a declared long-running result"
     }

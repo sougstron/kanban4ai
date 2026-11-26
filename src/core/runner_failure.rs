@@ -11,6 +11,8 @@ pub const POWERED_OFF: &str = "RUN_NODE_POWERED_OFF";
 pub const UNREACHABLE: &str = "RUN_NODE_UNREACHABLE";
 pub const BACKEND_MISSING: &str = "RUNNER_BACKEND_MISSING";
 pub const REPO_MISSING: &str = "RUNNER_REPO_MISSING";
+/// The agent itself declared the run failed (`kanban fail`).
+pub const AGENT_FAILED: &str = "AGENT_FAILED";
 
 pub fn record(board: &Path, task_id: &str, code: &str, message: &str) -> Result<()> {
     crate::core::sync::with_actor("kanban", || {
