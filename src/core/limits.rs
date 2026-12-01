@@ -30,7 +30,7 @@
 //!   codex is not installed the newest `rollout-*.jsonl` under
 //!   `~/.codex/sessions/` still carries the `rate_limits` payload the server
 //!   last sent, so the numbers are as fresh as the last codex run — the age is
-//!   surfaced with the value. Finally, an agent run that dies on a 429
+//!   shown by `kanban limits`. Finally, an agent run that dies on a 429
 //!   `usage_limit_reached` hands its `x-codex-*` response headers to
 //!   [`record_codex_usage`], which is how a machine that only ever drives
 //!   OpenAI through opencode gets numbers at all.
@@ -64,8 +64,7 @@
 //!   channel (code vs web), so it is not a limit and is ignored. An expired
 //!   omp token is renewed with its refresh token and written back to omp's
 //!   store (omp only renews while it runs); when no live read succeeds, the
-//!   windows omp itself last polled (`usage_history`) are shown with their
-//!   age.
+//!   windows omp itself last polled (`usage_history`) are used.
 //! - **yolo**: the Yolo-Auto plan, set up as pi's `yolo-auto` custom provider
 //!   (key from `$YOLO_AUTO_API_KEY` or `~/.pi/agent/models.json`). The quota
 //!   is only reported in the `x-yolo-pressure-*` headers of a completion, so
@@ -739,8 +738,7 @@ fn resolve_claude(previous: Option<&LimitsSnapshot>, force: bool) -> ProviderLim
 /// never displaces one that is still running. Stale bridge windows still beat
 /// an endpoint that refuses to answer at all.
 ///
-/// `observed_at` becomes the oldest observation that survived the merge, so the
-/// row never claims to be fresher than the stalest number on it.
+/// `observed_at` becomes the oldest observation that survived the merge.
 fn merge_claude_sources(
     bridge: Option<ProviderLimits>,
     http: ProviderLimits,
@@ -932,7 +930,7 @@ pub fn record_claude_stream_event(value: &Value) -> bool {
 }
 
 /// The recorded statusline bridge windows, when any exist. `observed_at`
-/// carries the last statusline tick so the row can age the numbers honestly.
+/// carries the last statusline tick.
 fn read_claude_bridge() -> Option<ProviderLimits> {
     let text = fs::read_to_string(claude_bridge_path()?).ok()?;
     let file: ClaudeBridgeFile = serde_json::from_str(&text).ok()?;

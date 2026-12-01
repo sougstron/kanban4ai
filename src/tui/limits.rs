@@ -292,21 +292,6 @@ fn provider_block(
             ));
         }
     }
-    // codex reports whatever the last local session was told, so its numbers
-    // carry their own age; a fetched-live provider has none.
-    if detail == Detail::Full
-        && let Some(age) = entry.data_age(now).filter(|age| *age >= 60)
-    {
-        let last = if lower.is_empty() {
-            &mut upper
-        } else {
-            &mut lower
-        };
-        last.push(Span::styled(
-            format!(" ({} old)", format_span(age)),
-            Style::default().fg(app.theme.border),
-        ));
-    }
     Some(Block {
         provider,
         name,

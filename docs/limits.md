@@ -41,8 +41,7 @@ Sources, all read-only and best effort:
   two sources are then merged window by window: for each label the fresher
   observation wins, except that a window which has already reset never
   displaces one that is still running, and `observed_at` becomes the oldest
-  observation that survived, so the row never claims to be fresher than the
-  stalest number on it. When the stored access token has expired (`expiresAt`,
+  observation that survived. When the stored access token has expired (`expiresAt`,
   5-minute skew) or the endpoint answers 401, the stored refresh token is
   traded for a new one at `POST https://platform.claude.com/v1/oauth/token`
   (`grant_type=refresh_token`, Claude Code's public `client_id`) and the
@@ -68,8 +67,8 @@ Sources, all read-only and best effort:
   (2) Without codex installed, the newest `rollout-*.jsonl` under
   `$CODEX_HOME/sessions/YYYY/MM/DD/` (default `~/.codex`) is streamed for its
   last `rate_limits` payload (`primary`/`secondary` with `used_percent`,
-  `window_minutes`, epoch `resets_at`); those numbers are only as fresh as the
-  last codex run, so the row appends their age (`(7d old)`). (3) An agent run
+  `window_minutes`, epoch `resets_at`), with the time they were observed.
+  (3) An agent run
   that dies on a 429 hands the `x-codex-*` response headers to
   `record_codex_usage`, which is the only live source on a machine that drives
   OpenAI exclusively through opencode.
@@ -113,7 +112,7 @@ Sources, all read-only and best effort:
   as `7d`. The token is
   never refreshed here — rotating it would race omp's own refresh — so while
   it has expired (or the live call fails) the row shows the windows omp last
-  polled itself (`usage_history`), with their age. `kimi-code/*` models
+  polled itself (`usage_history`). `kimi-code/*` models
   resolve to this provider; `opencode-go/kimi-*` do not (that is opencode's
   plan).
 - **yolo**: the Yolo-Auto flat-rate plan, normally set up as pi's `yolo-auto`
@@ -150,9 +149,8 @@ replaces a newer claude observation with an older file source — the
 background refresh rereads the statusline bridge, which
 lags the usage endpoint a click just stored. Claude windows
 carry their true observation time (`observed_at`: the last statusline tick, or
-the fetch time for an HTTP 200), so both the row and the CLI can show their
-age the way codex
-rollouts did. A window whose `resets_at` has passed is dropped from the row and
+the fetch time for an HTTP 200), so `kanban limits` can show their age.
+A window whose `resets_at` has passed is dropped from the row and
 from `kanban limits` (its percentage describes a period that is over), unless
 it is a tick-regenerating quota (`LimitWindow.rolling`, synthetic's windows):
 there the reset time is the next capacity gain, not the end of the window, so
