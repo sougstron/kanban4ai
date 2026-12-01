@@ -1,3 +1,17 @@
+# kanban4ai 0.8.30
+
+Notes are from the reviewed diff since 0.8.29. There were no `.changes/` logs.
+
+- **The projects list opens on the project just exited.** Leaving a board with `P`, `←` from To Do, or `Esc` (when `tui.escape_to_projects` is on) puts the list cursor on that project, so `Enter` reopens it. A project hidden from the list, and a fresh entry with no board behind the list, starts on the first row. The background scan keeps the cursor pinned by project id.
+
+- **The per-parent subagent cap is a setting, and the default is 4.** Global and project Common settings include **Maximum subagents per parent** (`subagents.max_children`). **Inherit limits from global** copies that value with the other limit keys. A project file that sets only `spawn.max_children` keeps that number when `subagents.max_children` is absent. New and omitted configs use 4; a file that already sets the key keeps its value (the previous default was 5).
+
+- **Unseen review clears when the completion has been read.** Opening a task still drops the yellow card border and `●`. Reaching the bottom of a completed task's thread — Review or Done, with a completion stamp — does the same, including a completion that arrives while the thread is already open. Arrows, PgUp/PgDn, the wheel, or End count; the Diff tab does not. A question parked in Review is not a completion, so scrolling its thread leaves the marker.
+
+- **The limits row no longer prints a data age.** Stale provider numbers stay on the row without a suffix such as `(7d old)`. `kanban limits` still shows observation age. How windows are fetched and merged is unchanged.
+
+Board files stay loadable by 0.8.29. No new task fields. `review_unseen` is still omitted while false. `max_children` already existed; 0.8.29 reads an explicit value, and a file that omits it is filled with 4 here and with 5 there. Store format is still 5. Sync protocol is still 3. Journal records are unchanged.
+
 # kanban4ai 0.8.29
 
 Notes are from the reviewed diff since 0.8.28. There were no `.changes/` logs.
