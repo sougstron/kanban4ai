@@ -10984,6 +10984,8 @@ fn projects_screen_global_settings_project_sort_persists_to_the_store() {
     let modal = app.modal.as_ref().expect("global settings modal");
     assert_eq!(modal.active_field(), DialogField::Theme);
     assert!(modal.fields().contains(&DialogField::ProjectSort));
+    assert_eq!(modal.archive_retention_days.lines(), &["30"]);
+    *app.modal.as_mut().unwrap().archive_retention_days = super::dialogs::one_line("0");
     app.modal
         .as_mut()
         .unwrap()
@@ -11012,7 +11014,9 @@ fn projects_screen_global_settings_project_sort_persists_to_the_store() {
     assert_eq!(app.settings.project_sort, "smart");
     assert_eq!(app.status, "Global settings saved");
     let store = ProjectStore::at(store_dir.path());
-    assert_eq!(store.load_global_config().unwrap().project_sort(), "smart");
+    let saved = store.load_global_config().unwrap();
+    assert_eq!(saved.project_sort(), "smart");
+    assert_eq!(saved.archive_retention_days(), 0);
 
     let _ = std::fs::remove_dir_all(&work);
 }

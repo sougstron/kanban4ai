@@ -703,3 +703,10 @@ changes can still force a helper within that depth limit.
 `same` copies backend/model/effort. Middle/cheap use existing executor pools and
 quota selection; explicit spawn flags take precedence. Subagents bypass the
 board queue and its caps; see `orchestration.subagents` above.
+
+Global settings → Common → **Archive retention, days (0 = off)** controls
+`archive_retention_days` in the store config. The default is 30 full days.
+The background store pump or serve checks hourly. In a paired store the
+server expires tasks and sync delivers deletions when clients reconnect.
+Restoring and rearchiving starts a fresh period. Older archived tasks use
+their last update as a conservative estimate of when they entered Archive.

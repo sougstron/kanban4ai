@@ -190,6 +190,13 @@ pub fn tick(
     crate::core::backup::poke_auto(store.root());
     crate::core::trash::prune_if_due(store);
 
+    if only.is_none() {
+        match prune_archive_if_due(store) {
+            Ok(Some(mut log)) => lines.append(&mut log),
+            Err(err) => lines.push(format!("archive retention: {err}")),
+            _ => {}
+        }
+    }
     lines.append(&mut pump_all(projects, state));
     Ok(lines)
 }
@@ -238,18 +245,48 @@ pub fn shared_tick(
     min_gap: Duration,
     state: &mut PumpState,
 ) -> Result<Option<Vec<String>>> {
-    exclusive_run(store, min_gap, || tick(store, None, state))
+    exclusive_run(store, PUMP_LOCK_FILE, min_gap, || tick(store, None, state))
+}
+
+pub(crate) fn prune_archive_if_due(store: &ProjectStore) -> Result<Option<Vec<String>>> {
+    // A paired client may be offline with stale settings or an already restored task.
+    if store.root().join("sync/server.yaml").try_exists()? {
+        return Ok(None);
+    }
+    exclusive_run(
+        store,
+        "archive-retention.lock",
+        Duration::from_secs(3600),
+        || {
+            let days = store.load_global_config()?.archive_retention_days();
+            let mut lines = Vec::new();
+            if days > 0 {
+                let now = timefmt::now();
+                for project in store.list()? {
+                    match Operations::for_project(&project).prune_archived_tasks(days, now) {
+                        Ok(0) => {}
+                        Ok(count) => {
+                            lines.push(format!("{}: expired {count} archived tasks", project.id))
+                        }
+                        Err(err) => lines.push(format!("{}: archive retention: {err}", project.id)),
+                    }
+                }
+            }
+            Ok(lines)
+        },
+    )
 }
 
 /// Run `pump` under [`PUMP_LOCK_FILE`] unless it is held or fresh, then
 /// stamp it.
 fn exclusive_run(
     store: &ProjectStore,
+    lock_file: &str,
     min_gap: Duration,
     pump: impl FnOnce() -> Result<Vec<String>>,
 ) -> Result<Option<Vec<String>>> {
     std::fs::create_dir_all(store.root())?;
-    let path = store.root().join(PUMP_LOCK_FILE);
+    let path = store.root().join(lock_file);
     // A just-created file carries a fresh mtime that no tick wrote.
     let existed = path.exists();
     let file = OpenOptions::new()
@@ -547,23 +584,29 @@ mod tests {
         let gap = Duration::from_secs(60);
         let run = || Ok(vec!["pumped".to_string()]);
 
-        assert!(exclusive_run(&store, gap, run).expect("first").is_some());
         assert!(
-            exclusive_run(&store, gap, run).expect("second").is_none(),
+            exclusive_run(&store, PUMP_LOCK_FILE, gap, run)
+                .expect("first")
+                .is_some()
+        );
+        assert!(
+            exclusive_run(&store, PUMP_LOCK_FILE, gap, run)
+                .expect("second")
+                .is_none(),
             "another process pumped within the gap"
         );
 
         let holder = File::open(store.root().join(PUMP_LOCK_FILE)).expect("open");
         holder.lock_exclusive().expect("hold");
         assert!(
-            exclusive_run(&store, Duration::ZERO, run)
+            exclusive_run(&store, PUMP_LOCK_FILE, Duration::ZERO, run)
                 .expect("held")
                 .is_none(),
             "another process is mid-tick"
         );
         drop(holder);
         assert!(
-            exclusive_run(&store, Duration::ZERO, run)
+            exclusive_run(&store, PUMP_LOCK_FILE, Duration::ZERO, run)
                 .expect("free")
                 .is_some()
         );

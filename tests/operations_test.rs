@@ -5225,3 +5225,49 @@ fn a_pinned_result_path_is_one_per_task_and_kept_relative_to_the_work_folder() {
     assert_eq!(cleared.result_path, None);
     assert_eq!(ops.result_path(&cleared), None);
 }
+
+#[test]
+fn archive_retention_uses_last_archive_entry_and_preserves_restored_tasks() {
+    let (_dir, ops, _) = ops_with_recorder(false);
+    let task = ops
+        .create_task_in_status(NewTask::titled("expired"), TaskStatus::Archive)
+        .unwrap();
+    let entered = task.archived_at.unwrap();
+    let deadline = entered + chrono::Duration::days(30);
+    let mut edited = task.clone();
+    edited.updated_at = deadline;
+    ops.storage.save_task(&edited).unwrap();
+
+    let mut legacy = ops
+        .create_task_in_status(NewTask::titled("legacy"), TaskStatus::Archive)
+        .unwrap();
+    legacy.archived_at = None;
+    legacy.updated_at = entered;
+    ops.storage.save_task(&legacy).unwrap();
+
+    let restored = ops
+        .create_task_in_status(NewTask::titled("restored"), TaskStatus::Archive)
+        .unwrap();
+    assert!(
+        ops.unarchive_task(&restored.id)
+            .unwrap()
+            .unwrap()
+            .archived_at
+            .is_none()
+    );
+    assert_eq!(ops.prune_archived_tasks(0, deadline).unwrap(), 0);
+    assert_eq!(
+        ops.prune_archived_tasks(30, deadline - chrono::Duration::seconds(1))
+            .unwrap(),
+        0
+    );
+    assert_eq!(ops.prune_archived_tasks(30, deadline).unwrap(), 2);
+    assert!(!ops.storage.task_exists(&task.id));
+    assert!(ops.storage.task_exists(&restored.id));
+    let rearchived = ops
+        .move_task(&restored.id, "archive", false)
+        .unwrap()
+        .unwrap();
+    assert!(rearchived.archived_at > restored.archived_at);
+    assert_eq!(ops.prune_archived_tasks(30, deadline).unwrap(), 0);
+}

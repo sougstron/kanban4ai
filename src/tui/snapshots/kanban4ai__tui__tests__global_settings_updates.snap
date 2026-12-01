@@ -1,6 +1,6 @@
 ---
 source: src/tui/tests.rs
-assertion_line: 12420
+assertion_line: 12632
 expression: rendered
 ---
 ┌ Projects · Enter open · n new · r rename · p path · s settings · S stats · d delete · / filte┐
@@ -15,11 +15,11 @@ expression: rendered
 │             ││kanban4ai 9.9.9 available (released 20d ago)                    ││             │
 │             ││[ Check now ][ Update now ]                                     ││             │
 │             │└────────────────────────────────────────────────────────────────┘│             │
-│             │┌ Hyprland ──────────────────────────────────────────────────────┐│             │
-│             ││☐ follow the Hyprland theme (Space toggles)                     ││             │
-│             │└────────────────────────────────────────────────────────────────┘│             │
 │             │┌ Escape ────────────────────────────────────────────────────────┐│             │
 │             ││☐ Esc from board opens projects (Space toggles)                 ││             │
+│             │└────────────────────────────────────────────────────────────────┘│             │
+│             │┌ Archive retention, days (0 = off) ─────────────────────────────┐│             │
+│             ││30                                                              ││             │
 │             │└────────────────────────────────────────────────────────────────┘│             │
 │             │┌ Project sorting ───────────────────────────────────────────────┐│             │
 │             ││› By name                                                       ││             │

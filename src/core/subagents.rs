@@ -590,8 +590,8 @@ impl Operations {
                     let _guard = self.storage.lock()?;
                     if let Some(mut current) = self.storage.load_task(&sub.id)? {
                         let _ = self.clear_task_worktree(&mut current, true);
-                        current.status = status;
                         current.updated_at = timefmt::now();
+                        current.set_status(status, current.updated_at);
                         self.storage.save_task(&current)?;
                     }
                 }

@@ -700,6 +700,12 @@ pub(super) fn start(root: &Path) -> Running {
                 if journal.node.role == crate::core::sync::NodeRole::Server {
                     crate::core::sync::hub::Hub::open(&r)?.maintenance()?;
                 }
+                let store = crate::core::project::ProjectStore::at(&r);
+                if let Some(lines) = crate::core::daemon::prune_archive_if_due(&store)? {
+                    for line in lines {
+                        eprintln!("{line}");
+                    }
+                }
                 crate::core::code::reconcile(&r)?;
                 crate::core::wip::publish(&r, interval, false)?;
                 Ok(())

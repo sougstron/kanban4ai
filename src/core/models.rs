@@ -327,6 +327,12 @@ pub struct Task {
     pub created_at: NaiveDateTime,
     #[serde(default = "timefmt::now", with = "timefmt::serde_naive")]
     pub updated_at: NaiveDateTime,
+    #[serde(
+        default,
+        with = "timefmt::serde_naive_opt",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub archived_at: Option<NaiveDateTime>,
     /// Most recent time work reached Review or Done. Re-running a reviewed
     /// task preserves this value until the next completion replaces it.
     #[serde(
@@ -620,6 +626,13 @@ fn default_task_status() -> TaskStatus {
 }
 
 impl Task {
+    pub(crate) fn set_status(&mut self, status: TaskStatus, now: NaiveDateTime) {
+        if self.status != status {
+            self.archived_at = (status == TaskStatus::Archive).then_some(now);
+        }
+        self.status = status;
+    }
+
     /// Effective task override, including the spelling used by older boards.
     pub fn permission(&self) -> Option<&str> {
         self.permission
@@ -648,6 +661,7 @@ impl Task {
             session: None,
             created_at: now,
             updated_at: now,
+            archived_at: None,
             completed_at: None,
             has_questions: false,
             context_file: None,

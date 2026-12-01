@@ -160,6 +160,8 @@ pub struct GlobalConfig {
     /// under sync, like `node` and `tui`.
     #[serde(default, skip_serializing_if = "Mapping::is_empty")]
     pub backup: Mapping,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub archive_retention_days: Option<u32>,
     /// Project trash (`trash.retention_days`). Machine-local like `backup`.
     #[serde(default, skip_serializing_if = "Mapping::is_empty")]
     pub trash: Mapping,
@@ -497,6 +499,10 @@ impl GlobalConfig {
 }
 
 impl GlobalConfig {
+    pub fn archive_retention_days(&self) -> u32 {
+        self.archive_retention_days.unwrap_or(30)
+    }
+
     /// `backup:` with missing or unusable keys replaced by [`BackupPolicy::default`].
     pub fn backup_policy(&self) -> BackupPolicy {
         BackupPolicy::from_mapping(&self.backup)

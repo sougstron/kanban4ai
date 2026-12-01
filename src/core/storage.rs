@@ -323,6 +323,7 @@ impl Storage {
             &[
                 "created_at",
                 "updated_at",
+                "archived_at",
                 "completed_at",
                 "restart_at",
                 "launch_at",
@@ -360,7 +361,7 @@ impl Storage {
         task.needs = new_task.needs;
         task.parent_task = new_task.parent_task;
         task.role_profile = new_task.role_profile;
-        task.status = status;
+        task.set_status(status, task.created_at);
         if matches!(status, TaskStatus::Review | TaskStatus::Done) {
             task.completed_at = Some(task.created_at);
         }
@@ -527,7 +528,7 @@ impl Storage {
         let previous_status = task.status;
         let next_status = TaskStatus::from_str(target_status)?;
         let now = timefmt::now();
-        task.status = next_status;
+        task.set_status(next_status, now);
         task.updated_at = now;
         if previous_status != next_status
             && matches!(next_status, TaskStatus::Review | TaskStatus::Done)

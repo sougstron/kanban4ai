@@ -1020,6 +1020,15 @@ fn project_files(
             .join(alias)
             .join(".kanban/threads")
             .join(format!("{}.yaml", component(&task)?));
+        if state
+            .fields
+            .get(&key(&project, "thread", &uid))
+            .and_then(|f| f.values.get("deleted"))
+            == Some(&Value::Bool(true))
+        {
+            writes.insert(path, None);
+            continue;
+        }
         let old_alias = previous_aliases
             .iter()
             .find(|(_, uid)| **uid == project)
