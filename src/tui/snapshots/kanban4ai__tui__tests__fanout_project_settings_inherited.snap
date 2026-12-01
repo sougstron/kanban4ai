@@ -1,6 +1,5 @@
 ---
 source: src/tui/tests.rs
-assertion_line: 14445
 expression: "render_at(&mut app, 100, 40)"
 ---
 ┌ To Do (0) ────────────┐┌ In Progress (0) ──────┐┌ Review (0) ───────────┐┌ Done (0) ─ ▸ Existin… ┐
@@ -29,9 +28,9 @@ expression: "render_at(&mut app, 100, 40)"
 │              │┌ Fan-out maximum depth ───────────────────────────────────────────┐│              │
 │              ││2                                                                 ││              │
 │              │└──────────────────────────────────────────────────────────────────┘│              │
-│              │┌ Fan-out maximum children ────────────────────────────────────────┐│              │
-│              ││5                                                                 ││              │
-│              │└──────────────────────────────────────────────────────────────────┘│              │
+│              │                                                                    │              │
+│              │                                                                    │              │
+│              │                                                                    │              │
 │              │┌──────────────────────────────────────────────────────────────────┐│              │
 │              ││[ Save ]  [ Cancel ]                                              ││              │
 │              ││(Ctrl + S)                  ↑/↓ pick block · Enter edit · Tab next││              │
@@ -254,21 +253,21 @@ expression: "render_at(&mut app, 100, 40)"
 26:0-1 Style::new().fg(Color::Rgb(30, 100, 210)).bg(Color::Rgb(248, 248, 250)).underline_color(Color::Reset)
 26:1-15 Style::new().fg(Color::Rgb(100, 105, 118)).bg(Color::Rgb(248, 248, 250)).underline_color(Color::Reset)
 26:15-16 Style::new().fg(Color::Rgb(30, 100, 210)).bg(Color::Rgb(248, 248, 250)).underline_color(Color::Reset)
-26:16-84 Style::new().fg(Color::Rgb(100, 105, 118)).bg(Color::Rgb(248, 248, 250)).underline_color(Color::Reset).dim()
+26:16-84 Style::new().fg(Color::Rgb(28, 31, 38)).bg(Color::Rgb(248, 248, 250)).underline_color(Color::Reset)
 26:84-85 Style::new().fg(Color::Rgb(30, 100, 210)).bg(Color::Rgb(248, 248, 250)).underline_color(Color::Reset)
 26:85-99 Style::new().fg(Color::Rgb(100, 105, 118)).bg(Color::Rgb(248, 248, 250)).underline_color(Color::Reset)
 26:99-100 Style::new().fg(Color::Rgb(184, 190, 202)).bg(Color::Rgb(248, 248, 250)).underline_color(Color::Reset)
 27:0-1 Style::new().fg(Color::Rgb(30, 100, 210)).bg(Color::Rgb(248, 248, 250)).underline_color(Color::Reset)
 27:1-15 Style::new().fg(Color::Rgb(100, 105, 118)).bg(Color::Rgb(248, 248, 250)).underline_color(Color::Reset)
 27:15-16 Style::new().fg(Color::Rgb(30, 100, 210)).bg(Color::Rgb(248, 248, 250)).underline_color(Color::Reset)
-27:16-84 Style::new().fg(Color::Rgb(100, 105, 118)).bg(Color::Rgb(248, 248, 250)).underline_color(Color::Reset).dim()
+27:16-84 Style::new().fg(Color::Rgb(28, 31, 38)).bg(Color::Rgb(248, 248, 250)).underline_color(Color::Reset)
 27:84-85 Style::new().fg(Color::Rgb(30, 100, 210)).bg(Color::Rgb(248, 248, 250)).underline_color(Color::Reset)
 27:85-99 Style::new().fg(Color::Rgb(100, 105, 118)).bg(Color::Rgb(248, 248, 250)).underline_color(Color::Reset)
 27:99-100 Style::new().fg(Color::Rgb(184, 190, 202)).bg(Color::Rgb(248, 248, 250)).underline_color(Color::Reset)
 28:0-1 Style::new().fg(Color::Rgb(30, 100, 210)).bg(Color::Rgb(248, 248, 250)).underline_color(Color::Reset)
 28:1-15 Style::new().fg(Color::Rgb(100, 105, 118)).bg(Color::Rgb(248, 248, 250)).underline_color(Color::Reset)
 28:15-16 Style::new().fg(Color::Rgb(30, 100, 210)).bg(Color::Rgb(248, 248, 250)).underline_color(Color::Reset)
-28:16-84 Style::new().fg(Color::Rgb(100, 105, 118)).bg(Color::Rgb(248, 248, 250)).underline_color(Color::Reset).dim()
+28:16-84 Style::new().fg(Color::Rgb(28, 31, 38)).bg(Color::Rgb(248, 248, 250)).underline_color(Color::Reset)
 28:84-85 Style::new().fg(Color::Rgb(30, 100, 210)).bg(Color::Rgb(248, 248, 250)).underline_color(Color::Reset)
 28:85-99 Style::new().fg(Color::Rgb(100, 105, 118)).bg(Color::Rgb(248, 248, 250)).underline_color(Color::Reset)
 28:99-100 Style::new().fg(Color::Rgb(184, 190, 202)).bg(Color::Rgb(248, 248, 250)).underline_color(Color::Reset)

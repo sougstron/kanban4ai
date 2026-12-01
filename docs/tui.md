@@ -676,8 +676,9 @@ in [configuration](config.md#named-permission-presets).
 
 Task options includes **Fan-out policy** and **Helper model**. Space or arrow
 keys cycle values, including inheritance from the project. Project Settings →
-Executor includes **Inherit fan-out from global**, policy, helper model, maximum
-depth and maximum children. Inherited fields show global values and are read
+Executor includes **Inherit fan-out from global**, policy, helper model, and maximum
+depth. Both Common tabs include **Maximum subagents per parent**. Its default
+is four, and **Inherit limits from global** controls the project value. Inherited fields show global values and are read
 only until inheritance is disabled. Global Settings → Executor edits the same
 defaults without an inheritance checkbox. Cancelling Task options restores the
 previous policy/model along with its other staged changes.

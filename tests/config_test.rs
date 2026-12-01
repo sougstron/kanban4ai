@@ -935,6 +935,7 @@ agents:
     model: opus
 orchestration:
   max_running_total: 7
+  subagents: {max_children: 9}
   auto_restart:
     enabled: false
   designer:
@@ -983,6 +984,7 @@ fn inherited_groups_take_every_value_from_the_global_config() {
     );
     let orch = config.get_orchestration().unwrap();
     assert_eq!(orch.max_running_total, 7);
+    assert_eq!(orch.subagents.max_children, Some(9));
     assert_eq!(orch.max_running_per_role.get("executor"), Some(&3));
     assert!(!orch.auto_restart_enabled);
     assert_eq!(orch.auto_restart_delays_minutes, vec![1, 30, 270]);
@@ -994,6 +996,20 @@ fn inherited_groups_take_every_value_from_the_global_config() {
     // Project-only settings never inherit.
     assert_eq!(effective.tui["name"].as_str(), Some("Kanban"));
     assert!(config.inherit_flags().unwrap().get(InheritGroup::Designer));
+}
+
+#[test]
+fn child_limit_inherits_independently_of_other_subagent_settings() {
+    let global = "orchestration:\n  subagents: {max_children: 8, max_parallel_per_parent: 2}\n";
+    for (limits, expected) in [(true, 8), (false, 0)] {
+        let project = format!(
+            "inherit: {{limits: {limits}, fan_out: true}}\norchestration:\n  spawn: {{max_children: 0}}\n  subagents: {{max_parallel_per_parent: 1}}\n"
+        );
+        let (_store, config) = store_board(&project, Some(global));
+        let settings = config.get_orchestration().unwrap().subagents;
+        assert_eq!(settings.max_children, Some(expected));
+        assert_eq!(settings.max_parallel_per_parent, 1);
+    }
 }
 
 #[test]
