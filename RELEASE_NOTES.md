@@ -1,3 +1,13 @@
+# kanban4ai 0.8.29
+
+Notes are from the reviewed diff since 0.8.28. There were no `.changes/` logs.
+
+- **Plain `←` in the To Do column opens the projects list.** On the board, pressing the unmodified left arrow while the To Do column is focused switches to the projects screen, the same as `P`. Every other column keeps moving column focus, and `BackTab` and `Alt+←` never leave the board. The To Do column is matched by its id, not by position, so a custom column layout keeps the behavior.
+
+- **`→` on the projects list opens the selected project's board.** The same as `Enter`: the highlighted project's board opens. On the pinned `Create project for <cwd>` row it does nothing — only `Enter` or `n` create a project.
+
+Board files stay loadable by 0.8.28. This is a TUI key-handling change only: no new task fields, no config keys, no command output changes. Store format is still 5. Sync protocol is still 3. Journal records are unchanged.
+
 # kanban4ai 0.8.28
 
 Notes are from the reviewed diff since 0.8.27. There were no `.changes/` logs.
