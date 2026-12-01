@@ -9335,6 +9335,38 @@ fn projects_app_with_return(work: &std::path::Path) -> (tempfile::TempDir, App) 
 }
 
 #[test]
+fn projects_list_opens_on_the_project_exited_from() {
+    let store_dir = tempfile::tempdir().expect("store");
+    let work_beta = tempfile::tempdir().expect("work beta");
+    let work_alpha = tempfile::tempdir().expect("work alpha");
+    let store = ProjectStore::at(store_dir.path());
+    let beta = store
+        .add(work_beta.path(), Some("Beta Board"))
+        .expect("add beta")
+        .project;
+    let alpha = store
+        .add(work_alpha.path(), Some("Alpha Board"))
+        .expect("add alpha")
+        .project;
+    // Exited from the Beta board (Esc, ← from To Do, P): the list opens with
+    // the cursor on Beta even though Alpha sorts first by name.
+    let app = App::projects_at(store, Some(beta.clone()), None).expect("projects app");
+    assert!(matches!(
+        &app.visible_project_items()[app.project_selected],
+        super::projects::ProjectListItem::Project(row) if row.project.id == beta.id
+    ));
+    // Fresh entry with no board behind the list: the cursor stays on the
+    // first visible row instead.
+    let store = ProjectStore::at(store_dir.path());
+    let app = App::projects_at(store, None, None).expect("projects app");
+    assert_eq!(app.project_selected, 0);
+    assert!(matches!(
+        &app.visible_project_items()[0],
+        super::projects::ProjectListItem::Project(row) if row.project.id == alpha.id
+    ));
+}
+
+#[test]
 fn projects_screen_ticks_retry_deadlines_on_registered_boards() {
     let store_dir = tempfile::tempdir().expect("store");
     let work = tempfile::tempdir().expect("work");

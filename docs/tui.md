@@ -247,6 +247,9 @@ instead of starting to type; from a text panel use `Alt+o`. Without a pin,
 - `Esc` on the Board: clears an active search filter; if the global
   `tui.escape_to_projects` setting is on and the filter is empty, opens the
   projects list
+- Leaving a board for the projects list (`P`, `←`, `Esc`) puts the list cursor
+  on the project just exited, so `Enter` reopens that board; a fresh entry
+  without a board behind the list starts on the first row
 - `Ctrl+t`: Quick theme toggle (persisted to config)
 - `/`: Search
 - `?`: Help overlay (scrollable, sized to its content; lists mouse gestures)

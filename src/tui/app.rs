@@ -1364,6 +1364,17 @@ impl App {
         // resolvable project), so its open runs the same on-open check.
         update::warm_check();
         app.apply_theme();
+        // Opened by leaving a board (Esc, ← from To Do, P): start the cursor
+        // on that project, so Enter reopens the board just exited. A project
+        // hidden from the list keeps the default top-of-list selection; the
+        // background scan keeps the cursor pinned by id afterwards.
+        if let Some(project) = app.return_project.clone()
+            && let Some(index) = app.visible_project_items().iter().position(|item| {
+                matches!(item, ProjectListItem::Project(row) if row.project.id == project.id)
+            })
+        {
+            app.project_selected = index;
+        }
         Ok(app)
     }
 
