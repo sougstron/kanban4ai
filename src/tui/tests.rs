@@ -858,6 +858,123 @@ fn opening_unread_review_detail_does_not_wait_for_the_board_lock() {
     }
 }
 
+fn post_long_thread(dir: &std::path::Path, task_id: &str) {
+    let thread_manager = ThreadManager::new(dir).unwrap();
+    for index in 0..30 {
+        thread_manager
+            .post(
+                task_id,
+                crate::core::models::MessageRole::Agent,
+                crate::core::models::MessageKind::Context,
+                &format!("Context line {index}"),
+                None,
+                Vec::new(),
+                Some("agent".to_string()),
+            )
+            .unwrap();
+    }
+}
+
+fn open_thread_at_top(app: &mut App) {
+    app.board = super::app::BoardSnapshot::load(&app.ops).expect("reload board");
+    app.clamp_focus();
+    app.handle_key(key(KeyCode::Enter)).expect("open detail");
+    let _ = render_at(app, 96, 20);
+    app.handle_key(key(KeyCode::Home)).expect("scroll to top");
+    let _ = render_at(app, 96, 20);
+    let detail = app.detail.as_ref().unwrap();
+    assert!(
+        detail.max_scroll > 0,
+        "thread must be taller than the panel"
+    );
+    assert_eq!(detail.scroll, 0);
+}
+
+#[test]
+fn reaching_the_bottom_of_a_completed_thread_marks_it_read() {
+    let (dir, mut app) = app_with_board();
+    let task = app
+        .ops
+        .create_task(NewTask::titled("Finish while open"))
+        .unwrap();
+    post_long_thread(dir.path(), &task.id);
+    open_thread_at_top(&mut app);
+
+    app.ops.move_task(&task.id, "review", true).unwrap();
+    app.reload_if_changed()
+        .expect("completion lands while the thread is open");
+    let _ = render_at(&mut app, 96, 20);
+    let detail = app.detail.as_ref().unwrap();
+    assert!(
+        detail.scroll < detail.max_scroll,
+        "the completion must not jump the open thread to the bottom"
+    );
+    assert!(
+        app.ops.get_task(&task.id).unwrap().unwrap().review_unseen,
+        "a completion while the thread is open stays unread until the bottom"
+    );
+
+    app.handle_key(key(KeyCode::End))
+        .expect("jump to thread bottom");
+    assert_eq!(
+        app.detail.as_ref().unwrap().scroll,
+        app.detail.as_ref().unwrap().max_scroll,
+        "End lands on the thread bottom"
+    );
+    let _ = render_at(&mut app, 96, 20);
+    assert!(
+        !app.ops.get_task(&task.id).unwrap().unwrap().review_unseen,
+        "reaching the bottom marks the completed task read"
+    );
+
+    app.handle_key(alt_key(KeyCode::Char('q')))
+        .expect("close detail");
+    let style = review_card_border(&mut app);
+    assert_eq!(
+        style.fg,
+        Some(app.theme.border),
+        "the yellow notifier drops once the thread bottom has been read"
+    );
+    let board = rendered_lines(&mut app, 96, 28);
+    let card = board
+        .iter()
+        .find(|line| line.contains(&task.id))
+        .expect("review card");
+    assert!(
+        !card.contains('\u{25cf}'),
+        "the unread circle drops with the read marker: {card}"
+    );
+}
+
+#[test]
+fn reaching_the_bottom_of_an_unfinished_review_thread_keeps_the_notifier() {
+    let (dir, mut app) = app_with_board();
+    let task = app
+        .ops
+        .create_task(NewTask::titled("Question, not done"))
+        .unwrap();
+    post_long_thread(dir.path(), &task.id);
+    open_thread_at_top(&mut app);
+
+    let mut stored = app.ops.get_task(&task.id).unwrap().unwrap();
+    stored.status = TaskStatus::Review;
+    stored.review_unseen = true;
+    stored.completed_at = None;
+    app.ops.storage.save_task(&stored).unwrap();
+    app.reload_if_changed().expect("unfinished review reloads");
+    app.handle_key(key(KeyCode::End))
+        .expect("jump to thread bottom");
+    let _ = render_at(&mut app, 96, 20);
+    assert_eq!(
+        app.detail.as_ref().unwrap().scroll,
+        app.detail.as_ref().unwrap().max_scroll
+    );
+    assert!(
+        app.ops.get_task(&task.id).unwrap().unwrap().review_unseen,
+        "only a completed task drops its notifier at the thread bottom"
+    );
+}
+
 /// The badge answers "which board am I looking at", and the guessing happens
 /// while reading tasks, so it has to hold on every screen a task can be read
 /// from — not just the board.

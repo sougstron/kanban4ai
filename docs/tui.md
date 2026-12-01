@@ -76,6 +76,12 @@ It is the one plain letter that works on the thread of a Review detail
 instead of starting to type; from a text panel use `Alt+o`. Without a pin,
 `o` types as usual.
 
+Unseen review: opening a task drops the yellow card border and `●`.
+Reaching the bottom of a completed task's thread does the same — arrows,
+PgUp/PgDn, the wheel, or End — so a completion that arrives while the
+thread is open stays marked until the end of the thread is in view.
+The Diff tab does not count; the thread itself has to be showing that end.
+
 - `↑/↓/←/→`: Move focus between tasks/columns; plain `←` in the To Do column opens the projects list instead — other columns, `BackTab`, and `Alt+←` keep moving column focus
 - `Shift+↑/↓`: Move 3 tasks within the focused board column, or scroll 3
   rendered rows while the detail thread is focused

@@ -68,6 +68,9 @@ pub fn ui(frame: &mut Frame<'_>, app: &mut App) {
     limits::render(frame, app, chunks[1]);
     render_status(frame, app, chunks[2]);
     app.capture_and_highlight(frame.buffer_mut());
+    // Paint first. A synchronous read-marker refresh must not mutate the
+    // board while this frame's widgets are still being drawn.
+    app.mark_completed_thread_read_if_at_bottom();
 }
 
 fn render_board(frame: &mut Frame<'_>, app: &mut App, area: Rect) {
