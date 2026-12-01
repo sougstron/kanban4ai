@@ -11306,10 +11306,8 @@ fn limits_row_sits_above_the_status_bar_and_lists_every_provider() {
     };
     assert_eq!(column(upper, "5h"), column(lower, "7d"), "{upper}\n{lower}");
     assert!(!lower.contains("claude"), "{lower}");
-    // codex reports whatever its last observation said, so the row carries
-    // that reading's age alongside the window. Its only window sits level
-    // with its name, as does grok's state.
-    assert!(upper.contains("✺ codex mon 75% ↻18d (7d old)"), "{upper}");
+    // The cached codex reading shows its reset countdown beside the name.
+    assert!(upper.contains("✺ codex mon 75% ↻18d  │"), "{upper}");
     assert!(upper.contains("✕ grok signed out"), "{upper}");
     // Separators line up across both lines.
     assert_eq!(column(upper, "│"), column(lower, "│"), "{upper}\n{lower}");
@@ -11339,7 +11337,7 @@ fn limits_row_drops_reset_times_then_names_as_the_terminal_narrows() {
     let (_dir, mut app) = populated_app();
     app.limits = Some(limits_fixture());
 
-    // Full needs 79 columns, NoReset 58, Percent 26 (16 without grok, 6 for
+    // Full needs 70 columns, NoReset 58, Percent 26 (16 without grok, 6 for
     // claude alone) — 60 keeps the NoReset rung and 12 forces the row to drop
     // providers from the right.
     let medium = rendered_lines(&mut app, 60, 20);
