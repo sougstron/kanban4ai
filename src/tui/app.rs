@@ -5574,6 +5574,8 @@ impl App {
         let mut modal = ModalState::new(Modal::GlobalSettings);
         modal.global_view = Some(Box::new(view.clone()));
         modal.escape_to_projects = config.escape_to_projects();
+        *modal.archive_retention_days =
+            super::dialogs::one_line(&config.archive_retention_days().to_string());
         modal.project_sort = super::dialogs::one_line(config.project_sort());
         modal.update_check_on_open = config.update_check_on_open();
         modal.theme = TextArea::new(vec![
@@ -8020,6 +8022,20 @@ impl App {
                     config.set_backend_order(&modal.backend_order);
                     config.set_hidden_backends(&modal.hidden_backends);
                     config.set_auto_mode(&auto);
+                    config.archive_retention_days = Some(
+                        modal
+                            .archive_retention_days
+                            .lines()
+                            .join("")
+                            .trim()
+                            .parse()
+                            .map_err(|_| {
+                                KanbanError::Invalid(
+                                    "Archive retention must be a non-negative number of days"
+                                        .into(),
+                                )
+                            })?,
+                    );
                     config.set_project_sort(
                         &modal
                             .project_sort_text()
@@ -9654,6 +9670,7 @@ fn selector_index(modal: &ModalState, field: DialogField) -> Option<usize> {
         | DialogField::InheritFanOut
         | DialogField::SpawnPolicy
         | DialogField::SpawnHelperModel
+        | DialogField::ArchiveRetentionDays
         | DialogField::SpawnMaxDepth
         | DialogField::SpawnMaxChildren
         | DialogField::InheritExecutor

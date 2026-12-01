@@ -170,6 +170,7 @@ pub enum DialogField {
     Runner,
     HideKanbanMessages,
     EscapeToProjects,
+    ArchiveRetentionDays,
     ProjectSort,
     UpdateCheckOnOpen,
     ProjectVisibility,
@@ -446,10 +447,11 @@ const SETTINGS_PAGE_INSTRUCTIONS_FIELDS: [DialogField; 4] = [
 /// The Global Settings Common page: the machine-only settings first, then
 /// the global half of every inheritable group on that tab. The other tabs
 /// are the project pages minus their inherit checkbox.
-const GLOBAL_SETTINGS_PAGE_COMMON_FIELDS: [DialogField; 21] = [
+const GLOBAL_SETTINGS_PAGE_COMMON_FIELDS: [DialogField; 22] = [
     DialogField::Theme,
     DialogField::FollowHyprlandTheme,
     DialogField::EscapeToProjects,
+    DialogField::ArchiveRetentionDays,
     DialogField::ProjectSort,
     DialogField::UpdateCheckOnOpen,
     DialogField::AgentSettings,
@@ -590,6 +592,7 @@ pub(crate) fn tab_for_field(field: DialogField) -> Option<SettingsTab> {
         | DialogField::InheritTaskSort
         | DialogField::InheritDetailTab
         | DialogField::EscapeToProjects
+        | DialogField::ArchiveRetentionDays
         | DialogField::ProjectSort
         | DialogField::UpdateCheckOnOpen => Some(SettingsTab::Common),
         DialogField::InheritDesigner
@@ -965,6 +968,7 @@ pub struct ModalState {
     /// replaces the "Update now" button with the guidance text, `None` means
     /// self-update may replace the binary.
     pub update_upgrade_command: Option<String>,
+    pub archive_retention_days: Box<TextArea<'static>>,
     pub project_sort: TextArea<'static>,
     pub form_scroll: usize,
     pub error: Option<String>,
@@ -1129,6 +1133,7 @@ impl ModalState {
             update_check_on_open: true,
             update_check_error: None,
             update_upgrade_command: None,
+            archive_retention_days: Box::new(one_line("30")),
             project_sort: one_line("name"),
             form_scroll: 0,
             error: None,
@@ -1469,6 +1474,7 @@ impl ModalState {
             DialogField::Description => &mut self.description,
             DialogField::SubagentInstructions => &mut self.subagent_instructions,
             DialogField::Answer => &mut self.answer,
+            DialogField::ArchiveRetentionDays => &mut self.archive_retention_days,
             DialogField::SpawnMaxDepth => &mut self.spawn_max_depth,
             DialogField::SpawnMaxChildren => &mut self.spawn_max_children,
             DialogField::SpawnPolicy | DialogField::SpawnHelperModel => &mut self.answer,
@@ -2420,6 +2426,9 @@ impl ModalState {
                     }
                 }
             }
+            DialogField::ArchiveRetentionDays => {
+                input_single_line(&mut self.archive_retention_days, key)
+            }
             DialogField::SpawnMaxDepth => input_single_line(&mut self.spawn_max_depth, key),
             DialogField::SpawnMaxChildren => input_single_line(&mut self.spawn_max_children, key),
             DialogField::UseOrchestrator => toggle_on_space(&mut self.use_orchestrator, key),
@@ -2586,6 +2595,7 @@ impl ModalState {
                 | DialogField::ReviewerMaxRounds
                 | DialogField::AutoModeArbiterTimeout
                 | DialogField::AutoModeMaxResolverRuns
+                | DialogField::ArchiveRetentionDays
                 | DialogField::ExecutorWeekThreshold
                 | DialogField::ExecutorFiveHourThreshold
         )
@@ -2615,6 +2625,10 @@ impl ModalState {
             }
             DialogField::Answer => {
                 self.answer.insert_str(&text);
+            }
+            DialogField::ArchiveRetentionDays => {
+                self.archive_retention_days
+                    .insert_str(text.replace('\n', " "));
             }
             DialogField::MaxRunningTotal => {
                 self.max_running_total.insert_str(text.replace('\n', " "));
@@ -2678,6 +2692,7 @@ impl ModalState {
             DialogField::Effort => &mut self.effort,
             DialogField::Agent => &mut self.agent,
             DialogField::ChainTo => &mut self.chain_to,
+            DialogField::ArchiveRetentionDays => &mut self.archive_retention_days,
             DialogField::SpawnMaxDepth => &mut self.spawn_max_depth,
             DialogField::SpawnMaxChildren => &mut self.spawn_max_children,
             DialogField::SpawnPolicy | DialogField::SpawnHelperModel => &mut self.answer,
@@ -3402,6 +3417,7 @@ impl ModalState {
             self.detail_tab_diff.to_string(),
             self.escape_to_projects.to_string(),
             self.update_check_on_open.to_string(),
+            raw_textarea_text(&self.archive_retention_days),
             raw_textarea_text(&self.project_sort),
             self.project_sort_selected.to_string(),
             self.project_visibility
@@ -4699,6 +4715,7 @@ fn task_field_min_height(field: DialogField) -> u16 {
         | DialogField::AutoModeArbiter
         | DialogField::AutoModeArbiterTimeout
         | DialogField::AutoModeMaxResolverRuns
+        | DialogField::ArchiveRetentionDays
         | DialogField::MaxRunningTotal
         | DialogField::MaxRunningDesigner
         | DialogField::MaxRunningReviewer
@@ -5736,6 +5753,15 @@ fn render_selector_field(
             &modal.auto_mode_arbiter_timeout,
             area,
             "Arbiter · Timeout, seconds",
+            modal.active_field() == field,
+            app.is_hovered(HitAction::ModalField(field)),
+        ),
+        DialogField::ArchiveRetentionDays => render_textarea(
+            frame,
+            app,
+            &modal.archive_retention_days,
+            area,
+            "Archive retention, days (0 = off)",
             modal.active_field() == field,
             app.is_hovered(HitAction::ModalField(field)),
         ),

@@ -1,3 +1,12 @@
+# kanban4ai 0.8.28
+
+Notes are from the reviewed diff since 0.8.27. There were no `.changes/` logs.
+
+- **Archived tasks expire after a retention period.** Global settings → Common → **Archive retention, days (0 = off)** sets `archive_retention_days` in the store config. The default is 30 full days. The store pump and `serve` check once an hour. A task in Archive is deleted, with its thread, context, backups, logs, and sessions, once `archived_at` is at least that many days old. A task archived before this version has no `archived_at`, so the check uses `updated_at`. Restoring a task and archiving it again starts a new period. `0` turns expiry off. A paired client does not expire tasks itself (`sync/server.yaml` is present): the server does, and sync delivers the deletions, including the thread file, when the client reconnects. The retention value replicates with the store config.
+- **`kanban fail` parks a run that must not be worked around.** `kanban fail <id> <reason> [--session <id>]` records `run_failure: AGENT_FAILED` and the reason on the thread. When that session exits, the task is crashed instead of auto-resumed: a board task gets a stranded alert, and a subagent is marked failed. The next launch clears the code. Interactive prompts tell the agent to ask when a required tool, access, or service fails. Silence mode tells it to run `fail` and then end the reply. A regular file at the resolved store path is a retired-store marker: commands fail with the note in that file instead of an I/O error.
+
+Board files stay loadable by 0.8.27. `archived_at` is omitted while unset. 0.8.27 ignores that unknown task field and drops it if it rewrites the file, so a task it archives is dated from `updated_at` once this version runs. `archive_retention_days` is a new store-config key; 0.8.27 keeps unknown config keys and does not expire tasks. Store format is still 5. Sync protocol is still 3. Journal records are unchanged. Expiry is an ordinary task deletion, and this version also removes a thread file whose sync record is marked deleted.
+
 # kanban4ai 0.8.27
 
 Notes are from the reviewed diff since 0.8.26. There were no `.changes/` logs.

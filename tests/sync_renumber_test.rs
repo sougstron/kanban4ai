@@ -249,3 +249,35 @@ fn concurrent_offline_creation_of_one_number_converges_with_valid_references() {
         "from b, edited"
     );
 }
+
+#[test]
+fn archive_retention_replicates_the_policy_and_expires_task_and_thread_on_reconnect() {
+    use kanban4ai::core::{models::TaskStatus, project::ProjectStore};
+
+    let (a, ja) = origin();
+    let (b, jb) = node(&ja);
+    let store = ProjectStore::at(a.path());
+    let mut config = store.load_global_config().unwrap();
+    config.archive_retention_days = Some(5);
+    store.save_global_config(&config).unwrap();
+    let board = Operations::new(a.path().join("projects/demo"));
+    let task = board
+        .create_task_in_status(NewTask::titled("expired"), TaskStatus::Archive)
+        .unwrap();
+    exchange(&[&ja, &jb]);
+    let remote = Storage::new(b.path().join("projects/demo"));
+    let archived = remote.load_task(&task.id).unwrap().unwrap();
+    assert_eq!(archived.archived_at, task.archived_at);
+    let days = ProjectStore::at(b.path())
+        .load_global_config()
+        .unwrap()
+        .archive_retention_days();
+    assert_eq!(days, 5);
+    let end = archived.archived_at.unwrap() + chrono::Duration::days(days.into());
+    assert_eq!(board.prune_archived_tasks(days, end).unwrap(), 1);
+    let thread = remote.threads_dir.join(format!("{}.yaml", task.id));
+    assert!(thread.exists());
+    exchange(&[&ja, &jb]);
+    assert!(!remote.task_exists(&task.id));
+    assert!(!thread.exists());
+}

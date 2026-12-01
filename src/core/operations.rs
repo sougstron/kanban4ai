@@ -556,7 +556,7 @@ impl Operations {
         let now = timefmt::now();
         let mut copied = source;
         copied.id = created.id;
-        copied.status = TaskStatus::Todo;
+        copied.set_status(TaskStatus::Todo, now);
         copied.session = None;
         copied.created_at = now;
         copied.updated_at = now;
@@ -630,7 +630,7 @@ impl Operations {
         if let Some(status) = patch.status {
             let previous_status = task.status;
             let next_status = status.parse()?;
-            task.status = next_status;
+            task.set_status(next_status, timefmt::now());
             if previous_status != next_status
                 && matches!(next_status, TaskStatus::Review | TaskStatus::Done)
             {
@@ -779,15 +779,44 @@ impl Operations {
         };
         // A parent's subagents are deleted with it.
         self.cascade_subagents(task_id, None)?;
-        // Dropping a task drops its isolated worktree and branch with it.
-        // The branch is typically unmerged here — an abandon is an explicit
-        // human discard, so it goes too (a Conflict worktree never does).
         self.clear_task_worktree(&mut task, true);
         self.clear_task_assets(&task);
+        self.remove_task_records(&task)
+    }
+
+    pub fn prune_archived_tasks(&self, days: u32, now: chrono::NaiveDateTime) -> Result<usize> {
+        if days == 0 {
+            return Ok(0);
+        }
+        let expired = |task: &Task| {
+            task_number(&task.id).is_some()
+                && task.status == TaskStatus::Archive
+                && (now - task.archived_at.unwrap_or(task.updated_at)).num_days() >= i64::from(days)
+        };
+        let mut removed = 0;
+        for candidate in self
+            .storage
+            .list_tasks(Some(TaskStatus::Archive.as_str()))?
+        {
+            if expired(&candidate) {
+                let _guard = self.storage.lock()?;
+                if let Some(task) = self.storage.load_task(&candidate.id)?
+                    && expired(&task)
+                    && task.id == candidate.id
+                    && self.remove_task_records(&task)?
+                {
+                    removed += 1;
+                }
+            }
+        }
+        Ok(removed)
+    }
+
+    fn remove_task_records(&self, task: &Task) -> Result<bool> {
         self.context_manager()
             .clear_context(&task.id, &self.storage)?;
         self.clear_task_backups(&task.id);
-        self.clear_task_logs_and_sessions(&task);
+        self.clear_task_logs_and_sessions(task);
         let deleted = self.storage.delete_task(&task.id)?;
         // After the task file is gone, so that nothing rewrites the sidecar:
         // ids are recycled, and a surviving thread would resurface under the
@@ -970,7 +999,7 @@ impl Operations {
         let Some(mut task) = self.storage.load_task(task_id)? else {
             return Ok(None);
         };
-        task.status = TaskStatus::Todo;
+        task.set_status(TaskStatus::Todo, timefmt::now());
         task.reset_human_restart();
         // The run phase is a sub-state of In Progress: a recovered task left
         // that lifecycle, so a stale design/review marker must not decide the
@@ -995,8 +1024,8 @@ impl Operations {
         if task.status != TaskStatus::Archive {
             return Ok(None);
         }
-        task.status = TaskStatus::Todo;
         task.updated_at = timefmt::now();
+        task.set_status(TaskStatus::Todo, task.updated_at);
         self.storage.save_task(&task)?;
         Ok(Some(task))
     }
