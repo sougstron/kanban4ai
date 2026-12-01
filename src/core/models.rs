@@ -455,10 +455,11 @@ pub struct Task {
     #[serde(default, skip_serializing_if = "is_zero")]
     pub auto_resumes: u32,
     /// Set when an agent moved this task into Review and the user has not yet
-    /// opened its detail. Drives the yellow "unseen review" notifier on the
-    /// board card and the projects list. Cleared by any human action on the
-    /// task (open detail, move, done, rerun, answer). Omitted while false so
-    /// legacy boards round-trip byte-identically.
+    /// read it. Drives the yellow "unseen review" notifier on the board card
+    /// and the projects list. Cleared by opening the detail, by reaching the
+    /// bottom of a completed task's thread, or by any other human action on
+    /// the task (move, done, rerun, answer). Omitted while false so legacy
+    /// boards round-trip byte-identically.
     #[serde(default, skip_serializing_if = "is_false")]
     pub review_unseen: bool,
     /// Where the current In Progress run stands (queued / design / execute /

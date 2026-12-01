@@ -5028,10 +5028,10 @@ impl App {
         Ok(())
     }
 
-    /// Opening a task is the "I've seen it" signal. The card drops its
-    /// notifier at once; the write runs on a launch worker because on a
-    /// synced store it waits for the journal lock and fsyncs, which stalled
-    /// the open by a noticeable beat.
+    /// Opening a task, or reaching the bottom of a completed task's thread,
+    /// is the "I've seen it" signal. The card drops its notifier at once; the
+    /// write runs on a launch worker because on a synced store it waits for
+    /// the journal lock and fsyncs, which stalled the open by a noticeable beat.
     fn mark_review_seen(&mut self, task_id: &str) {
         let mut unseen = false;
         for task in self
@@ -5040,6 +5040,15 @@ impl App {
             .iter_mut()
             .flat_map(|column| column.tasks.iter_mut())
             .filter(|task| task.id == task_id)
+        {
+            unseen |= task.review_unseen;
+            task.review_unseen = false;
+        }
+        if let Some(task) = self
+            .detail
+            .as_mut()
+            .filter(|detail| detail.task_id == task_id)
+            .and_then(|detail| detail.task.as_mut())
         {
             unseen |= task.review_unseen;
             task.review_unseen = false;
@@ -5056,6 +5065,32 @@ impl App {
             refresh: true,
             ..LaunchReport::default()
         });
+    }
+
+    /// The bottom of a completed task's thread is in view, so the unseen
+    /// review circle and the yellow card are no longer needed. Opening still
+    /// clears the notifier; this covers a completion that lands while the
+    /// thread is already open, and opens that do not mark on entry.
+    pub(super) fn mark_completed_thread_read_if_at_bottom(&mut self) {
+        let task_id = {
+            if self.screen != Screen::Detail {
+                return;
+            }
+            let Some(detail) = self.detail.as_ref() else {
+                return;
+            };
+            if detail.diff.open || detail.scroll < detail.max_scroll {
+                return;
+            }
+            let Some(task) = detail.task.as_ref() else {
+                return;
+            };
+            if !task.review_unseen || !completed_for_read(task) {
+                return;
+            }
+            detail.task_id.clone()
+        };
+        self.mark_review_seen(&task_id);
     }
 
     /// Leave the detail screen for wherever it was opened from, refreshing
@@ -8886,6 +8921,13 @@ impl BoardSnapshot {
         }
         Ok(extras)
     }
+}
+
+/// A completion the human can finish reading: Review or Done, with the
+/// completion stamp. A question parked in Review has neither, so scrolling
+/// its thread must not drop the unseen marker.
+fn completed_for_read(task: &Task) -> bool {
+    task.completed_at.is_some() && matches!(task.status, TaskStatus::Review | TaskStatus::Done)
 }
 
 /// Suggestion badge counts for `tasks`, reusing `previous` for unchanged

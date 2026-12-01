@@ -4341,8 +4341,9 @@ impl Operations {
     // ------------------------------------------------------- review / rerun
 
     /// Clear the `review_unseen` notifier flag. Called when the user opens a
-    /// task's detail view: the act of opening it is the "I've seen it" signal.
-    /// Returns true when the flag was set and is now cleared (a write happened).
+    /// task's detail, or when the TUI reaches the bottom of a completed task's
+    /// thread: either act is the "I've seen it" signal. Returns true when the
+    /// flag was set and is now cleared (a write happened).
     pub fn mark_review_seen(&self, task_id: &str) -> Result<bool> {
         // Every TUI open calls this; only a flagged task waits for the lock.
         if !self
