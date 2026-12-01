@@ -10103,6 +10103,38 @@ fn projects_enter_opens_the_selected_project() {
 }
 
 #[test]
+fn projects_right_opens_the_selected_project() {
+    let work = tempfile::tempdir().expect("work");
+    let (_store, mut app) = projects_app(work.path(), None);
+    app.handle_key(key(KeyCode::Right)).expect("open");
+    match app.take_loop_outcome() {
+        Some(LoopOutcome::OpenProject(project)) => {
+            assert_eq!(project.name, "Demo Board");
+        }
+        other => panic!("expected OpenProject, got {other:?}"),
+    }
+}
+
+#[test]
+fn projects_right_on_the_create_cwd_row_does_nothing() {
+    let work = tempfile::tempdir().expect("work");
+    let (_store, mut app) = projects_app(work.path(), Some(work.path().to_path_buf()));
+    let items = app.visible_project_items();
+    assert!(
+        matches!(
+            items.get(app.project_selected),
+            Some(super::projects::ProjectListItem::CreateCwd { .. })
+        ),
+        "selection starts on the pinned create row: {items:?}"
+    );
+    app.handle_key(key(KeyCode::Right)).expect("Right");
+    assert!(
+        app.take_loop_outcome().is_none(),
+        "Right must not switch screens from the create-cwd row"
+    );
+}
+
+#[test]
 fn projects_q_quits_even_when_a_board_lies_behind_the_list() {
     let work = tempfile::tempdir().expect("work");
     let (_store, mut app) = projects_app_with_return(work.path());
@@ -10152,6 +10184,65 @@ fn board_russian_uppercase_ze_switches_to_the_projects_list() {
         Some(LoopOutcome::ShowProjects { return_to }) => assert!(return_to.is_none()),
         other => panic!("expected ShowProjects, got {other:?}"),
     }
+}
+
+/// Columns are configurable, so the To Do column is found by id.
+fn todo_column(app: &App) -> usize {
+    app.board
+        .columns
+        .iter()
+        .position(|column| column.id == TaskStatus::Todo.as_str())
+        .expect("todo column")
+}
+
+#[test]
+fn board_left_in_the_todo_column_opens_the_projects_list() {
+    let (_dir, mut app) = app_with_board();
+    let todo = todo_column(&app);
+    app.focused_column = todo;
+    app.handle_key(key(KeyCode::Left)).expect("Left");
+    match app.take_loop_outcome() {
+        Some(LoopOutcome::ShowProjects { return_to }) => assert!(return_to.is_none()),
+        other => panic!("expected ShowProjects, got {other:?}"),
+    }
+}
+
+#[test]
+fn board_left_in_a_non_todo_column_still_moves_column_focus() {
+    let (_dir, mut app) = app_with_board();
+    let in_progress = app
+        .board
+        .columns
+        .iter()
+        .position(|column| column.id == TaskStatus::InProgress.as_str())
+        .expect("in-progress column");
+    app.focused_column = in_progress;
+    app.handle_key(key(KeyCode::Left)).expect("Left");
+    assert_eq!(app.focused_column, in_progress - 1);
+    assert!(app.take_loop_outcome().is_none());
+}
+
+#[test]
+fn board_backtab_from_the_todo_column_still_moves_column_focus() {
+    let (_dir, mut app) = app_with_board();
+    let todo = todo_column(&app);
+    app.focused_column = todo;
+    app.handle_key(key(KeyCode::BackTab)).expect("BackTab");
+    assert!(
+        app.take_loop_outcome().is_none(),
+        "BackTab must not open the projects list"
+    );
+    assert_eq!(app.focused_column, todo.saturating_sub(1));
+}
+
+#[test]
+fn board_alt_left_from_the_todo_column_does_nothing() {
+    let (_dir, mut app) = app_with_board();
+    let todo = todo_column(&app);
+    app.focused_column = todo;
+    app.handle_key(alt_key(KeyCode::Left)).expect("Alt+Left");
+    assert!(app.take_loop_outcome().is_none());
+    assert_eq!(app.focused_column, todo);
 }
 
 #[test]

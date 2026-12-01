@@ -1817,6 +1817,16 @@ impl App {
             }
             (KeyCode::Char('a'), _) => self.dispatch(UiAction::OpenArchive)?,
             (KeyCode::Char('l'), _) => self.dispatch(UiAction::OpenSessions)?,
+            // Left from the To Do column leaves the board for the projects
+            // list; every other column keeps moving focus, and BackTab/
+            // Alt+Left never leave the board.
+            (KeyCode::Left, m)
+                if self.screen == Screen::Board
+                    && !m.contains(KeyModifiers::ALT)
+                    && self.focused_column_is_todo() =>
+            {
+                self.dispatch(UiAction::OpenProjects)?
+            }
             // Board columns are not tabs: with Alt held (the reserved
             // block/tab navigation) left/right does nothing here.
             (KeyCode::Left, m) | (KeyCode::BackTab, m)
@@ -2390,6 +2400,11 @@ impl App {
                 self.dispatch(UiAction::CreateCwdProject)?
             }
             KeyCode::Enter => self.dispatch(UiAction::OpenProject)?,
+            // Right mirrors Enter on project rows; on the pinned create row
+            // it falls through and does nothing (only Enter/n create).
+            KeyCode::Right if !self.selected_is_create_cwd() => {
+                self.dispatch(UiAction::OpenProject)?
+            }
             KeyCode::Up => self.focus_up(),
             KeyCode::Down => self.focus_down(),
             KeyCode::PageUp => self.page_up(),
@@ -4556,6 +4571,15 @@ impl App {
             self.status = format!("{task_id} is still starting…");
         }
         busy
+    }
+
+    /// Columns are configurable, so the To Do column is matched by id,
+    /// never by position.
+    fn focused_column_is_todo(&self) -> bool {
+        self.board
+            .columns
+            .get(self.focused_column)
+            .is_some_and(|column| column.id == TaskStatus::Todo.as_str())
     }
 
     fn focus_prev_column(&mut self) {

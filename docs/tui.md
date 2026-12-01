@@ -76,7 +76,7 @@ It is the one plain letter that works on the thread of a Review detail
 instead of starting to type; from a text panel use `Alt+o`. Without a pin,
 `o` types as usual.
 
-- `↑/↓/←/→`: Move focus between tasks/columns
+- `↑/↓/←/→`: Move focus between tasks/columns; plain `←` in the To Do column opens the projects list instead — other columns, `BackTab`, and `Alt+←` keep moving column focus
 - `Shift+↑/↓`: Move 3 tasks within the focused board column, or scroll 3
   rendered rows while the detail thread is focused
 - `Ctrl+↑/↓`: Move 10 tasks within the focused board column, or scroll 10
@@ -241,6 +241,8 @@ instead of starting to type; from a text panel use `Alt+o`. Without a pin,
 - `R`: Confirm marking all Review tasks Done
 - `l`: Show running sessions
 - `P`: Open the projects list (from Board, Detail, Archive, Sessions; not while typing). The same physical key works on a Russian layout (`З`).
+- `←` on the Board: from the To Do column, opens the projects list (other columns move column focus; `BackTab` and `Alt+←` always stay on the board)
+- `→` on the Projects screen: open the selected project's board — the same as `Enter`; it does nothing on the pinned `Create project for <cwd>` row
 - `t` on the Projects screen: open the trash — projects removed with their board data (the delete dialog's toggle), newest first with time left. `Enter`/`u` restores, `d` deletes one for good, `D` empties the trash (both confirm), `q`/`Esc` back
 - `Esc` on the Board: clears an active search filter; if the global
   `tui.escape_to_projects` setting is on and the filter is empty, opens the
