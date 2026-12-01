@@ -35,6 +35,7 @@ fn config(ops: &Operations, yaml: &str) {
 }
 fn sub_config(ops: &Operations, yaml: &str) {
     let mut cfg = ops.config.load_raw().unwrap();
+    cfg.inherit.insert("limits".into(), false.into());
     cfg.orchestration
         .insert("subagents".into(), serde_yaml_ng::from_str(yaml).unwrap());
     ops.config.save(&cfg).unwrap();

@@ -366,7 +366,7 @@ impl SettingsTab {
 /// One settings tab's field page, Save/Cancel inclusive: the buttons render
 /// under every tab and save the whole dialog, not just the visible one. Each
 /// inheritable group leads with its "Inherit from global" checkbox.
-const SETTINGS_PAGE_COMMON_FIELDS: [DialogField; 26] = [
+const SETTINGS_PAGE_COMMON_FIELDS: [DialogField; 27] = [
     DialogField::Title,
     DialogField::Theme,
     DialogField::FollowHyprlandTheme,
@@ -385,6 +385,7 @@ const SETTINGS_PAGE_COMMON_FIELDS: [DialogField; 26] = [
     DialogField::InheritLimits,
     DialogField::QueueEnabled,
     DialogField::MaxRunningTotal,
+    DialogField::SpawnMaxChildren,
     DialogField::MaxRunningDesigner,
     DialogField::MaxRunningReviewer,
     DialogField::MaxRunningExecutor,
@@ -416,7 +417,7 @@ const SETTINGS_PAGE_REVIEWER_FIELDS: [DialogField; 7] = [
     DialogField::Cancel,
 ];
 
-const SETTINGS_PAGE_EXECUTOR_FIELDS: [DialogField; 16] = [
+const SETTINGS_PAGE_EXECUTOR_FIELDS: [DialogField; 15] = [
     DialogField::InheritExecutor,
     DialogField::ExecutorMiddle1,
     DialogField::ExecutorMiddle2,
@@ -430,7 +431,6 @@ const SETTINGS_PAGE_EXECUTOR_FIELDS: [DialogField; 16] = [
     DialogField::SpawnPolicy,
     DialogField::SpawnHelperModel,
     DialogField::SpawnMaxDepth,
-    DialogField::SpawnMaxChildren,
     DialogField::Confirm,
     DialogField::Cancel,
 ];
@@ -447,7 +447,7 @@ const SETTINGS_PAGE_INSTRUCTIONS_FIELDS: [DialogField; 4] = [
 /// The Global Settings Common page: the machine-only settings first, then
 /// the global half of every inheritable group on that tab. The other tabs
 /// are the project pages minus their inherit checkbox.
-const GLOBAL_SETTINGS_PAGE_COMMON_FIELDS: [DialogField; 22] = [
+const GLOBAL_SETTINGS_PAGE_COMMON_FIELDS: [DialogField; 23] = [
     DialogField::Theme,
     DialogField::FollowHyprlandTheme,
     DialogField::EscapeToProjects,
@@ -463,6 +463,7 @@ const GLOBAL_SETTINGS_PAGE_COMMON_FIELDS: [DialogField; 22] = [
     DialogField::AutoRestartDelays,
     DialogField::QueueEnabled,
     DialogField::MaxRunningTotal,
+    DialogField::SpawnMaxChildren,
     DialogField::MaxRunningDesigner,
     DialogField::MaxRunningReviewer,
     DialogField::MaxRunningExecutor,
@@ -550,7 +551,6 @@ pub(crate) fn global_settings_page_fields(tab: SettingsTab) -> &'static [DialogF
             DialogField::SpawnPolicy,
             DialogField::SpawnHelperModel,
             DialogField::SpawnMaxDepth,
-            DialogField::SpawnMaxChildren,
             DialogField::Confirm,
             DialogField::Cancel,
         ],
@@ -585,6 +585,7 @@ pub(crate) fn tab_for_field(field: DialogField) -> Option<SettingsTab> {
         | DialogField::MaxRunningPerBackendModel
         | DialogField::AutoRestartEnabled
         | DialogField::AutoRestartDelays
+        | DialogField::SpawnMaxChildren
         | DialogField::IsolationStatus
         | DialogField::InheritAgent
         | DialogField::InheritLimits
@@ -610,7 +611,6 @@ pub(crate) fn tab_for_field(field: DialogField) -> Option<SettingsTab> {
         | DialogField::SpawnPolicy
         | DialogField::SpawnHelperModel
         | DialogField::SpawnMaxDepth
-        | DialogField::SpawnMaxChildren
         | DialogField::InheritExecutor
         | DialogField::ExecutorMiddle1
         | DialogField::ExecutorMiddle2
@@ -657,10 +657,9 @@ pub(crate) fn inherit_checkbox_group(field: DialogField) -> Option<InheritGroup>
 /// fields (name, theme, isolation) and the checkboxes themselves.
 pub(crate) fn field_group(field: DialogField) -> Option<InheritGroup> {
     match field {
-        DialogField::SpawnPolicy
-        | DialogField::SpawnHelperModel
-        | DialogField::SpawnMaxDepth
-        | DialogField::SpawnMaxChildren => Some(InheritGroup::FanOut),
+        DialogField::SpawnPolicy | DialogField::SpawnHelperModel | DialogField::SpawnMaxDepth => {
+            Some(InheritGroup::FanOut)
+        }
         DialogField::AgentSettings
         | DialogField::Backend
         | DialogField::Model
@@ -672,6 +671,7 @@ pub(crate) fn field_group(field: DialogField) -> Option<InheritGroup> {
         | DialogField::MaxRunningReviewer
         | DialogField::MaxRunningExecutor
         | DialogField::MaxRunningPerBackend
+        | DialogField::SpawnMaxChildren
         | DialogField::MaxRunningPerBackendModel => Some(InheritGroup::Limits),
         DialogField::HideKanbanMessages
         | DialogField::AutoRestartEnabled
@@ -1124,7 +1124,7 @@ impl ModalState {
             spawn_helper_model: None,
             spawn_inherited_label: "project defaults".into(),
             spawn_max_depth: one_line("2"),
-            spawn_max_children: one_line("5"),
+            spawn_max_children: one_line("4"),
             use_orchestrator: false,
             use_promptmax: false,
             use_designer: false,
@@ -5272,7 +5272,7 @@ fn render_selector_field(
                     textarea_text(&modal.spawn_max_depth),
                 ),
                 _ => (
-                    "Fan-out maximum children",
+                    "Maximum subagents per parent",
                     textarea_text(&modal.spawn_max_children),
                 ),
             };

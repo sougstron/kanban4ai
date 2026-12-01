@@ -3402,7 +3402,7 @@ fn form_scrolls_only_as_far_as_the_focused_block_needs() {
     assert_eq!(app.modal.as_ref().unwrap().form_scroll, scrolled);
 
     // A taller window re-fits on the next frame and gives hidden rows back.
-    render_at(&mut app, 80, 60);
+    render_at(&mut app, 80, 70);
     assert!(app.modal.as_ref().unwrap().form_scroll < scrolled);
 
     // Focus above the view scrolls up exactly to it.
@@ -13018,6 +13018,7 @@ fn inherited_groups_show_global_values_and_cannot_be_focused() {
     assert_eq!(modal.max_running_total.lines()[0], "7");
     assert!(modal.designer_enabled);
     assert_eq!(modal.task_sort_text().as_deref(), Some("updated_at_desc"));
+    assert!(!modal.field_enabled(DialogField::SpawnMaxChildren));
     assert!(!modal.field_enabled(DialogField::AgentSettings));
     assert!(modal.field_enabled(DialogField::InheritAgent));
     assert!(modal.field_enabled(DialogField::Theme));
@@ -13069,6 +13070,8 @@ fn unticking_a_group_saves_its_shown_values_and_leaves_inherited_groups_alone() 
         .expect("untick limits");
     {
         let modal = app.modal.as_mut().unwrap();
+        assert!(modal.field_enabled(DialogField::SpawnMaxChildren));
+        modal.spawn_max_children = TextArea::new(vec!["0".to_string()]);
         assert!(modal.field_enabled(DialogField::MaxRunningTotal));
         // Unticking keeps the global value as the project's starting point.
         assert_eq!(modal.max_running_total.lines()[0], "7");
@@ -13078,6 +13081,10 @@ fn unticking_a_group_saves_its_shown_values_and_leaves_inherited_groups_alone() 
     assert!(app.modal.is_none(), "{:?}", app.status);
 
     let raw = raw_project_config(&app);
+    assert_eq!(
+        raw["orchestration"]["subagents"]["max_children"].as_u64(),
+        Some(0)
+    );
     assert_eq!(raw["inherit"]["limits"].as_bool(), Some(false));
     assert_eq!(raw["inherit"]["designer"].as_bool(), Some(true));
     assert_eq!(raw["orchestration"]["max_running_total"].as_i64(), Some(7));
@@ -13147,6 +13154,7 @@ fn global_settings_edit_and_save_the_inheritable_groups() {
         assert!(modal.fields().contains(&DialogField::MaxRunningTotal));
         assert!(!modal.fields().contains(&DialogField::InheritLimits));
         assert!(!modal.fields().contains(&DialogField::Title));
+        modal.spawn_max_children = TextArea::new(vec!["12".to_string()]);
         modal.max_running_total = TextArea::new(vec!["9".to_string()]);
         modal.set_settings_tab(SettingsTab::Designer);
         assert_eq!(modal.active_field(), DialogField::DesignerEnabled);
@@ -13161,6 +13169,10 @@ fn global_settings_edit_and_save_the_inheritable_groups() {
     assert!(app.modal.is_none(), "{:?}", app.status);
 
     let saved = ProjectStore::at(dir.path()).load_global_config().unwrap();
+    assert_eq!(
+        saved.orchestration["subagents"]["max_children"].as_u64(),
+        Some(12)
+    );
     assert_eq!(saved.orchestration["max_running_total"].as_i64(), Some(9));
     assert_eq!(
         saved.orchestration["designer"]["enabled"].as_bool(),
@@ -14659,7 +14671,7 @@ fn fanout_project_settings_snapshots() {
     app.modal
         .as_mut()
         .unwrap()
-        .focus_field(DialogField::SpawnMaxChildren);
+        .focus_field(DialogField::SpawnMaxDepth);
     insta::assert_snapshot!("fanout_project_settings", render_at(&mut app, 100, 40));
     app.modal
         .as_mut()
@@ -14687,7 +14699,7 @@ fn fanout_global_settings_snapshot() {
     app.modal
         .as_mut()
         .unwrap()
-        .focus_field(DialogField::SpawnMaxChildren);
+        .focus_field(DialogField::SpawnMaxDepth);
     insta::assert_snapshot!("fanout_global_settings", render_at(&mut app, 100, 40));
 }
 

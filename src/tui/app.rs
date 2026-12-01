@@ -9922,6 +9922,12 @@ fn fill_settings_group(modal: &mut ModalState, config: &BoardConfig, group: Inhe
                 TextArea::new(vec![format_delays(&orch.auto_restart_delays_minutes)]);
         }
         InheritGroup::Limits => {
+            modal.spawn_max_children = TextArea::new(vec![
+                orch.subagents
+                    .max_children
+                    .unwrap_or(orch.spawn.max_children)
+                    .to_string(),
+            ]);
             modal.queue_enabled = orch.queue_enabled;
             modal.max_running_total = TextArea::new(vec![orch.max_running_total.to_string()]);
             modal.max_running_designer =
@@ -9970,7 +9976,6 @@ fn fill_settings_group(modal: &mut ModalState, config: &BoardConfig, group: Inhe
             modal.spawn_policy = Some(orch.spawn.policy);
             modal.spawn_helper_model = Some(orch.spawn.helper_model);
             modal.spawn_max_depth = TextArea::new(vec![orch.spawn.max_depth.to_string()]);
-            modal.spawn_max_children = TextArea::new(vec![orch.spawn.max_children.to_string()]);
         }
         InheritGroup::Executor => {
             let thresholds = orch.executors.thresholds;
@@ -10633,6 +10638,20 @@ fn apply_settings_groups(
     draft: &SettingsDraft,
 ) -> Result<()> {
     let edits = |group: InheritGroup| !modal.inherit.get(group);
+    if edits(InheritGroup::Limits) {
+        let limit: usize = modal
+            .spawn_max_children
+            .lines()
+            .join("")
+            .trim()
+            .parse()
+            .map_err(|_| {
+                KanbanError::Invalid(
+                    "Maximum subagents per parent must be a non-negative integer".into(),
+                )
+            })?;
+        crate::core::config::set_child_limit(&mut config.orchestration, Value::from(limit));
+    }
     if edits(InheritGroup::FanOut) {
         let mut settings = OrchestrationSettings::from_mapping(&config.orchestration).spawn;
         settings.policy = modal.spawn_policy.unwrap_or_default();
@@ -10645,15 +10664,6 @@ fn apply_settings_groups(
             .parse()
             .map_err(|_| {
                 KanbanError::Invalid("Fan-out depth must be a non-negative integer".into())
-            })?;
-        settings.max_children = modal
-            .spawn_max_children
-            .lines()
-            .join("")
-            .trim()
-            .parse()
-            .map_err(|_| {
-                KanbanError::Invalid("Fan-out children must be a non-negative integer".into())
             })?;
         config.orchestration.insert(
             Value::String("spawn".into()),

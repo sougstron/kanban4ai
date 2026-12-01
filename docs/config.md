@@ -662,7 +662,7 @@ preset, except readonly, which falls back to the project default.
 subagents:
   max_parallel_per_parent: 3   # beyond: FIFO in the parent's own queue
   max_running_total: 6         # every subagent on the board (machine guard)
-  max_children: 5              # per parent; absent → spawn.max_children
+  max_children: 4              # per parent; follows Inherit limits; absent → spawn.max_children
   max_depth: 1                 # 1: a subagent cannot spawn subagents
   stall_timeout: 7200          # seconds without transcript/log progress → failed
   context_budget_chars: 4000   # cap of `sub spawn --context` excerpts in the prompt
@@ -682,7 +682,7 @@ spawn:
   policy: allowed              # allowed | forbidden | forced
   helper_model: same           # same | executor_middle | executor_cheap
   max_depth: 2
-  max_children: 5
+  max_children: 4
   wait_poll_secs: 5
   wait_timeout_secs: 600
   wait_eta_secs: 900

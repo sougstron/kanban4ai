@@ -335,14 +335,14 @@ orchestration:
     policy: allowed
     helper_model: same
     max_depth: 2
-    max_children: 5
+    max_children: 4
     wait_poll_secs: 5
     wait_timeout_secs: 600
     wait_eta_secs: 900
   subagents:
     max_parallel_per_parent: 3
     max_running_total: 6
-    max_children: 5
+    max_children: 4
     max_depth: 1
     stall_timeout: 7200
     context_budget_chars: 4000
@@ -725,7 +725,10 @@ impl InheritGroup {
         let orch_has = |key: &str| config.orchestration.contains_key(key);
         match self {
             InheritGroup::Agent => !config.auto_launch.is_empty() || !config.agents.is_empty(),
-            InheritGroup::Limits => LIMIT_KEYS.iter().any(|key| orch_has(key)),
+            InheritGroup::Limits => {
+                LIMIT_KEYS.iter().any(|key| orch_has(key))
+                    || child_limit(&config.orchestration).is_some()
+            }
             InheritGroup::Common => {
                 orch_has("auto_restart") || config.tui.contains_key("hide_kanban_messages")
             }
@@ -805,6 +808,19 @@ fn copy_key(dst: &mut Mapping, src: &Mapping, key: &str) {
     }
 }
 
+fn child_limit(orch: &Mapping) -> Option<&Value> {
+    ["subagents", "spawn"].into_iter().find_map(|section| {
+        orch.get(section)?
+            .get("max_children")
+            .filter(|v| !v.is_null())
+    })
+}
+
+pub(crate) fn set_child_limit(orch: &mut Mapping, limit: Value) {
+    let section = orch.entry(Value::from("subagents")).or_insert(Value::Null);
+    section["max_children"] = limit;
+}
+
 /// Replace every key `group` owns in `dst` with the one in `src`. Keys `src`
 /// does not define are removed from `dst`; run the result through
 /// validation (which merges defaults) before reading it.
@@ -815,6 +831,10 @@ pub fn copy_group(dst: &mut BoardConfig, src: &BoardConfig, group: InheritGroup)
             dst.agents = src.agents.clone();
         }
         InheritGroup::Limits => {
+            let limit = child_limit(&src.orchestration)
+                .cloned()
+                .unwrap_or_else(|| Value::from(SpawnSettings::default().max_children));
+            set_child_limit(&mut dst.orchestration, limit);
             for key in LIMIT_KEYS {
                 copy_key(&mut dst.orchestration, &src.orchestration, key);
             }
@@ -1050,7 +1070,7 @@ impl Default for SpawnSettings {
             policy: SpawnPolicy::Allowed,
             helper_model: SpawnHelperModel::Same,
             max_depth: 2,
-            max_children: 5,
+            max_children: 4,
             wait_poll_secs: 5,
             wait_timeout_secs: 600,
             wait_eta_secs: 900,
@@ -2917,6 +2937,20 @@ impl Config {
         merge_missing(&mut config.auto_launch, &defaults.auto_launch);
         merge_missing(&mut config.notifications, &defaults.notifications);
         merge_missing(&mut config.verification, &defaults.verification);
+        // Preserve the legacy child cap before filling in the canonical default.
+        if config
+            .orchestration
+            .get("subagents")
+            .is_none_or(Value::is_mapping)
+            && config
+                .orchestration
+                .get("subagents")
+                .and_then(|v| v.get("max_children"))
+                .is_none_or(Value::is_null)
+            && let Some(limit) = child_limit(&config.orchestration).cloned()
+        {
+            set_child_limit(&mut config.orchestration, limit);
+        }
         merge_missing_deep(&mut config.orchestration, &defaults.orchestration);
         merge_missing(&mut config.runner, &defaults.runner);
         for (backend, settings) in &defaults.agents {
