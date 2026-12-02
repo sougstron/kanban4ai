@@ -1287,6 +1287,7 @@ impl ModalState {
             ],
             Modal::ReviewFileComment { .. } => &[
                 DialogField::Description,
+                DialogField::Title,
                 DialogField::Confirm,
                 DialogField::Cancel,
             ],
@@ -3897,6 +3898,7 @@ pub fn render(frame: &mut Frame<'_>, app: &App, modal: &mut ModalState, area: Re
             let rows = Layout::vertical([
                 Constraint::Length(1),
                 Constraint::Min(3),
+                Constraint::Length(3),
                 Constraint::Length(4),
             ])
             .split(inner);
@@ -3917,7 +3919,17 @@ pub fn render(frame: &mut Frame<'_>, app: &App, modal: &mut ModalState, area: Re
                 app.is_hovered(HitAction::ModalField(DialogField::Description)),
             );
             register_field(&mut hitboxes, rows[1], DialogField::Description);
-            render_form_buttons(frame, app, modal, rows[2], &mut hitboxes);
+            render_textarea(
+                frame,
+                app,
+                &modal.title,
+                rows[2],
+                "Line number (optional)",
+                modal.active_field() == DialogField::Title,
+                app.is_hovered(HitAction::ModalField(DialogField::Title)),
+            );
+            register_field(&mut hitboxes, rows[2], DialogField::Title);
+            render_form_buttons(frame, app, modal, rows[3], &mut hitboxes);
         }
         Modal::AnswerQuestion { task_id, questions } => {
             render_answer(frame, app, modal, inner, task_id, questions, &mut hitboxes)

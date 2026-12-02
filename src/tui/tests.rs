@@ -15189,14 +15189,16 @@ fn review_diff_comment_shortcut_appends_to_the_unsaved_draft() {
     ));
     app.handle_key(save).unwrap();
     assert!(app.modal.as_ref().unwrap().error.is_some());
-    app.handle_paste("Explain the rename").unwrap();
+    app.handle_paste("Explain the change").unwrap();
     app.handle_key(key(KeyCode::Enter)).unwrap();
     app.handle_paste("Add a regression test").unwrap();
+    app.handle_key(key(KeyCode::Tab)).unwrap();
+    app.handle_paste("2").unwrap();
     app.handle_key(save).unwrap();
     assert!(app.modal.is_none());
-    let body = "Explain the rename\nAdd a regression test";
+    let body = "Explain the change\nAdd a regression test";
     let formatted =
-        crate::core::operations::format_file_review_edit("src/new.rs", None, body).unwrap();
+        crate::core::operations::format_file_review_edit("src/new.rs", Some(2), body).unwrap();
     let draft = format!("inline feedback\n{formatted}");
     assert_eq!(
         app.detail.as_ref().unwrap().review_edits.lines().join("\n"),

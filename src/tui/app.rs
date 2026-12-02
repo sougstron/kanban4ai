@@ -8704,7 +8704,19 @@ impl App {
                     self.modal = Some(modal);
                     return Ok(());
                 };
-                let comment = match format_file_review_edit(&path, None, &modal.description_text())
+                let line = modal.title_text();
+                let line = match line.trim() {
+                    "" => None,
+                    line => match line.parse::<usize>() {
+                        Ok(line) if line > 0 => Some(line),
+                        _ => {
+                            modal.error = Some("Line number must be a positive integer".into());
+                            self.modal = Some(modal);
+                            return Ok(());
+                        }
+                    },
+                };
+                let comment = match format_file_review_edit(&path, line, &modal.description_text())
                 {
                     Ok(comment) => comment,
                     Err(err) => {
