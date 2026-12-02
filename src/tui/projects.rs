@@ -22,7 +22,7 @@ use crate::core::config::Config;
 use crate::core::models::{RunPhase, Session};
 use crate::core::project::{Project, ProjectStore, default_name};
 use crate::core::session::SessionManager;
-use crate::core::storage::{Fingerprint, Storage, stat_ns};
+use crate::core::storage::{Fingerprint, Storage, split_task_file, stat_ns};
 use crate::core::timefmt;
 
 use super::app::{App, HitAction, Hitbox, UiAction};
@@ -697,7 +697,7 @@ fn scan_task_dir(dir: &Path) -> DirScan {
         }
         acc.files += 1;
         if let Ok(content) = fs::read_to_string(entry.path())
-            && let Some(frontmatter) = content.split("---").nth(1)
+            && let Some((frontmatter, _)) = split_task_file(&content)
             && let Ok(flags) = serde_yaml_ng::from_str::<TaskFlags>(frontmatter)
         {
             acc.unseen += u32::from(flags.review_unseen);
@@ -712,6 +712,17 @@ fn scan_task_dir(dir: &Path) -> DirScan {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn scan_task_dir_reads_badges_beside_viewed_paths() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(
+            dir.path().join("TASK-001.md"),
+            "---\nviewed_files: {src/old---name.rs: fingerprint}\nreview_unseen: true\n---\n",
+        )
+        .unwrap();
+        assert_eq!(scan_task_dir(dir.path()).unseen, 1);
+    }
 
     #[test]
     fn cached_session_wait_expires_without_a_file_change() {
