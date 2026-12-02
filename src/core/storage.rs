@@ -417,6 +417,11 @@ impl Storage {
     /// display id. The caller must hold the board lock through creation.
     pub(crate) fn get_next_subagent_id(&self, parent_id: &str) -> Result<String> {
         let prefix = format!("{parent_id}-");
+        if !is_subagent_id(&format!("{prefix}1")) {
+            return Err(KanbanError::Invalid(format!(
+                "invalid parent task id: {parent_id}"
+            )));
+        }
         let next = self
             .status_dirs()
             .into_iter()
@@ -842,19 +847,21 @@ fn task_number(path: &Path) -> Option<u64> {
 }
 
 fn task_file_name_valid(path: &Path) -> bool {
-    let Some(name) = path.file_name().and_then(|name| name.to_str()) else {
-        return false;
-    };
-    let Some(digits) = name
-        .strip_prefix("TASK-")
-        .and_then(|name| name.strip_suffix(".md"))
-    else {
-        return false;
-    };
-    !digits.is_empty()
-        && digits
-            .split('-')
-            .all(|part| !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit()))
+    task_number(path).is_some()
+        || path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .and_then(|name| name.strip_suffix(".md"))
+            .is_some_and(is_subagent_id)
+}
+
+pub(crate) fn is_subagent_id(id: &str) -> bool {
+    id.strip_prefix("TASK-").is_some_and(|numbers| {
+        numbers.contains('-')
+            && numbers.split('-').all(|number| {
+                number.bytes().all(|byte| byte.is_ascii_digit()) && number.parse::<u64>().is_ok()
+            })
+    })
 }
 
 pub(crate) fn stat_ns(path: &Path) -> Option<(u128, u64)> {

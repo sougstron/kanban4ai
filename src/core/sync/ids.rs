@@ -5,7 +5,7 @@
 //! node derives the same winner (earliest creation HLC, node id breaks ties)
 //! and renumbers the other to the next unclaimed number.
 use super::*;
-use crate::core::storage::Storage;
+use crate::core::storage::{Storage, is_subagent_id};
 
 /// Task fields that hold other tasks' ids; replicated as UIDs.
 const REFERENCES: [&str; 3] = ["parent_task", "chained_to", "depends_on"];
@@ -149,7 +149,7 @@ pub(super) fn assign(
         match display {
             Some(display)
                 if number(&display).is_some_and(|number| taken.insert(number))
-                    || number(&display).is_none() && taken_non_numeric.insert(display.clone()) =>
+                    || is_subagent_id(&display) && taken_non_numeric.insert(display.clone()) =>
             {
                 result.insert(uid, (display.clone(), Some(display)));
             }

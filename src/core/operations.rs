@@ -90,7 +90,7 @@ use crate::core::reply;
 use crate::core::scheduler::{Slots, role_for_phase};
 use crate::core::session::{SessionManager, SessionState};
 use crate::core::stats;
-use crate::core::storage::{NewTask, Storage, atomic_write_text};
+use crate::core::storage::{NewTask, Storage, atomic_write_text, is_subagent_id};
 use crate::core::task_diff;
 use crate::core::thread::ThreadManager;
 use crate::core::timefmt;
@@ -790,7 +790,7 @@ impl Operations {
             return Ok(0);
         }
         let expired = |task: &Task| {
-            (task_number(&task.id).is_some() || task.is_subagent())
+            (task_number(&task.id).is_some() || (task.is_subagent() && is_subagent_id(&task.id)))
                 && task.status == TaskStatus::Archive
                 && (now - task.archived_at.unwrap_or(task.updated_at)).num_days() >= i64::from(days)
         };
