@@ -352,6 +352,22 @@ impl Storage {
     pub fn create_task_in_status(&self, new_task: NewTask, status: TaskStatus) -> Result<Task> {
         let _guard = self.lock()?;
         let task_id = self.get_next_id()?;
+        self.create_task_with_id(new_task, status, task_id)
+    }
+
+    /// Create a task with a caller-provided id. The caller must hold the
+    /// board lock when the id was allocated.
+    pub fn create_task_with_id(
+        &self,
+        new_task: NewTask,
+        status: TaskStatus,
+        task_id: String,
+    ) -> Result<Task> {
+        if self.get_task_path(&task_id).is_some() {
+            return Err(KanbanError::Invalid(format!(
+                "task id already exists: {task_id}"
+            )));
+        }
         let mut task = Task::new(task_id.clone(), new_task.title);
         task.runner = new_task.runner;
         task.description = new_task.description;
@@ -393,6 +409,26 @@ impl Storage {
         threads.discard_thread(&task_id)?;
         threads.initialize_task_thread(&task)?;
         Ok(task)
+    }
+
+    /// Allocate the next child id for a parent, preserving the parent's
+    /// display id and never renumbering an existing task.
+    pub fn get_next_subagent_id(&self, parent_id: &str) -> Result<String> {
+        let _guard = self.lock()?;
+        let prefix = format!("{parent_id}-");
+        let next = self
+            .status_dirs()
+            .into_iter()
+            .flat_map(|dir| task_files_in(&dir))
+            .filter_map(|path| {
+                let name = path.file_stem()?.to_str()?;
+                name.strip_prefix(&prefix)?.parse::<u64>().ok()
+            })
+            .max()
+            .unwrap_or(0)
+            .checked_add(1)
+            .ok_or_else(|| KanbanError::Invalid("subagent IDs exhausted".into()))?;
+        Ok(format!("{parent_id}-{next}"))
     }
 
     pub fn load_task(&self, task_id: &str) -> Result<Option<Task>> {
@@ -783,7 +819,7 @@ fn task_files_in(status_dir: &Path) -> Vec<PathBuf> {
         .filter_map(|e| e.ok())
         .filter(is_file_entry)
         .map(|e| e.path())
-        .filter(|p| task_number(p).is_some())
+        .filter(|p| task_file_name_valid(p))
         .collect()
 }
 
@@ -798,10 +834,26 @@ fn task_numbers_in(status_dir: &Path) -> Vec<u64> {
 fn task_number(path: &Path) -> Option<u64> {
     let name = path.file_name()?.to_str()?;
     let digits = name.strip_prefix("TASK-")?.strip_suffix(".md")?;
-    if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
+    if !digits.bytes().all(|b| b.is_ascii_digit()) {
         return None;
     }
     digits.parse().ok()
+}
+
+fn task_file_name_valid(path: &Path) -> bool {
+    let Some(name) = path.file_name().and_then(|name| name.to_str()) else {
+        return false;
+    };
+    let Some(digits) = name
+        .strip_prefix("TASK-")
+        .and_then(|name| name.strip_suffix(".md"))
+    else {
+        return false;
+    };
+    !digits.is_empty()
+        && digits
+            .split('-')
+            .all(|part| !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit()))
 }
 
 pub(crate) fn stat_ns(path: &Path) -> Option<(u128, u64)> {

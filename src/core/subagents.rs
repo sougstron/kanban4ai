@@ -196,6 +196,19 @@ impl Operations {
                     parent.id, effective.max_children
                 )));
             }
+            let settings = self.config.get_orchestration()?.subagents;
+            let live = self
+                .storage
+                .list_tasks(None)?
+                .iter()
+                .filter(|t| t.is_live_subagent() && t.parent_task.as_deref() == Some(&parent.id))
+                .count();
+            if live >= settings.max_parallel_per_parent {
+                return Err(KanbanError::Permission(format!(
+                    "{} already has {} live subagents (max_parallel_per_parent={}); wait for previous subagents with `kanban sub wait` and retry",
+                    parent.id, live, settings.max_parallel_per_parent
+                )));
+            }
             let explicit =
                 request.backend.is_some() || request.model.is_some() || request.effort.is_some();
             let orch = self.config.get_orchestration()?;
@@ -228,46 +241,51 @@ impl Operations {
                 .map(str::trim)
                 .filter(|text| !text.is_empty())
                 .map(|text| cap_chars(text, orch.subagents.context_budget_chars));
-            let mut task = self.create_task(NewTask {
-                title: request.title,
-                description: request.description,
-                agent_backend: if profile.is_some() {
-                    None
-                } else {
-                    request.backend.or(parent.agent_backend.clone())
+            let task_id = self.storage.get_next_subagent_id(&parent.id)?;
+            let mut task = self.storage.create_task_with_id(
+                NewTask {
+                    title: request.title,
+                    description: request.description,
+                    agent_backend: if profile.is_some() {
+                        None
+                    } else {
+                        request.backend.or(parent.agent_backend.clone())
+                    },
+                    ai_model: if profile.is_some() {
+                        None
+                    } else {
+                        request
+                            .model
+                            .or_else(|| same_backend.then(|| parent.ai_model.clone()).flatten())
+                    },
+                    ai_effort: if profile.is_some() {
+                        None
+                    } else {
+                        request
+                            .effort
+                            .or_else(|| same_backend.then(|| parent.ai_effort.clone()).flatten())
+                    },
+                    agent_name: if profile.is_none() && same_backend {
+                        parent.agent_name.clone()
+                    } else {
+                        None
+                    },
+                    explicit_assignment: profile.is_none(),
+                    permission: if request.readonly {
+                        Some("readonly".into())
+                    } else {
+                        parent.permission().map(str::to_owned)
+                    },
+                    // Questions are always refused: unclear points go into the
+                    // summary the parent reads.
+                    silence: true,
+                    parent_task: Some(parent.id.clone()),
+                    role_profile: profile.map(str::to_owned),
+                    ..NewTask::default()
                 },
-                ai_model: if profile.is_some() {
-                    None
-                } else {
-                    request
-                        .model
-                        .or_else(|| same_backend.then(|| parent.ai_model.clone()).flatten())
-                },
-                ai_effort: if profile.is_some() {
-                    None
-                } else {
-                    request
-                        .effort
-                        .or_else(|| same_backend.then(|| parent.ai_effort.clone()).flatten())
-                },
-                agent_name: if profile.is_none() && same_backend {
-                    parent.agent_name.clone()
-                } else {
-                    None
-                },
-                explicit_assignment: profile.is_none(),
-                permission: if request.readonly {
-                    Some("readonly".into())
-                } else {
-                    parent.permission().map(str::to_owned)
-                },
-                // Questions are always refused: unclear points go into the
-                // summary the parent reads.
-                silence: true,
-                parent_task: Some(parent.id.clone()),
-                role_profile: profile.map(str::to_owned),
-                ..NewTask::default()
-            })?;
+                TaskStatus::Todo,
+                task_id,
+            )?;
             task.kind = Some(TaskKind::Subagent);
             task.sub_state = Some(SubState::Queued);
             task.status = TaskStatus::InProgress;
