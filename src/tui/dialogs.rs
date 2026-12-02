@@ -71,6 +71,10 @@ pub enum Modal {
     AddMessage {
         task_id: String,
     },
+    ReviewFileComment {
+        task_id: String,
+        path: String,
+    },
     AnswerQuestion {
         task_id: String,
         questions: Vec<QuestionChoice>,
@@ -1082,7 +1086,10 @@ pub struct ModalState {
 
 impl ModalState {
     pub fn new(modal: Modal) -> Self {
-        let wraps_description = matches!(&modal, Modal::NewTask { .. } | Modal::EditTask { .. });
+        let wraps_description = matches!(
+            &modal,
+            Modal::NewTask { .. } | Modal::EditTask { .. } | Modal::ReviewFileComment { .. }
+        );
         Self {
             modal,
             settings_tab: SettingsTab::Common,
@@ -1274,6 +1281,11 @@ impl ModalState {
             ],
             Modal::AddMessage { .. } => &[
                 DialogField::MessageKind,
+                DialogField::Description,
+                DialogField::Confirm,
+                DialogField::Cancel,
+            ],
+            Modal::ReviewFileComment { .. } => &[
                 DialogField::Description,
                 DialogField::Confirm,
                 DialogField::Cancel,
@@ -1596,7 +1608,10 @@ impl ModalState {
         matches!(
             (&self.modal, self.active_field()),
             (
-                Modal::NewTask { .. } | Modal::EditTask { .. } | Modal::AddMessage { .. },
+                Modal::NewTask { .. }
+                    | Modal::EditTask { .. }
+                    | Modal::AddMessage { .. }
+                    | Modal::ReviewFileComment { .. },
                 DialogField::Description,
             ) | (Modal::AnswerQuestion { .. }, DialogField::Answer)
                 | (
@@ -3877,6 +3892,32 @@ pub fn render(frame: &mut Frame<'_>, app: &App, modal: &mut ModalState, area: Re
         ),
         Modal::AddMessage { task_id } => {
             render_add_message(frame, app, modal, inner, task_id, &mut hitboxes)
+        }
+        Modal::ReviewFileComment { path, .. } => {
+            let rows = Layout::vertical([
+                Constraint::Length(1),
+                Constraint::Min(3),
+                Constraint::Length(4),
+            ])
+            .split(inner);
+            frame.render_widget(
+                Paragraph::new(truncate_display(
+                    &sanitize_terminal_text(path),
+                    rows[0].width.into(),
+                )),
+                rows[0],
+            );
+            render_textarea(
+                frame,
+                app,
+                &modal.description,
+                rows[1],
+                "Comment",
+                modal.active_field() == DialogField::Description,
+                app.is_hovered(HitAction::ModalField(DialogField::Description)),
+            );
+            register_field(&mut hitboxes, rows[1], DialogField::Description);
+            render_form_buttons(frame, app, modal, rows[2], &mut hitboxes);
         }
         Modal::AnswerQuestion { task_id, questions } => {
             render_answer(frame, app, modal, inner, task_id, questions, &mut hitboxes)
@@ -7171,6 +7212,7 @@ fn modal_title(modal: &Modal) -> &'static str {
         Modal::RestoreConfirm { .. } => " Restore task ",
         Modal::QuitConfirm { .. } => " Sync in progress ",
         Modal::AddMessage { .. } => " Add to thread ",
+        Modal::ReviewFileComment { .. } => " Add file comment to review draft ",
         Modal::AnswerQuestion { .. } => " Answer question ",
         Modal::Settings => " Project settings ",
         Modal::GlobalSettings => " Global settings ",

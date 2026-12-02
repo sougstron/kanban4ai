@@ -26,6 +26,11 @@ pub enum AppEvent {
     Tick,
     /// Read-only tick work completed without blocking terminal input.
     TickReady(Box<super::tick_worker::TickResult>),
+    FileViewedReady {
+        worker_id: u64,
+        generation: u64,
+        status: String,
+    },
     /// A background launch finished; its report is waiting on the app.
     LaunchDone,
 }
@@ -107,6 +112,13 @@ pub fn run_event_loop<B: Backend<Error = std::io::Error>>(
             }
             AppEvent::LaunchDone => app.poll_launches(),
             AppEvent::TickReady(result) => app.apply_tick_result(*result)?,
+            AppEvent::FileViewedReady {
+                worker_id,
+                generation,
+                status,
+            } => {
+                app.apply_file_viewed_result(worker_id, generation, status);
+            }
             AppEvent::Tick => {
                 if let Err(error) = network.tick() {
                     app.status = error.to_string();
@@ -150,6 +162,7 @@ fn event_phase(event: &AppEvent) -> &'static str {
         AppEvent::FsDebounced(_) => "board reload",
         AppEvent::Tick => "tick: network",
         AppEvent::TickReady(_) => "tick: apply",
+        AppEvent::FileViewedReady { .. } => "diff: mark viewed",
         AppEvent::LaunchDone => "launch done",
     }
 }

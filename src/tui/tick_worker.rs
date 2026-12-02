@@ -62,7 +62,26 @@ pub(super) struct TickRequest {
     pub global_changed: bool,
     pub live: Vec<LiveTask>,
     /// The task whose detail is open: its diff is (re)computed here.
-    pub diff_task: Option<Task>,
+    pub diff_task: Option<(u64, Task)>,
+}
+
+pub(super) struct FileViewed {
+    pub generation: u64,
+    pub task_id: String,
+    pub path: String,
+    pub fingerprint: String,
+    pub viewed: bool,
+}
+
+impl FileViewed {
+    pub fn save(&self, ops: &Operations) -> String {
+        match ops.set_file_viewed(&self.task_id, &self.path, &self.fingerprint, self.viewed) {
+            Ok(Some(_)) if self.viewed => "Marked file viewed".into(),
+            Ok(Some(_)) => "Marked file unviewed".into(),
+            Ok(None) => "Could not update the mark: file or task changed".into(),
+            Err(err) => format!("Could not update the mark: {err}"),
+        }
+    }
 }
 
 #[derive(Debug)]
@@ -74,8 +93,8 @@ pub struct TickResult {
     pub(super) board: Option<BoardSnapshot>,
     pub(super) progress: HashMap<String, SessionProgress>,
     pub(super) tokens: HashMap<String, TokenBreakdown>,
-    /// The open detail's diff, keyed by task id.
-    pub(super) diff: Option<(String, Option<TaskDiff>)>,
+    /// The open detail's diff and the detail generation it was requested for.
+    pub(super) diff: Option<(u64, Option<TaskDiff>)>,
     pub(super) error: Option<String>,
 }
 
@@ -87,25 +106,19 @@ const DIFF_REFRESH: Duration = Duration::from_secs(5);
 /// is fresher than [`DIFF_REFRESH`].
 #[derive(Default)]
 pub(super) struct DiffCache {
-    entry: Option<(String, NaiveDateTime, Instant, Option<TaskDiff>)>,
+    entry: Option<(Task, Instant, Option<TaskDiff>)>,
 }
 
 impl DiffCache {
     pub(super) fn get(&mut self, ops: &Operations, task: &Task) -> Option<TaskDiff> {
-        if let Some((id, updated, at, diff)) = &self.entry
-            && *id == task.id
-            && *updated == task.updated_at
+        if let Some((cached, at, diff)) = &self.entry
+            && cached == task
             && at.elapsed() < DIFF_REFRESH
         {
             return diff.clone();
         }
         let diff = ops.task_diff(task);
-        self.entry = Some((
-            task.id.clone(),
-            task.updated_at,
-            Instant::now(),
-            diff.clone(),
-        ));
+        self.entry = Some((task.clone(), Instant::now(), diff.clone()));
         diff
     }
 }
@@ -168,28 +181,48 @@ impl ProgressCache {
 
 pub(super) struct TickWorker {
     pub id: u64,
-    tx: Sender<TickRequest>,
+    tx: Sender<Work>,
     handle: JoinHandle<()>,
+}
+
+enum Work {
+    Refresh(Box<TickRequest>),
+    FileViewed(FileViewed),
 }
 
 impl TickWorker {
     pub fn spawn(seed: OperationsSeed, wake: Sender<AppEvent>) -> Self {
         static NEXT_ID: AtomicU64 = AtomicU64::new(1);
         let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
-        let (tx, rx) = mpsc::channel::<TickRequest>();
+        let (tx, rx) = mpsc::channel();
         let handle = thread::spawn(move || {
             let ops = seed.build();
             let mut mirror = None;
             let mut cache = ProgressCache::default();
             let mut diffs = DiffCache::default();
-            while let Ok(request) = rx.recv() {
-                #[cfg(test)]
-                if let Some((gate, entered)) = &request.before_read {
-                    let _ = entered.send(());
-                    let _ = gate.recv();
-                }
-                let result = refresh(&ops, id, request, &mut mirror, &mut cache, &mut diffs);
-                if wake.send(AppEvent::TickReady(Box::new(result))).is_err() {
+            while let Ok(work) = rx.recv() {
+                let event = match work {
+                    Work::Refresh(request) => {
+                        #[cfg(test)]
+                        if let Some((gate, entered)) = &request.before_read {
+                            let _ = entered.send(());
+                            let _ = gate.recv();
+                        }
+                        let result =
+                            refresh(&ops, id, *request, &mut mirror, &mut cache, &mut diffs);
+                        AppEvent::TickReady(Box::new(result))
+                    }
+                    Work::FileViewed(mark) => {
+                        let status = mark.save(&ops);
+                        diffs = DiffCache::default();
+                        AppEvent::FileViewedReady {
+                            worker_id: id,
+                            generation: mark.generation,
+                            status,
+                        }
+                    }
+                };
+                if wake.send(event).is_err() {
                     break;
                 }
             }
@@ -202,11 +235,15 @@ impl TickWorker {
     }
 
     pub fn request(&self, request: TickRequest) -> bool {
-        self.tx.send(request).is_ok()
+        self.tx.send(Work::Refresh(Box::new(request))).is_ok()
+    }
+
+    pub fn set_file_viewed(&self, mark: FileViewed) -> bool {
+        self.tx.send(Work::FileViewed(mark)).is_ok()
     }
 }
 
-// Dropping the sender stops the read-only worker after its current request.
+// Dropping the sender lets the worker finish its queued requests.
 // Never join on project switch: a slow filesystem must not freeze navigation.
 fn refresh(
     ops: &Operations,
@@ -240,7 +277,7 @@ fn refresh(
     let diff = request
         .diff_task
         .as_ref()
-        .map(|task| (task.id.clone(), diffs.get(ops, task)));
+        .map(|(generation, task)| (*generation, diffs.get(ops, task)));
     timer.mark("diff");
     let board = if loaded.is_ok() {
         mirror

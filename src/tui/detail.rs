@@ -14,7 +14,7 @@ use crate::core::models::{
 };
 use crate::core::session::SessionState;
 use crate::core::stats::TaskAnalytics;
-use crate::core::task_diff::TaskDiff;
+use crate::core::task_diff::{FileChangeKind, TaskDiff};
 use crate::core::telemetry::SessionProgress;
 use crate::core::timefmt;
 use crate::core::token_costs::TokenCosts;
@@ -811,14 +811,25 @@ fn render_diff_panel(
             .block(block),
         area,
     );
-    let view = &app.detail.as_ref().unwrap().diff;
+    let detail = app.detail.as_ref().unwrap();
+    let review = detail.file_review_enabled();
+    let view = &detail.diff;
     let message = match (&view.diff, view.loaded) {
         (_, false) => Some("Computing the diff…".to_string()),
         (None, true) => Some(
             "No diff: the task has no worktree, branch, landed commit or backups yet".to_string(),
         ),
         (Some(diff), true) => {
-            let mut header = format!("{} · {}", diff.source.label(), diff.summary());
+            let mut header = if review {
+                format!(
+                    "Viewed {}/{} · M-g mark · M-i comment · ",
+                    diff.viewed_count(),
+                    diff.files.len()
+                )
+            } else {
+                String::new()
+            };
+            header.push_str(&format!("{} · {}", diff.source.label(), diff.summary()));
             if diff.truncated {
                 header.push_str(" · long patch truncated");
             }
@@ -871,11 +882,14 @@ fn render_diff_panel(
             }
         })
         .collect();
+    let prefix_width = if review { 4 } else { 0 };
     let need = diff
         .files
         .iter()
         .zip(&counts)
-        .map(|(file, counts)| sanitize_terminal_text(&file.path).width() + 1 + counts.width())
+        .map(|(file, counts)| {
+            prefix_width + sanitize_terminal_text(&file.path).width() + 1 + counts.width()
+        })
         .max()
         .unwrap_or(0);
     let list_width = diff_list_width(body.width, need);
@@ -902,10 +916,10 @@ fn render_diff_panel(
     let mut list_lines = Vec::with_capacity(diff.files.len());
     for (index, (file, counts)) in diff.files.iter().zip(&counts).enumerate() {
         let width = usize::from(list.width);
-        let counts = truncate_display(counts, width.saturating_sub(2));
-        let path_width = width.saturating_sub(counts.width() + 1);
+        let counts = truncate_display(counts, width.saturating_sub(prefix_width + 2));
+        let path_width = width.saturating_sub(prefix_width + counts.width() + 1);
         let path = truncate_display_start(&sanitize_terminal_text(&file.path), path_width);
-        let pad = " ".repeat(width.saturating_sub(path.width() + counts.width()));
+        let pad = " ".repeat(width.saturating_sub(prefix_width + path.width() + counts.width()));
         let mut row_style = Style::default().fg(theme.fg);
         if index == selected {
             row_style = if focused && !lines_focused {
@@ -914,23 +928,40 @@ fn render_diff_panel(
                 row_style.fg(theme.focus).add_modifier(Modifier::BOLD)
             };
         }
-        list_lines.push(
-            Line::from(vec![
-                Span::raw(path),
-                Span::raw(pad),
-                Span::styled(
-                    counts,
-                    Style::default().fg(if file.binary {
-                        theme.muted
-                    } else if file.removed > file.added {
-                        theme.err
-                    } else {
-                        theme.ok
-                    }),
-                ),
-            ])
-            .style(row_style),
-        );
+        let mut spans = Vec::new();
+        if review {
+            let kind = match file.kind {
+                FileChangeKind::Added => 'A',
+                FileChangeKind::Modified => 'M',
+                FileChangeKind::Deleted => 'D',
+                FileChangeKind::Renamed => 'R',
+                FileChangeKind::Unknown => '?',
+            };
+            let (mark, style) = if file.fingerprint.is_none() {
+                ('·', muted)
+            } else if file.viewed {
+                ('✓', Style::default().fg(theme.ok))
+            } else {
+                ('○', muted)
+            };
+            spans.push(Span::raw(format!("{kind} ")));
+            spans.push(Span::styled(format!("{mark} "), style));
+        }
+        spans.extend([
+            Span::raw(path),
+            Span::raw(pad),
+            Span::styled(
+                counts,
+                Style::default().fg(if file.binary {
+                    theme.muted
+                } else if file.removed > file.added {
+                    theme.err
+                } else {
+                    theme.ok
+                }),
+            ),
+        ]);
+        list_lines.push(Line::from(spans).style(row_style));
     }
 
     // Right: the selected file's path, then its hunks.
@@ -942,13 +973,26 @@ fn render_diff_panel(
     } else {
         Style::default().fg(theme.fg).add_modifier(Modifier::BOLD)
     };
-    let header = Line::from(Span::styled(
-        truncate_display_start(
-            &sanitize_terminal_text(&file.path),
-            usize::from(lines_area.width),
-        ),
-        path_style,
-    ));
+    let path_width = usize::from(lines_area.width);
+    let path = sanitize_terminal_text(&file.path);
+    let path = if review
+        && path_width >= 5
+        && let Some(old_path) = &file.old_path
+    {
+        let old_path = sanitize_terminal_text(old_path);
+        let available = path_width - 3;
+        let old_width = old_path
+            .width()
+            .min(available.saturating_sub(path.width()).max(available / 2));
+        format!(
+            "{} → {}",
+            truncate_display_start(&old_path, old_width),
+            truncate_display_start(&path, available - old_width)
+        )
+    } else {
+        truncate_display_start(&path, path_width)
+    };
+    let header = Line::from(Span::styled(path, path_style));
     let text_width = usize::from(lines_area.width.saturating_sub(1));
     let file_lines: Vec<Line<'static>> = if file.binary {
         vec![Line::from(Span::styled("Binary file", muted))]
