@@ -8501,14 +8501,6 @@ impl App {
                     .unwrap_or(TaskStatus::Todo.as_str())
                     .parse::<TaskStatus>()?;
                 let task = self.ops.create_task_in_status(new_task, target)?;
-                self.ops.update_task(
-                    &task.id,
-                    TaskPatch {
-                        spawn_policy: Some(modal.spawn_policy),
-                        spawn_helper_model: Some(modal.spawn_helper_model),
-                        ..Default::default()
-                    },
-                )?;
                 if target == TaskStatus::Todo {
                     self.status = format!("Created {}", task.id);
                 } else {
@@ -8550,8 +8542,6 @@ impl App {
                         use_designer: Some(modal.use_designer),
                         use_promptmax: Some(modal.use_promptmax),
                         use_reviewer: Some(modal.use_reviewer),
-                        spawn_policy: Some(modal.spawn_policy),
-                        spawn_helper_model: Some(modal.spawn_helper_model),
                         use_orchestrator: Some(modal.use_orchestrator),
                         chained_to: Some(modal.chain_text()),
                         launch_at,
@@ -10033,6 +10023,8 @@ fn selector_index(modal: &ModalState, field: DialogField) -> Option<usize> {
         | DialogField::Description
         | DialogField::SubagentInstructions
         | DialogField::AgentSettings
+        | DialogField::AgentRole
+        | DialogField::SubagentModel
         | DialogField::DesignerAgentSettings
         | DialogField::PromptmaxAgentSettings
         | DialogField::ReviewerAgentSettings
@@ -10188,6 +10180,13 @@ fn fill_settings_group(modal: &mut ModalState, config: &BoardConfig, group: Inhe
             *modal.backend = TextArea::new(vec![
                 mapping_str(Some(&config.auto_launch), "default_agent")
                     .unwrap_or_else(|| "opencode".to_string()),
+            ]);
+            *modal.role = TextArea::new(vec![
+                mapping_str(Some(&config.auto_launch), "role").unwrap_or_else(|| "executor".into()),
+            ]);
+            *modal.subagent_model = TextArea::new(vec![
+                mapping_str(Some(&config.auto_launch), "subagent_model")
+                    .unwrap_or_else(|| "same".into()),
             ]);
         }
         InheritGroup::TaskSort => {
@@ -10895,6 +10894,8 @@ fn pool_entry(previous: Option<&Value>, candidate: &RoleCandidate) -> Value {
 /// The validated inheritable groups of a settings form (project or global).
 struct SettingsDraft {
     backend: String,
+    role: String,
+    subagent_model: String,
     task_sort: String,
     orchestration: OrchestrationDraft,
     subagent_caps: Option<[i64; 3]>,
@@ -10915,6 +10916,20 @@ fn parse_settings_groups(
             .unwrap_or_else(|| TASK_SORT_NUMBER.to_string()),
     )
     .to_string();
+    let role = textarea_text(&modal.role);
+    let subagent_model = textarea_text(&modal.subagent_model);
+    if !matches!(role.as_str(), "executor" | "orchestrator") {
+        return Err((
+            DialogField::AgentRole,
+            "Role must be executor or orchestrator".into(),
+        ));
+    }
+    if !matches!(
+        subagent_model.as_str(),
+        "same" | "executor_middle" | "executor_cheap"
+    ) {
+        return Err((DialogField::SubagentModel, "Invalid subagent model".into()));
+    }
     let subagent_caps = if modal.inherit.get(InheritGroup::Subagents) {
         None
     } else {
@@ -10954,6 +10969,8 @@ fn parse_settings_groups(
     };
     Ok(SettingsDraft {
         backend,
+        role,
+        subagent_model,
         task_sort,
         orchestration: parse_orchestration_modal(modal)?,
         subagent_caps,
@@ -11015,6 +11032,14 @@ fn apply_settings_groups(
         config.auto_launch.insert(
             Value::String("default_agent".to_string()),
             Value::String(draft.backend.clone()),
+        );
+        config.auto_launch.insert(
+            Value::String("role".into()),
+            Value::String(draft.role.clone()),
+        );
+        config.auto_launch.insert(
+            Value::String("subagent_model".into()),
+            Value::String(draft.subagent_model.clone()),
         );
     }
     if edits(InheritGroup::TaskSort) {
