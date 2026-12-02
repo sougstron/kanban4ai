@@ -982,9 +982,15 @@ impl Operations {
                         .logs_dir
                         .join(format!("{}.transcript.jsonl", session.id));
                     let backend = task.agent_backend.as_deref().unwrap_or("");
-                    match crate::core::telemetry::transcript_state(&transcript, backend) {
+                    let (transcript_state, transcript_progress) =
+                        crate::core::telemetry::transcript_watchdog(&transcript, backend);
+                    match transcript_state {
                         crate::core::telemetry::TranscriptState::Complete => {
-                            self.fail_subagent(&task.id, "backend run completed without sub done")?;
+                            self.fail_subagent_for_session(
+                                &task.id,
+                                &session.id,
+                                "backend run completed without sub done",
+                            )?;
                             continue;
                         }
                         crate::core::telemetry::TranscriptState::Noise => {
@@ -992,8 +998,9 @@ impl Operations {
                             // run with no actual assistant progress.
                             let idle = (now - session.started_at).num_seconds();
                             if idle > settings.stall_timeout {
-                                self.fail_subagent(
+                                self.fail_subagent_for_session(
                                     &task.id,
+                                    &session.id,
                                     &format!(
                                         "stalled: no progress for {idle}s (stall_timeout {}s)",
                                         settings.stall_timeout
@@ -1004,7 +1011,9 @@ impl Operations {
                         }
                         _ => {}
                     }
-                    let progress = self.session_progress(&session.id).max(session.started_at);
+                    let progress = transcript_progress
+                        .unwrap_or_else(|| self.session_progress(&session.id))
+                        .max(session.started_at);
                     let idle = (now - progress).num_seconds();
                     if idle > settings.stall_timeout {
                         self.fail_subagent_for_session(
