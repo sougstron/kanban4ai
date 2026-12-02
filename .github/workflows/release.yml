@@ -108,6 +108,9 @@ jobs:
           pattern: release-*
           path: dist
           merge-multiple: true
+      - name: Reject release notes the publisher would truncate
+        run: |
+          node -e 'const n=require("fs").readFileSync("RELEASE_NOTES.md","utf8").length; if(n>124999){console.error("RELEASE_NOTES.md is "+n+" UTF-16 code units; max 124999"); process.exit(1)}'
       - name: Publish GitHub release
         uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2
         with:
