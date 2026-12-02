@@ -297,6 +297,69 @@ fn stall_watchdog_fails_a_silent_subagent() {
 }
 
 #[test]
+fn empty_omo_reply_fails_the_subagent_and_wakes_parent() {
+    let (dir, ops, recorder) = common::ops_with_recorder(true);
+    let parent = parent(&ops);
+    let mut child = spawn(&ops, &parent, "Empty Omo reply");
+    child.agent_backend = Some("omo".into());
+    ops.storage.save_task(&child).unwrap();
+    parent_waits(&ops, &parent);
+    let transcript = dir.path().join(".kanban/logs").join(format!(
+        "{}.transcript.jsonl",
+        child.session.as_deref().unwrap()
+    ));
+    fs::write(
+        transcript,
+        r#"{"type":"message_end","message":{"role":"assistant","content":[]}}
+{"type":"compaction_end"}
+"#,
+    )
+    .unwrap();
+    let before = launches(&recorder, &parent.id);
+    ops.pump_subagents().unwrap();
+    assert_eq!(load(&ops, &child.id).sub_state, Some(SubState::Failed));
+    assert!(
+        load(&ops, &child.id)
+            .sub_reason
+            .unwrap()
+            .contains("completed")
+    );
+    assert_eq!(launches(&recorder, &parent.id), before + 1);
+}
+
+#[test]
+fn compaction_noise_does_not_extend_the_subagent_watchdog() {
+    let (dir, ops, _) = common::ops_with_recorder(true);
+    orchestration(&ops, "subagents", "stall_timeout: 1");
+    let parent = parent(&ops);
+    let mut child = spawn(&ops, &parent, "Compaction loop");
+    child.agent_backend = Some("omo".into());
+    ops.storage.save_task(&child).unwrap();
+    let mgr = SessionManager::new(dir.path());
+    let mut session = mgr.load_session(child.session.as_deref().unwrap()).unwrap();
+    session.started_at -= chrono::Duration::seconds(30);
+    mgr.save_session(&session).unwrap();
+    let transcript = dir.path().join(".kanban/logs").join(format!(
+        "{}.transcript.jsonl",
+        child.session.as_deref().unwrap()
+    ));
+    fs::write(
+        transcript,
+        r#"{"type":"compaction_end"}
+"#,
+    )
+    .unwrap();
+    ops.pump_subagents().unwrap();
+    assert_eq!(load(&ops, &child.id).sub_state, Some(SubState::Failed));
+    assert!(
+        load(&ops, &child.id)
+            .sub_reason
+            .unwrap()
+            .contains("stalled")
+    );
+}
+
+#[test]
 fn legacy_spawned_helpers_stay_visible_board_tasks() {
     let (_dir, ops, _) = common::ops_with_recorder(false);
     let parent = ops.create_task(NewTask::titled("Parent")).unwrap();

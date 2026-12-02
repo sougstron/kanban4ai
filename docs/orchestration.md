@@ -656,7 +656,10 @@ alias of `kanban sub spawn`.
   (`orchestration.auto_restart`), restarting inside the parent's queue; a
   spent ladder, a non-retryable error or a spent auto-resume budget marks it
   `failed`. A watchdog replaces the wait ETA: a running subagent with no
-  transcript/log progress for `subagents.stall_timeout` is failed and killed.
+  real transcript progress for `subagents.stall_timeout` is failed and killed;
+  heartbeat and compaction noise do not reset the watchdog, and an empty Omo
+  assistant reply is treated as a completed run even if its process remains
+  alive.
 - **Parent lifecycle.** Back to To Do, stop, recover, re-run or any move out
   of In Progress cancels and kills live subagents. The parent's `done` is
   refused while subagents are live unless `--cancel-subagents`. Archive and

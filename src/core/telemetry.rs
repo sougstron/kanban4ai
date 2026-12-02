@@ -17,6 +17,60 @@ use std::path::{Path, PathBuf};
 
 use serde_json::Value;
 
+/// What the newest backend event says about a run. Compaction and heartbeat
+/// output is deliberately not progress: it can continue after an empty Omo
+/// reply while the provider is already finished.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TranscriptState {
+    Complete,
+    Progress,
+    Noise,
+    Unknown,
+}
+
+pub fn transcript_state(path: &Path, backend: &str) -> TranscriptState {
+    let Ok(raw) = std::fs::read_to_string(path) else {
+        return TranscriptState::Unknown;
+    };
+    let mut saw_noise = false;
+    for value in raw
+        .lines()
+        .rev()
+        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+    {
+        if !matches!(backend, "pi" | "omp" | "omo") {
+            return TranscriptState::Unknown;
+        }
+        match value.get("type").and_then(Value::as_str) {
+            Some("message_end") => {
+                let Some(message) = value.get("message") else {
+                    saw_noise = true;
+                    continue;
+                };
+                if message.get("role").and_then(Value::as_str) != Some("assistant") {
+                    continue;
+                }
+                let content = message.get("content").and_then(Value::as_array);
+                return if content.is_none_or(Vec::is_empty) {
+                    TranscriptState::Complete
+                } else {
+                    TranscriptState::Progress
+                };
+            }
+            Some("compaction_start") | Some("compaction_end") | Some("message_start") => {
+                saw_noise = true;
+                continue;
+            }
+            _ => continue,
+        }
+    }
+    if saw_noise {
+        TranscriptState::Noise
+    } else {
+        TranscriptState::Unknown
+    }
+}
+
 use crate::core::provenance::{
     claude_tool_summary, codex_tool_summary, opencode_tool_summary, pi_tool_summary,
 };

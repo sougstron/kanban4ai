@@ -496,7 +496,9 @@ impl Operations {
                     sessions.close_session(&session)?;
                 }
             }
-            let _ = crate::agent::kill_session(&session);
+            // Stop both tmux hosts and tracked background process groups. The
+            // latter is needed when a backend keeps compacting after reply.
+            let _ = crate::agent::stop_for_handoff(&self.storage.project_path, &session, || Ok(()));
         }
         self.commit_subagent_work(&task, state.as_str());
         if let Some(parent) = task.parent_task.as_deref() {
@@ -930,6 +932,33 @@ impl Operations {
                 Some(session) if session.status == SessionStatus::Active => {
                     if session.is_waiting() {
                         continue;
+                    }
+                    let transcript = self
+                        .storage
+                        .logs_dir
+                        .join(format!("{}.transcript.jsonl", session.id));
+                    let backend = task.agent_backend.as_deref().unwrap_or("");
+                    match crate::core::telemetry::transcript_state(&transcript, backend) {
+                        crate::core::telemetry::TranscriptState::Complete => {
+                            self.fail_subagent(&task.id, "backend run completed without sub done")?;
+                            continue;
+                        }
+                        crate::core::telemetry::TranscriptState::Noise => {
+                            // Do not let heartbeat/compaction churn extend a
+                            // run with no actual assistant progress.
+                            let idle = (now - session.started_at).num_seconds();
+                            if idle > settings.stall_timeout {
+                                self.fail_subagent(
+                                    &task.id,
+                                    &format!(
+                                        "stalled: no progress for {idle}s (stall_timeout {}s)",
+                                        settings.stall_timeout
+                                    ),
+                                )?;
+                            }
+                            continue;
+                        }
+                        _ => {}
                     }
                     let progress = self.session_progress(&session.id).max(session.started_at);
                     let idle = (now - progress).num_seconds();
