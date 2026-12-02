@@ -5510,16 +5510,16 @@ impl App {
             resolve_inherited(&raw, &InheritFlags::all(true), &global, &mut Vec::new());
         let mut modal = ModalState::new(Modal::Settings);
         modal.isolation_status = Some(crate::core::vcs::availability(self.ops.work_path()));
-        modal.title = TextArea::new(vec![sanitize_terminal_text(&tui_string(
+        *modal.title = TextArea::new(vec![sanitize_terminal_text(&tui_string(
             &config.tui,
             "name",
             "Kanban",
         ))]);
-        modal.theme = TextArea::new(vec![
+        *modal.theme = TextArea::new(vec![
             Theme::normalize_name(&tui_string(&config.tui, "theme", "dark")).to_string(),
         ]);
         modal.follow_hyprland_theme = tui_bool(&config.tui, "follow_hyprland_theme", false);
-        modal.description = super::dialogs::wrapped_description(super::dialogs::lines_or_empty(
+        *modal.description = super::dialogs::wrapped_description(super::dialogs::lines_or_empty(
             &config.instructions,
         ));
         modal.subagent_instructions = Box::new(super::dialogs::wrapped_description(
@@ -5646,9 +5646,9 @@ impl App {
         modal.escape_to_projects = config.escape_to_projects();
         *modal.archive_retention_days =
             super::dialogs::one_line(&config.archive_retention_days().to_string());
-        modal.project_sort = super::dialogs::one_line(config.project_sort());
+        *modal.project_sort = super::dialogs::one_line(config.project_sort());
         modal.update_check_on_open = config.update_check_on_open();
-        modal.theme = TextArea::new(vec![
+        *modal.theme = TextArea::new(vec![
             Theme::normalize_name(config.projects_theme()).to_string(),
         ]);
         modal.follow_hyprland_theme = config.projects_follow_hyprland_theme();
@@ -5711,9 +5711,9 @@ impl App {
         let auto = config.auto_mode();
         modal.auto_mode_enabled = auto.enabled;
         modal.auto_mode_arbiter = auto.questions == AutoQuestions::Arbiter;
-        modal.auto_mode_arbiter_timeout =
+        *modal.auto_mode_arbiter_timeout =
             super::dialogs::one_line(&auto.arbiter_timeout_secs.to_string());
-        modal.auto_mode_max_resolver_runs =
+        *modal.auto_mode_max_resolver_runs =
             super::dialogs::one_line(&auto.max_resolver_runs.to_string());
         modal.set_backend_text_for(
             AgentSlot::Arbiter,
@@ -5987,8 +5987,8 @@ impl App {
     fn open_new_project_dialog(&mut self) {
         let mut modal = ModalState::new(Modal::NewProject);
         if let Some(path) = &self.create_cwd {
-            modal.description = super::dialogs::one_line(&path.display().to_string());
-            modal.title = super::dialogs::one_line(&projects::default_project_name(path));
+            *modal.description = super::dialogs::one_line(&path.display().to_string());
+            *modal.title = super::dialogs::one_line(&projects::default_project_name(path));
         }
         modal.capture_initial_values();
         self.modal = Some(modal);
@@ -6002,7 +6002,7 @@ impl App {
         let mut modal = ModalState::new(Modal::RenameProject {
             id: row.project.id.clone(),
         });
-        modal.title = super::dialogs::one_line(&row.display_name);
+        *modal.title = super::dialogs::one_line(&row.display_name);
         modal.capture_initial_values();
         self.modal = Some(modal);
     }
@@ -6015,7 +6015,7 @@ impl App {
         let mut modal = ModalState::new(Modal::SetProjectPath {
             id: row.project.id.clone(),
         });
-        modal.description = super::dialogs::one_line(&row.project.work_path.display().to_string());
+        *modal.description = super::dialogs::one_line(&row.project.work_path.display().to_string());
         modal.capture_initial_values();
         self.modal = Some(modal);
     }
@@ -7552,13 +7552,13 @@ impl App {
             .and_then(Value::as_mapping);
         let settings_primary = modal.is_settings_form() && slot == AgentSlot::Primary;
         if settings_primary {
-            modal.model = TextArea::new(vec![
+            *modal.model = TextArea::new(vec![
                 mapping_str(backend_settings, "model").unwrap_or_default(),
             ]);
-            modal.effort = TextArea::new(vec![
+            *modal.effort = TextArea::new(vec![
                 mapping_str(backend_settings, "effort").unwrap_or_default(),
             ]);
-            modal.agent = TextArea::new(vec![
+            *modal.agent = TextArea::new(vec![
                 mapping_str(backend_settings, "agent").unwrap_or_default(),
             ]);
         }
@@ -9942,13 +9942,13 @@ fn fill_settings_group(modal: &mut ModalState, config: &BoardConfig, group: Inhe
     let orch = OrchestrationSettings::from_mapping(&config.orchestration);
     match group {
         InheritGroup::Agent => {
-            modal.backend = TextArea::new(vec![
+            *modal.backend = TextArea::new(vec![
                 mapping_str(Some(&config.auto_launch), "default_agent")
                     .unwrap_or_else(|| "opencode".to_string()),
             ]);
         }
         InheritGroup::TaskSort => {
-            modal.task_sort = TextArea::new(vec![
+            *modal.task_sort = TextArea::new(vec![
                 normalize_task_sort(&tui_string(&config.tui, "task_sort", TASK_SORT_NUMBER))
                     .to_string(),
             ]);
@@ -9960,28 +9960,28 @@ fn fill_settings_group(modal: &mut ModalState, config: &BoardConfig, group: Inhe
         InheritGroup::Common => {
             modal.hide_kanban_messages = tui_bool(&config.tui, "hide_kanban_messages", false);
             modal.auto_restart_enabled = orch.auto_restart_enabled;
-            modal.auto_restart_delays =
+            *modal.auto_restart_delays =
                 TextArea::new(vec![format_delays(&orch.auto_restart_delays_minutes)]);
         }
         InheritGroup::Limits => {
-            modal.spawn_max_children = TextArea::new(vec![
+            *modal.spawn_max_children = TextArea::new(vec![
                 orch.subagents
                     .max_children
                     .unwrap_or(orch.spawn.max_children)
                     .to_string(),
             ]);
             modal.queue_enabled = orch.queue_enabled;
-            modal.max_running_total = TextArea::new(vec![orch.max_running_total.to_string()]);
-            modal.max_running_designer =
+            *modal.max_running_total = TextArea::new(vec![orch.max_running_total.to_string()]);
+            *modal.max_running_designer =
                 TextArea::new(vec![role_cap(&orch, "designer").to_string()]);
-            modal.max_running_reviewer =
+            *modal.max_running_reviewer =
                 TextArea::new(vec![role_cap(&orch, "reviewer").to_string()]);
-            modal.max_running_executor =
+            *modal.max_running_executor =
                 TextArea::new(vec![role_cap(&orch, "executor").to_string()]);
-            modal.max_running_per_backend = TextArea::new(lines_or_blank(&format_backend_cap_map(
-                &orch.max_running_per_backend,
-            )));
-            modal.max_running_per_backend_model = TextArea::new(lines_or_blank(
+            *modal.max_running_per_backend = TextArea::new(lines_or_blank(
+                &format_backend_cap_map(&orch.max_running_per_backend),
+            ));
+            *modal.max_running_per_backend_model = TextArea::new(lines_or_blank(
                 &format_sorted_cap_map(&orch.max_running_per_backend_model),
             ));
         }
@@ -10008,22 +10008,22 @@ fn fill_settings_group(modal: &mut ModalState, config: &BoardConfig, group: Inhe
             modal.set_model_text_for(AgentSlot::Reviewer, bot.model.as_deref().unwrap_or(""));
             modal.set_effort_text_for(AgentSlot::Reviewer, bot.effort.as_deref().unwrap_or(""));
             modal.set_agent_text_for(AgentSlot::Reviewer, bot.agent.as_deref().unwrap_or(""));
-            modal.reviewer_on_changes = TextArea::new(vec![match bot.on_changes_requested {
+            *modal.reviewer_on_changes = TextArea::new(vec![match bot.on_changes_requested {
                 OnChangesRequested::InProgress => "in_progress".to_string(),
                 OnChangesRequested::Todo => "todo".to_string(),
             }]);
-            modal.reviewer_max_rounds = TextArea::new(vec![bot.max_rounds.to_string()]);
+            *modal.reviewer_max_rounds = TextArea::new(vec![bot.max_rounds.to_string()]);
         }
         InheritGroup::FanOut => {
             modal.spawn_policy = Some(orch.spawn.policy);
             modal.spawn_helper_model = Some(orch.spawn.helper_model);
-            modal.spawn_max_depth = TextArea::new(vec![orch.spawn.max_depth.to_string()]);
+            *modal.spawn_max_depth = TextArea::new(vec![orch.spawn.max_depth.to_string()]);
         }
         InheritGroup::Executor => {
             let thresholds = orch.executors.thresholds;
-            modal.executor_week_threshold =
+            *modal.executor_week_threshold =
                 TextArea::new(vec![format!("{}", thresholds.week_percent)]);
-            modal.executor_five_hour_threshold =
+            *modal.executor_five_hour_threshold =
                 TextArea::new(vec![format!("{}", thresholds.five_hour_percent)]);
         }
     }
