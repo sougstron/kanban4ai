@@ -19,6 +19,7 @@ use kanban4ai::core::thread::ThreadManager;
 use std::fs;
 use std::path::Path;
 use std::process::{Command, Stdio};
+use std::thread;
 
 fn orchestration(ops: &Operations, key: &str, yaml: &str) {
     let mut cfg = ops.config.load_raw().unwrap();
@@ -157,6 +158,45 @@ fn trigger_wait_ignores_time_and_wakes_exactly_once() {
     ops.pump_subagents().unwrap();
     assert_eq!(launches(&recorder, &parent.id), before + 1);
     assert_eq!(load(&ops, &parent.id).auto_resumes, 0);
+}
+
+#[test]
+fn simultaneous_sibling_exits_each_resume_only_its_own_run() {
+    let (dir, ops, _) = common::ops_with_recorder(true);
+    let parent = parent(&ops);
+    let a = spawn(&ops, &parent, "A");
+    let b = spawn(&ops, &parent, "B");
+    let root = dir.path().to_path_buf();
+    let ids = [
+        (a.id.clone(), a.session.clone().unwrap()),
+        (b.id.clone(), b.session.clone().unwrap()),
+    ];
+
+    let threads: Vec<_> = ids
+        .into_iter()
+        .map(|(task_id, session_id)| {
+            let root = root.clone();
+            thread::spawn(move || {
+                Operations::with_launcher(&root, Box::new(RecordingLauncher::new()))
+                    .reconcile_agent_exit(&task_id, &session_id, 0)
+                    .unwrap()
+            })
+        })
+        .collect();
+    let outcomes: Vec<_> = threads
+        .into_iter()
+        .map(|thread| thread.join().unwrap())
+        .collect();
+    assert!(
+        outcomes
+            .iter()
+            .all(|outcome| matches!(outcome, AgentExitOutcome::Resumed(_)))
+    );
+    for task in [load(&ops, &a.id), load(&ops, &b.id)] {
+        assert_eq!(task.sub_state, Some(SubState::Running));
+        assert_ne!(task.session.as_deref(), Some(a.session.as_deref().unwrap()));
+        assert_ne!(task.session.as_deref(), Some(b.session.as_deref().unwrap()));
+    }
 }
 
 #[test]

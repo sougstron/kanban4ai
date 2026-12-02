@@ -412,6 +412,22 @@ fn pump_project(
     // would otherwise miss them.
     let timeout = ops.config.get_threshold("session_heartbeat_timeout")?;
     for session in SessionManager::new(ops.data_root()).check_sessions(timeout)? {
+        if ops
+            .storage
+            .load_task(&session.task_id)?
+            .is_some_and(|task| task.is_subagent())
+        {
+            let _ = ops.fail_subagent_for_session(
+                &session.task_id,
+                &session.id,
+                "session heartbeat timed out",
+            );
+            lines.push(format!(
+                "{ts} {} failed subagent {} (task: {})",
+                project.id, session.id, session.task_id
+            ));
+            continue;
+        }
         let _ = ops.schedule_crash_restart(&session.task_id, "heartbeat timeout");
         lines.push(format!(
             "{ts} {} reap {} (task: {})",

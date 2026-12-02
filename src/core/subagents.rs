@@ -465,21 +465,43 @@ impl Operations {
     /// `kanban sub cancel`: kill a live subagent and make it terminal.
     /// Cancelling a terminal subagent is a no-op.
     pub fn sub_cancel(&self, task_id: &str, reason: &str) -> Result<Task> {
-        self.stop_subagent(task_id, SubState::Cancelled, reason)
+        self.stop_subagent(task_id, SubState::Cancelled, reason, None)
+            .map(|task| task.expect("unconditional subagent stop cannot be skipped"))
     }
 
     /// Mark a live subagent failed (launch failure, spent crash budget,
     /// stall watchdog) and wake its parent.
     pub fn fail_subagent(&self, task_id: &str, reason: &str) -> Result<Task> {
-        self.stop_subagent(task_id, SubState::Failed, reason)
+        self.stop_subagent(task_id, SubState::Failed, reason, None)
+            .map(|task| task.expect("unconditional subagent stop cannot be skipped"))
     }
 
-    fn stop_subagent(&self, task_id: &str, state: SubState, reason: &str) -> Result<Task> {
+    /// Fail only the run still owned by `session_id`. Exit callbacks and
+    /// watchdogs can arrive after a replacement session has claimed the task.
+    pub(crate) fn fail_subagent_for_session(
+        &self,
+        task_id: &str,
+        session_id: &str,
+        reason: &str,
+    ) -> Result<Option<Task>> {
+        self.stop_subagent(task_id, SubState::Failed, reason, Some(session_id))
+    }
+
+    fn stop_subagent(
+        &self,
+        task_id: &str,
+        state: SubState,
+        reason: &str,
+        expected_session: Option<&str>,
+    ) -> Result<Option<Task>> {
         let (task, session) = {
             let _guard = self.storage.lock()?;
             let mut task = self.load_subagent(task_id)?;
             if task.sub_state.is_some_and(SubState::is_terminal) {
-                return Ok(task);
+                return Ok(Some(task));
+            }
+            if expected_session.is_some_and(|expected| task.session.as_deref() != Some(expected)) {
+                return Ok(None);
             }
             let session = task.session.clone();
             self.finish_subagent(&mut task, state, Some(reason))?;
@@ -507,7 +529,7 @@ impl Operations {
             });
         }
         self.subagent_settled(&task);
-        Ok(task)
+        Ok(Some(task))
     }
 
     /// Make `task` terminal under the board lock held by the caller. The
@@ -963,8 +985,9 @@ impl Operations {
                     let progress = self.session_progress(&session.id).max(session.started_at);
                     let idle = (now - progress).num_seconds();
                     if idle > settings.stall_timeout {
-                        self.fail_subagent(
+                        self.fail_subagent_for_session(
                             &task.id,
+                            &session.id,
                             &format!(
                                 "stalled: no progress for {idle}s (stall_timeout {}s)",
                                 settings.stall_timeout
@@ -975,14 +998,17 @@ impl Operations {
                 Some(session) => {
                     let ended = session.ended_at.unwrap_or(session.last_seen);
                     if (now - ended).num_seconds() > ORPHAN_GRACE_SECS {
-                        self.fail_subagent(
+                        self.fail_subagent_for_session(
                             &task.id,
+                            &session.id,
                             &format!("session {} ended without sub done", session.id),
                         )?;
                     }
                 }
                 None => {
-                    self.fail_subagent(&task.id, "no agent session")?;
+                    if let Some(session_id) = task.session.as_deref() {
+                        self.fail_subagent_for_session(&task.id, session_id, "no agent session")?;
+                    }
                 }
             }
         }
@@ -1017,13 +1043,28 @@ impl Operations {
         deadline: Option<chrono::NaiveDateTime>,
         cause: &str,
     ) -> Result<bool> {
+        self.schedule_subagent_restart_for_session(task_id, None, deadline, cause)
+    }
+
+    /// Schedule a restart only while the crashed session still owns the
+    /// subagent. A late exit callback must not schedule a later run.
+    pub(crate) fn schedule_subagent_restart_for_session(
+        &self,
+        task_id: &str,
+        session_id: Option<&str>,
+        deadline: Option<chrono::NaiveDateTime>,
+        cause: &str,
+    ) -> Result<bool> {
         let orch = self.config.get_orchestration()?;
         let spent = {
             let _guard = self.storage.lock()?;
             let Some(mut task) = self.storage.load_task(task_id)? else {
                 return Ok(false);
             };
-            if task.sub_state != Some(SubState::Running) || task.restart_at.is_some() {
+            if task.sub_state != Some(SubState::Running)
+                || task.restart_at.is_some()
+                || session_id.is_some_and(|session| task.session.as_deref() != Some(session))
+            {
                 return Ok(false);
             }
             let delays = &orch.auto_restart_delays_minutes;
@@ -1051,7 +1092,15 @@ impl Operations {
             }
         };
         if spent {
-            self.fail_subagent(task_id, &format!("{cause}; crash-restart budget spent"))?;
+            if let Some(session_id) = session_id {
+                self.fail_subagent_for_session(
+                    task_id,
+                    session_id,
+                    &format!("{cause}; crash-restart budget spent"),
+                )?;
+            } else {
+                self.fail_subagent(task_id, &format!("{cause}; crash-restart budget spent"))?;
+            }
             return Ok(false);
         }
         Ok(true)
