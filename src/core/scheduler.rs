@@ -288,6 +288,18 @@ impl Operations {
         // crash-restart backoff (or stay crashed when that budget is spent).
         let heartbeat_timeout = self.config.get_threshold("session_heartbeat_timeout")?;
         for session in self.session_manager().check_sessions(heartbeat_timeout)? {
+            if self
+                .storage
+                .load_task(&session.task_id)?
+                .is_some_and(|task| task.is_subagent())
+            {
+                let _ = self.fail_subagent_for_session(
+                    &session.task_id,
+                    &session.id,
+                    "session heartbeat timed out",
+                );
+                continue;
+            }
             let _ = self.schedule_crash_restart(&session.task_id, "heartbeat timeout");
         }
         // Subagents run outside the board queue on their own caps; pump
