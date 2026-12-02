@@ -68,8 +68,8 @@ use crate::agent::{
 };
 use crate::core::ask_form::AskForm;
 use crate::core::config::{
-    Config, ExecutorPools, IsolationCleanup, IsolationLand, IsolationMode, IsolationOnConflict,
-    IsolationSeed, IsolationSettings, OnChangesRequested, RoleCandidate,
+    AgentRole, Config, ExecutorPools, IsolationCleanup, IsolationLand, IsolationMode,
+    IsolationOnConflict, IsolationSeed, IsolationSettings, OnChangesRequested, RoleCandidate,
 };
 use crate::core::context::{ContextManager, role_for_source};
 use crate::core::error::{KanbanError, Result};
@@ -1791,16 +1791,28 @@ impl Operations {
                 ));
             }
 
+            let children = self.storage.get_all_tasks()?;
+            let has_successful_child = children.iter().any(|child| {
+                (child.is_subagent() || child.spawned)
+                    && child.parent_task.as_deref() == Some(&task.id)
+                    && (child.sub_state == Some(SubState::Done)
+                        || matches!(child.status, TaskStatus::Review | TaskStatus::Done))
+            });
+            let effective_spawn = self.effective_spawn(&task)?;
+            let role_requires_child = self.config.load()?.agent_role() == AgentRole::Orchestrator
+                && effective_spawn.max_children > 0
+                && effective_spawn.policy != crate::core::config::SpawnPolicy::Forbidden;
             if is_agent
-                && self.effective_spawn(&task)?.requires_helper
-                && !self
-                    .storage
-                    .get_all_tasks()?
-                    .iter()
-                    .any(|child| child.spawned && child.parent_task.as_deref() == Some(&task.id))
+                && (effective_spawn.requires_helper || role_requires_child)
+                && !has_successful_child
             {
+                let requirement = if effective_spawn.requires_helper {
+                    "spawn_policy is forced"
+                } else {
+                    "orchestrator role requires a successful subagent"
+                };
                 return Err(KanbanError::Permission(format!(
-                    "spawn_policy is forced for {}; create a subagent with kanban sub spawn --parent {} before done",
+                    "{requirement} for {}; create one with kanban sub spawn --parent {}",
                     task.id, task.id
                 )));
             }

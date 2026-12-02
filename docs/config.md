@@ -314,6 +314,9 @@ Controls how delegating a task spawns a background agent job (shared across all 
 - `auto_complete_on_exit`: false - whether agent exit auto-completes the task
 - `default_agent`: opencode - backend used when a task has no `agent_backend`. Creating or saving a task with Default selected writes this (and that backend's model/effort/agent) onto the task
 - `model` / `models` / `agent`: opencode back-compat mirrors of `agents.opencode.*`
+- `role`: `executor` (default, solo) or `orchestrator` (may delegate)
+- `subagent_model`: `same`, `executor_middle`, or `executor_cheap`; this is the
+  primary child-model choice
 
 ## Orchestration Settings (.kanban/config.yaml `orchestration:`)
 
@@ -704,6 +707,10 @@ and `spawn.*` keys remain supported. Projects without an explicit
 `inherit.subagents` retain their existing dedicated subagent values and use
 `inherit.limits` for the total child cap. Dedicated policy and helper model values take precedence over legacy values. Effective policy/model resolve
 task override → project → global.
+The new `auto_launch.role` and `auto_launch.subagent_model` keys win over
+legacy fan-out settings. On older boards, `spawn.policy: forced` migrates to
+the orchestrator role and the legacy helper model is read as the child-model
+fallback.
 The shared `Config::effective_spawn` resolver also enforces depth. Zero depth or
 zero children disables further spawning. Wait durations must be positive.
 

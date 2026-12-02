@@ -5,10 +5,27 @@ mod common;
 use std::fs;
 
 use kanban4ai::core::config::{
-    Config, InheritFlags, InheritGroup, IsolationCleanup, IsolationLand, IsolationMode,
-    IsolationOnConflict, IsolationSeed, OnChangesRequested, OrchestrationSettings,
+    AgentRole, BoardConfig, Config, InheritFlags, InheritGroup, IsolationCleanup, IsolationLand,
+    IsolationMode, IsolationOnConflict, IsolationSeed, OnChangesRequested, OrchestrationSettings,
     SpawnHelperModel, SpawnPolicy,
 };
+
+#[test]
+fn agent_role_and_subagent_model_prefer_new_keys_and_migrate_legacy_values() {
+    let legacy: BoardConfig = serde_yaml_ng::from_str(
+        "orchestration:\n  spawn: {policy: forced, helper_model: executor_cheap}\n",
+    )
+    .unwrap();
+    assert_eq!(legacy.agent_role(), AgentRole::Orchestrator);
+    assert_eq!(legacy.subagent_model(), SpawnHelperModel::ExecutorCheap);
+
+    let explicit: BoardConfig = serde_yaml_ng::from_str(
+        "auto_launch: {role: executor, subagent_model: executor_middle}\norchestration:\n  spawn: {policy: forced, helper_model: executor_cheap}\n",
+    )
+    .unwrap();
+    assert_eq!(explicit.agent_role(), AgentRole::Executor);
+    assert_eq!(explicit.subagent_model(), SpawnHelperModel::ExecutorMiddle);
+}
 
 fn write_config(dir: &tempfile::TempDir, content: &str) -> Config {
     let kanban = dir.path().join(".kanban");
