@@ -240,10 +240,16 @@ pub enum DialogField {
     InheritReviewer,
     InheritExecutor,
     InheritFanOut,
+    InheritSubagents,
     SpawnPolicy,
     SpawnHelperModel,
     SpawnMaxDepth,
     SpawnMaxChildren,
+    SubagentPolicy,
+    SubagentHelperModel,
+    SubagentMaxDepth,
+    SubagentMaxChildren,
+    SubagentMaxParallel,
     Confirm,
     Cancel,
     PurgeData,
@@ -421,7 +427,7 @@ const SETTINGS_PAGE_REVIEWER_FIELDS: [DialogField; 7] = [
     DialogField::Cancel,
 ];
 
-const SETTINGS_PAGE_EXECUTOR_FIELDS: [DialogField; 15] = [
+const SETTINGS_PAGE_EXECUTOR_FIELDS: [DialogField; 21] = [
     DialogField::InheritExecutor,
     DialogField::ExecutorMiddle1,
     DialogField::ExecutorMiddle2,
@@ -435,6 +441,12 @@ const SETTINGS_PAGE_EXECUTOR_FIELDS: [DialogField; 15] = [
     DialogField::SpawnPolicy,
     DialogField::SpawnHelperModel,
     DialogField::SpawnMaxDepth,
+    DialogField::InheritSubagents,
+    DialogField::SubagentPolicy,
+    DialogField::SubagentHelperModel,
+    DialogField::SubagentMaxDepth,
+    DialogField::SubagentMaxChildren,
+    DialogField::SubagentMaxParallel,
     DialogField::Confirm,
     DialogField::Cancel,
 ];
@@ -555,6 +567,11 @@ pub(crate) fn global_settings_page_fields(tab: SettingsTab) -> &'static [DialogF
             DialogField::SpawnPolicy,
             DialogField::SpawnHelperModel,
             DialogField::SpawnMaxDepth,
+            DialogField::SubagentPolicy,
+            DialogField::SubagentHelperModel,
+            DialogField::SubagentMaxDepth,
+            DialogField::SubagentMaxChildren,
+            DialogField::SubagentMaxParallel,
             DialogField::Confirm,
             DialogField::Cancel,
         ],
@@ -612,9 +629,15 @@ pub(crate) fn tab_for_field(field: DialogField) -> Option<SettingsTab> {
         | DialogField::ReviewerOnChanges
         | DialogField::ReviewerMaxRounds => Some(SettingsTab::Reviewer),
         DialogField::InheritFanOut
+        | DialogField::InheritSubagents
         | DialogField::SpawnPolicy
         | DialogField::SpawnHelperModel
         | DialogField::SpawnMaxDepth
+        | DialogField::SubagentPolicy
+        | DialogField::SubagentHelperModel
+        | DialogField::SubagentMaxDepth
+        | DialogField::SubagentMaxChildren
+        | DialogField::SubagentMaxParallel
         | DialogField::InheritExecutor
         | DialogField::ExecutorMiddle1
         | DialogField::ExecutorMiddle2
@@ -653,6 +676,7 @@ pub(crate) fn inherit_checkbox_group(field: DialogField) -> Option<InheritGroup>
         DialogField::InheritReviewer => Some(InheritGroup::Reviewer),
         DialogField::InheritExecutor => Some(InheritGroup::Executor),
         DialogField::InheritFanOut => Some(InheritGroup::FanOut),
+        DialogField::InheritSubagents => Some(InheritGroup::Subagents),
         _ => None,
     }
 }
@@ -664,6 +688,11 @@ pub(crate) fn field_group(field: DialogField) -> Option<InheritGroup> {
         DialogField::SpawnPolicy | DialogField::SpawnHelperModel | DialogField::SpawnMaxDepth => {
             Some(InheritGroup::FanOut)
         }
+        DialogField::SubagentPolicy
+        | DialogField::SubagentHelperModel
+        | DialogField::SubagentMaxDepth
+        | DialogField::SubagentMaxChildren
+        | DialogField::SubagentMaxParallel => Some(InheritGroup::Subagents),
         DialogField::AgentSettings
         | DialogField::Backend
         | DialogField::Model
@@ -960,6 +989,9 @@ pub struct ModalState {
     pub spawn_inherited_label: String,
     pub spawn_max_depth: Box<TextArea<'static>>,
     pub spawn_max_children: Box<TextArea<'static>>,
+    pub subagent_max_depth: Box<TextArea<'static>>,
+    pub subagent_max_children: Box<TextArea<'static>>,
+    pub subagent_max_parallel: Box<TextArea<'static>>,
     pub use_orchestrator: bool,
     pub use_promptmax: bool,
     pub use_designer: bool,
@@ -1085,6 +1117,18 @@ pub struct ModalState {
 }
 
 impl ModalState {
+    pub(crate) fn subagent_policy_value(&self) -> String {
+        self.spawn_policy
+            .map(|v| v.as_str().to_string())
+            .unwrap_or_else(|| "inherit (legacy/default)".into())
+    }
+
+    pub(crate) fn subagent_helper_model_value(&self) -> String {
+        self.spawn_helper_model
+            .map(|v| v.as_str().to_string())
+            .unwrap_or_else(|| "inherit (legacy/default)".into())
+    }
+
     pub fn new(modal: Modal) -> Self {
         let wraps_description = matches!(
             &modal,
@@ -1132,6 +1176,9 @@ impl ModalState {
             spawn_inherited_label: "project defaults".into(),
             spawn_max_depth: Box::new(one_line("2")),
             spawn_max_children: Box::new(one_line("4")),
+            subagent_max_depth: Box::new(one_line("1")),
+            subagent_max_children: Box::new(one_line("4")),
+            subagent_max_parallel: Box::new(one_line("3")),
             use_orchestrator: false,
             use_promptmax: false,
             use_designer: false,
@@ -1490,7 +1537,13 @@ impl ModalState {
             DialogField::ArchiveRetentionDays => &mut self.archive_retention_days,
             DialogField::SpawnMaxDepth => &mut self.spawn_max_depth,
             DialogField::SpawnMaxChildren => &mut self.spawn_max_children,
-            DialogField::SpawnPolicy | DialogField::SpawnHelperModel => &mut self.answer,
+            DialogField::SubagentMaxDepth => &mut self.subagent_max_depth,
+            DialogField::SubagentMaxChildren => &mut self.subagent_max_children,
+            DialogField::SubagentMaxParallel => &mut self.subagent_max_parallel,
+            DialogField::SpawnPolicy
+            | DialogField::SpawnHelperModel
+            | DialogField::SubagentPolicy
+            | DialogField::SubagentHelperModel => &mut self.answer,
             DialogField::LaunchTime => &mut self.launch_time,
             DialogField::MaxRunningTotal => &mut self.max_running_total,
             DialogField::MaxRunningDesigner => &mut self.max_running_designer,
@@ -2391,7 +2444,10 @@ impl ModalState {
                     self.runner = choices[(current + delta) % choices.len()].clone();
                 }
             }
-            DialogField::SpawnPolicy | DialogField::SpawnHelperModel => {
+            DialogField::SpawnPolicy
+            | DialogField::SpawnHelperModel
+            | DialogField::SubagentPolicy
+            | DialogField::SubagentHelperModel => {
                 use crate::core::config::{SpawnHelperModel, SpawnPolicy};
                 use ratatui::crossterm::event::KeyCode;
                 if matches!(
@@ -2399,7 +2455,10 @@ impl ModalState {
                     KeyCode::Char(' ') | KeyCode::Enter | KeyCode::Left | KeyCode::Right
                 ) {
                     let settings = matches!(self.modal, Modal::Settings | Modal::GlobalSettings);
-                    if self.active_field() == DialogField::SpawnPolicy {
+                    if matches!(
+                        self.active_field(),
+                        DialogField::SpawnPolicy | DialogField::SubagentPolicy
+                    ) {
                         let values = [
                             None,
                             Some(SpawnPolicy::Allowed),
@@ -2447,6 +2506,13 @@ impl ModalState {
             }
             DialogField::SpawnMaxDepth => input_single_line(&mut self.spawn_max_depth, key),
             DialogField::SpawnMaxChildren => input_single_line(&mut self.spawn_max_children, key),
+            DialogField::SubagentMaxDepth => input_single_line(&mut self.subagent_max_depth, key),
+            DialogField::SubagentMaxChildren => {
+                input_single_line(&mut self.subagent_max_children, key)
+            }
+            DialogField::SubagentMaxParallel => {
+                input_single_line(&mut self.subagent_max_parallel, key)
+            }
             DialogField::UseOrchestrator => toggle_on_space(&mut self.use_orchestrator, key),
             DialogField::UsePromptmax => toggle_on_space(&mut self.use_promptmax, key),
             DialogField::UseDesigner => toggle_on_space(&mut self.use_designer, key),
@@ -2571,6 +2637,7 @@ impl ModalState {
             | DialogField::InheritDesigner
             | DialogField::InheritReviewer
             | DialogField::InheritFanOut
+            | DialogField::InheritSubagents
             | DialogField::InheritExecutor => {
                 if key.code == ratatui::crossterm::event::KeyCode::Char(' ')
                     && let Some(group) = inherit_checkbox_group(field)
@@ -2711,7 +2778,13 @@ impl ModalState {
             DialogField::ArchiveRetentionDays => &mut self.archive_retention_days,
             DialogField::SpawnMaxDepth => &mut self.spawn_max_depth,
             DialogField::SpawnMaxChildren => &mut self.spawn_max_children,
-            DialogField::SpawnPolicy | DialogField::SpawnHelperModel => &mut self.answer,
+            DialogField::SubagentMaxDepth => &mut self.subagent_max_depth,
+            DialogField::SubagentMaxChildren => &mut self.subagent_max_children,
+            DialogField::SubagentMaxParallel => &mut self.subagent_max_parallel,
+            DialogField::SpawnPolicy
+            | DialogField::SpawnHelperModel
+            | DialogField::SubagentPolicy
+            | DialogField::SubagentHelperModel => &mut self.answer,
             DialogField::LaunchTime => &mut self.launch_time,
             DialogField::AgentSettings
             | DialogField::DesignerAgentSettings
@@ -2800,7 +2873,8 @@ impl ModalState {
             | DialogField::InheritDesigner
             | DialogField::InheritReviewer
             | DialogField::InheritFanOut
-            | DialogField::InheritExecutor => &mut self.answer,
+            | DialogField::InheritExecutor
+            | DialogField::InheritSubagents => &mut self.answer,
         }
     }
 
@@ -4791,6 +4865,7 @@ fn task_field_min_height(field: DialogField) -> u16 {
         | DialogField::InheritDesigner
         | DialogField::InheritReviewer
         | DialogField::InheritFanOut
+        | DialogField::InheritSubagents
         | DialogField::InheritExecutor => 1,
         DialogField::Description => DESCRIPTION_MIN_ROWS + 2,
         DialogField::SubagentInstructions => SUBAGENT_INSTRUCTIONS_HEIGHT,
@@ -5327,6 +5402,43 @@ fn render_selector_field(
                 _ => (
                     "Maximum subagents per parent",
                     textarea_text(&modal.spawn_max_children),
+                ),
+            };
+            render_textarea(
+                frame,
+                app,
+                &one_line(&value),
+                area,
+                title,
+                modal.active_field() == field,
+                app.is_hovered(HitAction::ModalField(field)),
+            );
+        }
+        DialogField::SubagentPolicy
+        | DialogField::SubagentHelperModel
+        | DialogField::SubagentMaxDepth
+        | DialogField::SubagentMaxChildren
+        | DialogField::SubagentMaxParallel => {
+            let (title, value) = match field {
+                DialogField::SubagentPolicy => (
+                    "Subagents · policy · Space cycles",
+                    modal.subagent_policy_value(),
+                ),
+                DialogField::SubagentHelperModel => (
+                    "Subagents · helper model · Space cycles",
+                    modal.subagent_helper_model_value(),
+                ),
+                DialogField::SubagentMaxDepth => (
+                    "Subagents · maximum depth",
+                    textarea_text(&modal.subagent_max_depth),
+                ),
+                DialogField::SubagentMaxChildren => (
+                    "Subagents · maximum total children",
+                    textarea_text(&modal.subagent_max_children),
+                ),
+                _ => (
+                    "Subagents · max parallel per parent",
+                    textarea_text(&modal.subagent_max_parallel),
                 ),
             };
             render_textarea(
@@ -5878,6 +5990,7 @@ fn render_selector_field(
         | DialogField::InheritDesigner
         | DialogField::InheritReviewer
         | DialogField::InheritFanOut
+        | DialogField::InheritSubagents
         | DialogField::InheritExecutor => {
             let Some(group) = inherit_checkbox_group(field) else {
                 return;
@@ -5917,6 +6030,7 @@ fn render_inherit_checkbox(
         InheritGroup::Executor => "executors",
         InheritGroup::Placement => "runner",
         InheritGroup::FanOut => "fan-out",
+        InheritGroup::Subagents => "subagents",
     };
     let mark = if checked { "☑" } else { "☐" };
     let style = if active {
@@ -7274,6 +7388,8 @@ pub(crate) fn is_flag_field(field: DialogField) -> bool {
         field,
         DialogField::SpawnPolicy
             | DialogField::SpawnHelperModel
+            | DialogField::SubagentPolicy
+            | DialogField::SubagentHelperModel
             | DialogField::Permission
             | DialogField::Silence
             | DialogField::PlannedLaunch
@@ -7306,6 +7422,7 @@ pub(crate) fn is_flag_field(field: DialogField) -> bool {
             | DialogField::InheritDesigner
             | DialogField::InheritReviewer
             | DialogField::InheritFanOut
+            | DialogField::InheritSubagents
             | DialogField::InheritExecutor
     )
 }

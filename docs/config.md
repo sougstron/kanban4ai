@@ -660,6 +660,8 @@ preset, except readonly, which falls back to the project default.
 
 ```yaml
 subagents:
+  policy: allowed            # allowed | forbidden | forced
+  helper_model: same         # same | executor_middle | executor_cheap
   max_parallel_per_parent: 3   # beyond: FIFO in the parent's own queue
   max_running_total: 6         # every subagent on the board (machine guard)
   max_children: 4              # per parent; follows Inherit limits; absent → spawn.max_children
@@ -690,9 +692,12 @@ spawn:
   wait_eta_secs: 900
 ```
 
-These values live under `orchestration` in global/project config. The
-`inherit.fan_out` switch defaults to true for existing boards without fan-out
-settings. Effective policy/model resolve task override → project → global.
+These values live under `orchestration` in global/project config. The Executor
+settings tab exposes the dedicated `subagents` group, which can inherit from
+global settings independently of executor pools. Existing `inherit.fan_out`
+and `spawn.*` keys remain supported; dedicated policy/model/depth values take
+precedence while legacy values remain fallbacks. Effective policy/model resolve
+task override → project → global.
 The shared `Config::effective_spawn` resolver also enforces depth. Zero depth or
 zero children disables further spawning. Wait durations must be positive.
 

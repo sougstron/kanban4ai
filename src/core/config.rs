@@ -378,6 +378,7 @@ inherit:
   executor: true
   placement: true
   fan_out: true
+  subagents: true
 "#;
 
 /// Placement preference only; availability and launch routing belong to the runner.
@@ -670,10 +671,11 @@ pub enum InheritGroup {
     Executor,
     Placement,
     FanOut,
+    Subagents,
 }
 
 impl InheritGroup {
-    pub const ALL: [InheritGroup; 10] = [
+    pub const ALL: [InheritGroup; 11] = [
         InheritGroup::Agent,
         InheritGroup::Limits,
         InheritGroup::Common,
@@ -684,6 +686,7 @@ impl InheritGroup {
         InheritGroup::Executor,
         InheritGroup::Placement,
         InheritGroup::FanOut,
+        InheritGroup::Subagents,
     ];
 
     /// The key under the project's `inherit:` section.
@@ -699,6 +702,7 @@ impl InheritGroup {
             InheritGroup::Executor => "executor",
             InheritGroup::Placement => "placement",
             InheritGroup::FanOut => "fan_out",
+            InheritGroup::Subagents => "subagents",
         }
     }
 
@@ -716,6 +720,7 @@ impl InheritGroup {
             InheritGroup::Reviewer => Some("reviewer"),
             InheritGroup::Executor => Some("executors"),
             InheritGroup::FanOut => Some("spawn"),
+            InheritGroup::Subagents => Some("subagents"),
             _ => None,
         }
     }
@@ -739,17 +744,26 @@ impl InheritGroup {
             | InheritGroup::Reviewer
             | InheritGroup::Executor
             | InheritGroup::FanOut => self.orchestration_section().is_some_and(orch_has),
+            InheritGroup::Subagents => config
+                .orchestration
+                .get("subagents")
+                .and_then(Value::as_mapping)
+                .is_some_and(|section| {
+                    section
+                        .keys()
+                        .any(|key| key.as_str() != Some("max_children"))
+                }),
         }
     }
 }
 
 /// Per-group "take this from the global config" switches (`inherit:`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct InheritFlags([bool; 10]);
+pub struct InheritFlags([bool; 11]);
 
 impl InheritFlags {
     pub fn all(inherit: bool) -> Self {
-        Self([inherit; 10])
+        Self([inherit; 11])
     }
 
     pub fn get(&self, group: InheritGroup) -> bool {
@@ -775,6 +789,11 @@ impl InheritFlags {
                     .inherit
                     .get(group.key())
                     .and_then(as_bool)
+                    .or_else(|| {
+                        (group == InheritGroup::Subagents)
+                            .then(|| config.inherit.get("fan_out").and_then(as_bool))
+                            .flatten()
+                    })
                     .unwrap_or(true)
             };
             flags.set(group, inherit);
@@ -852,6 +871,13 @@ pub fn copy_group(dst: &mut BoardConfig, src: &BoardConfig, group: InheritGroup)
         | InheritGroup::FanOut => {
             if let Some(section) = group.orchestration_section() {
                 copy_key(&mut dst.orchestration, &src.orchestration, section);
+            }
+        }
+        InheritGroup::Subagents => {
+            let max_children = child_limit(&dst.orchestration).cloned();
+            copy_key(&mut dst.orchestration, &src.orchestration, "subagents");
+            if let Some(max_children) = max_children {
+                set_child_limit(&mut dst.orchestration, max_children);
             }
         }
     }
@@ -1085,6 +1111,10 @@ impl Default for SpawnSettings {
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct SubagentSettings {
+    /// Default child-run policy; absent keeps the legacy `spawn.policy` value.
+    pub policy: Option<SpawnPolicy>,
+    /// Default child-run helper model; absent keeps the legacy `spawn.helper_model` value.
+    pub helper_model: Option<SpawnHelperModel>,
     /// Subagents of one parent running at once; the rest wait FIFO in the
     /// parent's own queue.
     pub max_parallel_per_parent: usize,
@@ -1105,6 +1135,8 @@ pub struct SubagentSettings {
 impl Default for SubagentSettings {
     fn default() -> Self {
         Self {
+            policy: None,
+            helper_model: None,
             max_parallel_per_parent: 3,
             max_running_total: 6,
             max_children: None,
@@ -3025,24 +3057,29 @@ impl Config {
 
     pub fn effective_spawn(&self, task: &Task, depth: u32) -> Result<EffectiveSpawn> {
         let orch = self.get_orchestration()?;
-        let settings = orch.spawn;
-        let max_children = orch.subagents.max_children.unwrap_or(settings.max_children);
-        let max_depth = orch.subagents.max_depth;
+        let legacy = orch.spawn;
+        let settings = &orch.subagents;
+        let max_children = settings.max_children.unwrap_or(legacy.max_children);
+        let max_depth = settings.max_depth;
         let source =
-            if self.global_file.is_some() && self.inherit_flags()?.get(InheritGroup::FanOut) {
+            if self.global_file.is_some() && self.inherit_flags()?.get(InheritGroup::Subagents) {
                 "global"
             } else {
                 "project"
             };
         let mut result = EffectiveSpawn {
             requires_helper: false,
-            policy: task.spawn_policy.unwrap_or(settings.policy),
+            policy: task
+                .spawn_policy
+                .unwrap_or(settings.policy.unwrap_or(legacy.policy)),
             source: if task.spawn_policy.is_some() {
                 "task"
             } else {
                 source
             },
-            helper_model: task.spawn_helper_model.unwrap_or(settings.helper_model),
+            helper_model: task
+                .spawn_helper_model
+                .unwrap_or(settings.helper_model.unwrap_or(legacy.helper_model)),
             helper_source: if task.spawn_helper_model.is_some() {
                 "task"
             } else {
