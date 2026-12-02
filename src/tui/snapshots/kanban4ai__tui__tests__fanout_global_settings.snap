@@ -15,12 +15,12 @@ expression: "render_at(&mut app, 100, 40)"
 │              │┌ <> Executor · Cheap 2 ───────────────────────────────────────────┐│              │
 │              ││/ type to filter                                                  ││              │
 │              ││› — none —                                                        ││              │
-│              ││  opencode/openai/gpt-5.5  5h 36%  7d 63%                         ││              │
+│              ││  opencode/openai/gpt-5.5                                         ││              │
 │              │└──────────────────────────────────────────────────────────────────┘│              │
 │              │┌ <> Executor · Cheap 3 ───────────────────────────────────────────┐│              │
 │              ││/ type to filter                                                  ││              │
 │              ││› — none —                                                        ││              │
-│              ││  opencode/openai/gpt-5.5  5h 36%  7d 63%                         ││              │
+│              ││  opencode/openai/gpt-5.5                                         ││              │
 │              │└──────────────────────────────────────────────────────────────────┘│              │
 │              │┌ Executor · Week quota floor % (out of quota below) ──────────────┐│              │
 │              ││5                                                                 ││              │

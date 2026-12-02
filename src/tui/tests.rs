@@ -13399,21 +13399,26 @@ fn global_settings_edit_and_save_the_inheritable_groups() {
 
 #[test]
 fn project_agent_settings_inherit_and_round_trip() {
-    let (_store, mut app) = inherit_settings_app(true);
+    let (store, mut app) = inherit_settings_app(true);
     app.handle_key(key(KeyCode::Char('s'))).unwrap();
-    let modal = app.modal.as_ref().unwrap();
-    assert!(!modal.field_enabled(DialogField::AgentSettings));
-    assert_eq!(modal.role.lines()[0], "orchestrator");
-    assert_eq!(modal.subagent_model.lines()[0], "executor_cheap");
+    {
+        let modal = app.modal.as_ref().unwrap();
+        assert!(!modal.field_enabled(DialogField::AgentSettings));
+        assert_eq!(modal.role.lines()[0], "orchestrator");
+        assert_eq!(modal.subagent_model.lines()[0], "executor_cheap");
+    }
+    // Unticking inheritance starts from the values currently shown (the global ones).
     app.modal
         .as_mut()
         .unwrap()
         .focus_field(DialogField::InheritAgent);
     app.handle_key(key(KeyCode::Char(' '))).unwrap();
-    let modal = app.modal.as_ref().unwrap();
-    assert!(modal.field_enabled(DialogField::AgentSettings));
-    assert_eq!(modal.role.lines()[0], "executor");
-    assert_eq!(modal.subagent_model.lines()[0], "same");
+    {
+        let modal = app.modal.as_ref().unwrap();
+        assert!(modal.field_enabled(DialogField::AgentSettings));
+        assert_eq!(modal.role.lines()[0], "orchestrator");
+        assert_eq!(modal.subagent_model.lines()[0], "executor_cheap");
+    }
     app.modal
         .as_mut()
         .unwrap()
@@ -13430,69 +13435,55 @@ fn project_agent_settings_inherit_and_round_trip() {
             DialogField::SubagentModel,
         ]
     );
-    assert_eq!(app.modal.as_ref().unwrap().role.lines()[0], "executor");
-    assert_eq!(
-        app.modal.as_ref().unwrap().subagent_model.lines()[0],
-        "same"
-    );
+    // Enter opens each role/model block; Space then cycles its value.
     app.modal
         .as_mut()
         .unwrap()
         .focus_field(DialogField::AgentRole);
-    app.handle_key(key(KeyCode::Right)).unwrap();
-    app.modal
-        .as_mut()
-        .unwrap()
-        .focus_field(DialogField::SubagentModel);
-    app.handle_key(key(KeyCode::Right)).unwrap();
-    assert_eq!(app.modal.as_ref().unwrap().role.lines()[0], "orchestrator");
-    assert_eq!(
-        app.modal.as_ref().unwrap().subagent_model.lines()[0],
-        "executor_middle"
-    );
+    app.handle_key(key(KeyCode::Enter)).unwrap();
+    app.handle_key(key(KeyCode::Char(' '))).unwrap();
+    app.handle_key(key(KeyCode::Tab)).unwrap();
+    app.handle_key(key(KeyCode::Enter)).unwrap();
+    app.handle_key(key(KeyCode::Char(' '))).unwrap();
+    {
+        let modal = app.modal.as_ref().unwrap();
+        assert_eq!(modal.role.lines()[0], "executor");
+        assert_eq!(modal.subagent_model.lines()[0], "same");
+    }
     app.handle_key(ctrl_key(KeyCode::Char('s'))).unwrap();
     app.modal
         .as_mut()
         .unwrap()
         .focus_field(DialogField::Confirm);
     app.handle_key(key(KeyCode::Enter)).unwrap();
-    assert!(app.modal.is_none());
+    assert!(app.modal.is_none(), "{}", app.status);
 
-    let saved = raw_project_config(&app);
-    assert_eq!(saved["auto_launch"]["role"].as_str(), Some("orchestrator"));
-    assert_eq!(
-        saved["auto_launch"]["subagent_model"].as_str(),
-        Some("executor_middle")
-    );
+    let raw = raw_project_config(&app);
+    assert_eq!(raw["inherit"]["agent"].as_bool(), Some(false));
+    assert_eq!(raw["auto_launch"]["role"].as_str(), Some("executor"));
+    assert_eq!(raw["auto_launch"]["subagent_model"].as_str(), Some("same"));
 
-    app.handle_key(key(KeyCode::Char('s'))).unwrap();
-    assert_eq!(app.modal.as_ref().unwrap().role.lines()[0], "orchestrator");
-    assert_eq!(
-        app.modal.as_ref().unwrap().subagent_model.lines()[0],
-        "executor_middle"
-    );
-    app.modal
+    let mut reopened = App::new(&store.path().join("projects/demo")).unwrap();
+    reopened.handle_key(key(KeyCode::Char('s'))).unwrap();
+    {
+        let modal = reopened.modal.as_ref().unwrap();
+        assert!(modal.field_enabled(DialogField::AgentSettings));
+        assert_eq!(modal.role.lines()[0], "executor");
+        assert_eq!(modal.subagent_model.lines()[0], "same");
+    }
+    // Ticking inheritance back on shows the global values again.
+    reopened
+        .modal
         .as_mut()
         .unwrap()
         .focus_field(DialogField::InheritAgent);
-    app.handle_key(key(KeyCode::Char(' '))).unwrap();
-    assert_eq!(app.modal.as_ref().unwrap().role.lines()[0], "orchestrator");
-    assert_eq!(
-        app.modal.as_ref().unwrap().subagent_model.lines()[0],
-        "executor_cheap"
-    );
-    app.modal
-        .as_mut()
-        .unwrap()
-        .focus_field(DialogField::Confirm);
-    app.handle_key(key(KeyCode::Enter)).unwrap();
-    assert!(app.modal.is_none());
-    app.handle_key(key(KeyCode::Char('s'))).unwrap();
-    assert_eq!(app.modal.as_ref().unwrap().role.lines()[0], "orchestrator");
-    assert_eq!(
-        app.modal.as_ref().unwrap().subagent_model.lines()[0],
-        "executor_cheap"
-    );
+    reopened.handle_key(key(KeyCode::Char(' '))).unwrap();
+    {
+        let modal = reopened.modal.as_ref().unwrap();
+        assert!(!modal.field_enabled(DialogField::AgentSettings));
+        assert_eq!(modal.role.lines()[0], "orchestrator");
+        assert_eq!(modal.subagent_model.lines()[0], "executor_cheap");
+    }
 }
 
 #[test]
