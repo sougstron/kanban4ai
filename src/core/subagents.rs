@@ -542,7 +542,16 @@ impl Operations {
             }
             // Stop both tmux hosts and tracked background process groups. The
             // latter is needed when a backend keeps compacting after reply.
-            let _ = crate::agent::stop_for_handoff(&self.storage.project_path, &session, || Ok(()));
+            if let Err(err) =
+                crate::agent::stop_for_handoff(&self.storage.project_path, &session, || Ok(()))
+            {
+                let _ = self.thread_manager().and_then(|threads| {
+                    threads.post_board_note(
+                        task_id,
+                        &format!("Subagent process stop failed for {session}: {err}"),
+                    )
+                });
+            }
         }
         self.commit_subagent_work(&task, state.as_str());
         if let Some(parent) = task.parent_task.as_deref() {

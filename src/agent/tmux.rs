@@ -258,11 +258,19 @@ pub fn stop_for_handoff(
             "RUN_STOP_UNSUPPORTED: source process identity is no longer known".into(),
         ));
     }
+    #[cfg(unix)]
+    if unsafe { libc::getpgid(pid as libc::pid_t) } != pid as libc::pid_t {
+        return Err(KanbanError::Invalid(
+            "RUN_STOP_UNSUPPORTED: source process is not the expected process-group leader".into(),
+        ));
+    }
     before_stop()?;
     #[cfg(unix)]
     {
         // The group was created for this exact wrapper; start ticks exclude PID reuse.
-        if unsafe { libc::kill(-(pid as i32), libc::SIGKILL) } != 0 {
+        if unsafe { libc::kill(-(pid as i32), libc::SIGKILL) } != 0
+            && std::io::Error::last_os_error().kind() != std::io::ErrorKind::NotFound
+        {
             return Err(std::io::Error::last_os_error().into());
         }
     }
@@ -1010,6 +1018,57 @@ mod tests {
             log_path.display(),
             log_path.exists()
         );
+    }
+
+    /// A normal background launch owns a process group: stopping its tracked
+    /// wrapper must also terminate the command it spawned before handoff.
+    #[cfg(unix)]
+    #[test]
+    fn stop_for_handoff_kills_background_descendants() {
+        let project = tempfile::tempdir().unwrap();
+        let logs_dir = project.path().join(".kanban/logs");
+        std::fs::create_dir_all(&logs_dir).unwrap();
+        let child_pid_file = project.path().join("child.pid");
+        let plan = test_plan(
+            &logs_dir,
+            "TASK-004",
+            "ses-bg-tree",
+            "/bin/sh",
+            vec![
+                "-c".to_string(),
+                format!(
+                    "echo $$ > {}; exec sleep 30",
+                    shell_quote(&child_pid_file.display().to_string())
+                ),
+            ],
+            false,
+        );
+
+        spawn_background(project.path(), &plan).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !child_pid_file.exists() && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let child_pid: libc::pid_t = std::fs::read_to_string(&child_pid_file)
+            .unwrap()
+            .trim()
+            .parse()
+            .unwrap();
+        let wrapper_pid: libc::pid_t = std::fs::read_to_string(plan.log_file.with_extension("pid"))
+            .unwrap()
+            .split_whitespace()
+            .next()
+            .unwrap()
+            .parse()
+            .unwrap();
+        assert_eq!(unsafe { libc::getpgid(child_pid) }, wrapper_pid);
+
+        stop_for_handoff(project.path(), "ses-bg-tree", || Ok(())).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while (unsafe { libc::kill(child_pid, 0) } == 0) && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert_ne!(unsafe { libc::kill(child_pid, 0) }, 0);
     }
 
     fn auto_cfg(use_tmux: bool, fallback: bool) -> AutoLaunchConfig {
