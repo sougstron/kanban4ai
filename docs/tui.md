@@ -689,13 +689,14 @@ detail show `🔒 <preset>` for explicit restrictions; full and project default
 have no badge. Backend enforcement and unsupported-preset errors are described
 in [configuration](config.md#named-permission-presets).
 
-### Fan-out controls
+### Agent role and subagent model
 
-Task options includes **Fan-out policy** and **Helper model**. Space or arrow
-keys cycle values, including inheritance from the project. Project Settings →
-Executor includes **Inherit fan-out from global**, policy, helper model, and maximum
-depth. Both Common tabs include **Maximum subagents per parent**. Its default
-is four, and **Inherit limits from global** controls the project value. Inherited fields show global values and are read
-only until inheritance is disabled. Global Settings → Executor edits the same
-defaults without an inheritance checkbox. Cancelling Task options restores the
-previous policy/model along with its other staged changes.
+The primary **Agent settings** popup in Project Settings and Global Settings
+also contains **Role** (`executor` or `orchestrator`) and **Subagent model**
+(`same`, `executor_middle`, or `executor_cheap`). Project values inherit from
+Global Settings with the other agent settings; changing the inheritance toggle,
+saving, and reopening preserves the effective values. These settings are stored
+under `auto_launch.role` and `auto_launch.subagent_model`.
+
+Task Options no longer contains the old Spawn Policy or Helper Model controls;
+subagent limits remain on the Executor settings page.
