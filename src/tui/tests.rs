@@ -11231,21 +11231,24 @@ fn projects_screen_global_settings_project_sort_persists_to_the_store() {
         .expect("open global settings");
     let modal = app.modal.as_ref().expect("global settings modal");
     assert_eq!(modal.active_field(), DialogField::Theme);
-    assert!(modal.fields().contains(&DialogField::ProjectSort));
     assert_eq!(modal.archive_retention_days.lines(), &["30"]);
     *app.modal.as_mut().unwrap().archive_retention_days = super::dialogs::one_line("0");
     app.modal
         .as_mut()
         .unwrap()
         .focus_field(DialogField::ProjectSort);
+    assert_eq!(
+        app.modal.as_ref().unwrap().settings_tab,
+        SettingsTab::Global
+    );
     let rendered = render_snapshot(&mut app);
     assert!(rendered.contains("Project sorting"), "{rendered}");
     assert!(rendered.contains("By name"), "{rendered}");
 
     // On the selector, pick the third option (Smart).
     app.handle_key(key(KeyCode::Enter)).expect("step inside");
-    app.handle_key(key(KeyCode::Down)).expect("newest");
-    app.handle_key(key(KeyCode::Down)).expect("smart");
+    app.handle_key(key(KeyCode::Right)).expect("newest");
+    app.handle_key(key(KeyCode::Right)).expect("smart");
     assert_eq!(
         app.modal.as_ref().expect("modal").project_sort_text(),
         Some("smart".to_string())
@@ -12822,17 +12825,26 @@ fn open_global_settings(app: &mut App) {
 fn global_prompt_tab_saves_both_instruction_fields() {
     let (dir, mut app) = global_settings_app();
     open_global_settings(&mut app);
-    app.modal.as_mut().unwrap().focus_field(DialogField::Description);
+    app.modal
+        .as_mut()
+        .unwrap()
+        .focus_field(DialogField::Description);
     for code in [KeyCode::Char('A'), KeyCode::Enter, KeyCode::Char('B')] {
         app.handle_key(key(code)).unwrap();
     }
-    app.modal.as_mut().unwrap().focus_field(DialogField::SubagentInstructions);
-    app.handle_key(key(KeyCode::Char('C'))).unwrap();
-    app.handle_key(KeyEvent::new(KeyCode::Char('s'), KeyModifiers::CONTROL)).unwrap();
+    app.modal
+        .as_mut()
+        .unwrap()
+        .focus_field(DialogField::SubagentInstructions);
+    for code in [KeyCode::Char('C'), KeyCode::Enter, KeyCode::Char('D')] {
+        app.handle_key(key(code)).unwrap();
+    }
+    app.handle_key(KeyEvent::new(KeyCode::Char('s'), KeyModifiers::CONTROL))
+        .unwrap();
     assert!(app.modal.is_none(), "{}", app.status);
     let global = ProjectStore::at(dir.path()).load_global_config().unwrap();
     assert_eq!(global.instructions, "A\nB");
-    assert_eq!(global.subagent_instructions, "C");
+    assert_eq!(global.subagent_instructions, "C\nD");
 }
 
 #[test]
@@ -13166,8 +13178,19 @@ fn project_subagent_limit_can_override_global_and_rejects_zero() {
     app.handle_key(save).unwrap();
 
     assert!(app.modal.is_none(), "{}", app.status);
-    assert_eq!(raw_project_config(&app)["inherit"]["subagents"].as_bool(), Some(false));
-    assert_eq!(app.ops.config.get_orchestration().unwrap().subagents.max_parallel_per_parent, 2);
+    assert_eq!(
+        raw_project_config(&app)["inherit"]["subagents"].as_bool(),
+        Some(false)
+    );
+    assert_eq!(
+        app.ops
+            .config
+            .get_orchestration()
+            .unwrap()
+            .subagents
+            .max_parallel_per_parent,
+        2
+    );
 }
 
 #[test]

@@ -1,6 +1,5 @@
 ---
 source: src/tui/tests.rs
-assertion_line: 10736
 expression: "render_at(&mut app, 80, 24)"
 ---
 ┌ Projects · Enter open · n new · r rename · p path · s settings · S stats · d ┐
@@ -8,13 +7,13 @@ expression: "render_at(&mut app, 80, 24)"
 ├──────────────────────────────────────────────────────────────────────────────┤
 │    Demo Board                                  1      1       0     0       ·│
 │    /tmp/k4┌ Global settings ─────────────────────────────────────┐           │
-│           │ Com │ Des │ Rev │ Exe │ Aut │ Prm │ Glo │ Syn        │           │
+│           │ Com │ Des │ Rev │ Exe │ Aut │ Prm │ Dsp │ Syn        │           │
 │           │──────────────────────────────────────────────────────│           │
-│           │┌ <> Show in projects list (Space toggles) ──────────┐│           │
+│           │┌ Show in projects list (Space toggles) ─────────────┐│           │
 │           ││› ☑ Demo Board  /tmp/k4ai-glob-limits               ││           │
 │           ││                                                    ││           │
 │           │└────────────────────────────────────────────────────┘│           │
-│           │┏ <> Show in limits row (Space toggles) ━━━━━━━━━━━━━┓│           │
+│           │┏ Show in limits row (Space toggles) ━━━━━━━━━━━━━━━━┓│           │
 │           │┃  ☑ ✳ claude                                        ┃│           │
 │           │┃› ☐ ✺ codex                                         ┃│           │
 │           │┗━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┛│           │

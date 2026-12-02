@@ -106,10 +106,10 @@ they are edited: press `s` on the Projects screen. Saved under the store
   first — unseen Review or open questions — then rows with running agents,
   then most recently opened), or `smart_name` (the same tiers, but
   alphabetical by display name within each). Unknown values read as `name`.
-  Edited from Global Settings (`s` on the Projects screen).
+  Edited on the Global Settings **Display** tab (`s` on the Projects screen).
 - `tui.hidden_projects`: unset - registry ids of projects the Projects
   screen leaves out. A display filter only: the projects, their boards and
-  `kanban` commands are untouched. Edited on the Global Settings Projects tab
+  `kanban` commands are untouched. Edited on the Global Settings **Display** tab
   (one checkbox per registered project, ticked = shown); ticking every row
   and saving drops the key. The list footer counts hidden projects.
 - `tui.hidden_limits`: unset - provider names (`claude`, `codex`, `grok`,
@@ -117,21 +117,25 @@ they are edited: press `s` on the Projects screen. Saved under the store
   leaves out. A display filter only: limits are still fetched, `kanban limits`
   prints every provider and executor threshold routing is unaffected — except
   `yolo`, whose read spends a request, so hiding it also stops that probe. Edited on the
-  Global Settings Limits tab (one checkbox per provider, ticked = shown);
+  Global Settings **Display** tab (one checkbox per provider, ticked = shown);
   ticking every row and saving drops the key. Hiding every configured
   provider removes the row entirely.
 - `tui.backend_order`: unset - backend names in the order every project's
   backend pickers list them (task form, settings, executor-pool slots).
   Backends it does not name follow in config order. Display only: launch
-  resolution and defaults ignore it. Edited on the Global Settings Backends
+  resolution and defaults ignore it. Edited on the Global Settings **Display**
   tab (Shift+↑/↓ or K/J moves the focused backend).
 - `tui.hidden_backends`: unset - backend names every project's backend
   pickers (task form, settings, executor-pool slots) leave out. A display
   filter only: a picker still lists a hidden backend its current value
   already names (a task, role, default agent or pool picked it before it was
   hidden), and launch resolution ignores the list. Edited on the Global
-  Settings Backends tab (Space unticks/ticks the focused backend); ticking
+  Settings **Display** tab (Space unticks/ticks the focused backend); ticking
   every row and saving drops the key.
+- `instructions` and `subagent_instructions`: optional text edited on the
+  Global Settings **Prompt** tab. Common instructions reach task agents.
+  Subagent instructions reach child agents. Each is added before the
+  corresponding project instructions on fresh and resumed runs.
 - `daemon.interval`: 60 - seconds between `kanban daemon` ticks. `--interval` on the command line overrides. This is the only orchestration cadence that lives in the store config, because the daemon spans projects.
 - `tui.file_manager`: unset - command the Projects screen's `o folder` button
   hands the work folder to (the folder is appended as the last argument;
@@ -229,6 +233,7 @@ choice in a top-level `inherit:` section:
 |---|---|
 | `agent` | `auto_launch:` and `agents:` (they move together: `default_agent` names a backend under `agents:`) |
 | `limits` | `orchestration.queue_enabled`, `max_running_total`, `max_running_per_backend`, `max_running_per_backend_model`, `max_running_per_role` |
+| `subagents` | `orchestration.subagents` |
 | `common` | `orchestration.auto_restart`, `tui.hide_kanban_messages` |
 | `task_sort` | `tui.task_sort` |
 | `detail_tab` | `tui.detail_tab` |
@@ -696,8 +701,8 @@ These values live under `orchestration` in global/project config. The Executor
 settings tab exposes the dedicated `subagents` group, which can inherit from
 global settings independently of executor pools. Existing `inherit.fan_out`
 and `spawn.*` keys remain supported. Projects without an explicit
-`inherit.subagents` still use `inherit.limits` for the total child cap.
-Dedicated policy and helper model values take precedence over legacy values. Effective policy/model resolve
+`inherit.subagents` retain their existing dedicated subagent values and use
+`inherit.limits` for the total child cap. Dedicated policy and helper model values take precedence over legacy values. Effective policy/model resolve
 task override → project → global.
 The shared `Config::effective_spawn` resolver also enforces depth. Zero depth or
 zero children disables further spawning. Wait durations must be positive.
@@ -718,8 +723,3 @@ The background store pump or serve checks hourly. In a paired store the
 server expires tasks and sync delivers deletions when clients reconnect.
 Restoring and rearchiving starts a fresh period. Older archived tasks use
 their last update as a conservative estimate of when they entered Archive.
-
-
-Global Settings → Display contains backend order and visibility, project
-visibility, and limits visibility. Global Settings → Prompt adds common
-instructions to task agents and subagent instructions to child agents.

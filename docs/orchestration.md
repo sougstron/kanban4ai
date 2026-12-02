@@ -625,8 +625,9 @@ alias of `kanban sub spawn`.
   (`max_parallel_per_parent`, `max_running_total`, `max_children`,
   `max_depth`); once `max_parallel_per_parent` live siblings exist, creation
   is refused until the parent waits for a previous subagent with `sub wait`.
-  The global running cap still queues eligible children FIFO. Executor pools still apply: an exhausted pool
-  fails the subagent with the reason. Subagents run locally; auto-launch must
+  The board-wide subagent cap still queues eligible children FIFO. An
+  exhausted executor pool fails the subagent with the reason. Subagents
+  run locally; auto-launch must
   be on (otherwise the launch fails and the parent is told).
 - **Worktree.** By default (not `--readonly`, or with `--from-parent`) the
   checkout is cut from a snapshot of the parent's worktree, uncommitted edits

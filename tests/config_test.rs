@@ -1013,7 +1013,7 @@ fn explicit_subagent_inheritance_overrides_legacy_child_limit_inheritance() {
         ("limits: true, subagents: false", 0, 1),
         ("limits: false, subagents: true", 8, 2),
         ("limits: true, fan_out: false", 8, 1),
-        ("limits: false, fan_out: true", 0, 2),
+        ("limits: false, fan_out: true", 0, 1),
     ] {
         let project = format!(
             "inherit: {{{flags}}}\norchestration:\n  spawn: {{max_children: 0}}\n  subagents: {{max_parallel_per_parent: 1}}\n"
@@ -1023,6 +1023,17 @@ fn explicit_subagent_inheritance_overrides_legacy_child_limit_inheritance() {
         assert_eq!(settings.max_children, Some(children), "{flags}");
         assert_eq!(settings.max_parallel_per_parent, parallel, "{flags}");
     }
+}
+
+#[test]
+fn invalid_global_subagent_section_uses_defaults() {
+    let (_store, config) = store_board(
+        "inherit: {subagents: true}\n",
+        Some("orchestration: {subagents: invalid}\n"),
+    );
+    let settings = config.get_orchestration().unwrap().subagents;
+    assert_eq!(settings.max_parallel_per_parent, 3);
+    assert_eq!(settings.max_children, Some(4));
 }
 
 #[test]

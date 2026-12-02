@@ -1,6 +1,5 @@
 ---
 source: src/tui/tests.rs
-assertion_line: 14196
 expression: rendered
 ---
 ┌ Projects · Enter open · n new · r rename · p path · s settings · S stats · d ┐
@@ -8,7 +7,7 @@ expression: rendered
 ├──────────────────────────────────────────────────────────────────────────────┤
 │    Demo Board                                  1      1       0     0       ·│
 │    /tmp/k4┌ Global settings ─────────────────────────────────────┐           │
-│           │ Com │ Des │ Rev │ Exe │ Aut │ Prm │ Glo │ Syn        │           │
+│           │ Com │ Des │ Rev │ Exe │ Aut │ Prm │ Dsp │ Syn        │           │
 │           │──────────────────────────────────────────────────────│           │
 │           │┏ Sync ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┓│           │
 │           │┃  [ Connect to the sync server… ]                   ┃│           │

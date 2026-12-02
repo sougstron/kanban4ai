@@ -782,20 +782,22 @@ impl InheritFlags {
     pub fn from_unmerged(config: &BoardConfig) -> Self {
         let mut flags = Self::all(true);
         for group in InheritGroup::ALL {
-            let inherit = if config.inherit.is_empty() {
-                !group.defined_in(config)
-            } else {
-                config
-                    .inherit
-                    .get(group.key())
-                    .and_then(as_bool)
-                    .or_else(|| {
-                        (group == InheritGroup::Subagents)
-                            .then(|| config.inherit.get("fan_out").and_then(as_bool))
-                            .flatten()
-                    })
-                    .unwrap_or(true)
-            };
+            let inherit = config
+                .inherit
+                .get(group.key())
+                .and_then(as_bool)
+                .unwrap_or_else(|| {
+                    if group == InheritGroup::Subagents {
+                        !group.defined_in(config)
+                            && config
+                                .inherit
+                                .get("fan_out")
+                                .and_then(as_bool)
+                                .unwrap_or(true)
+                    } else {
+                        !config.inherit.is_empty() || !group.defined_in(config)
+                    }
+                });
             flags.set(group, inherit);
         }
         flags
@@ -835,9 +837,11 @@ fn child_limit(orch: &Mapping) -> Option<&Value> {
     })
 }
 
-pub(crate) fn set_child_limit(orch: &mut Mapping, limit: Value) {
+fn set_child_limit(orch: &mut Mapping, limit: Value) {
     let section = orch.entry(Value::from("subagents")).or_insert(Value::Null);
-    section["max_children"] = limit;
+    if section.is_null() || section.is_mapping() {
+        section["max_children"] = limit;
+    }
 }
 
 /// Replace every key `group` owns in `dst` with the one in `src`. Keys `src`
@@ -3075,12 +3079,19 @@ impl Config {
         let settings = &orch.subagents;
         let max_children = settings.max_children.unwrap_or(legacy.max_children);
         let max_depth = settings.max_depth;
-        let source =
-            if self.global_file.is_some() && self.inherit_flags()?.get(InheritGroup::Subagents) {
+        let inherit = self.inherit_flags()?;
+        let source = |dedicated| {
+            let group = if dedicated {
+                InheritGroup::Subagents
+            } else {
+                InheritGroup::FanOut
+            };
+            if self.global_file.is_some() && inherit.get(group) {
                 "global"
             } else {
                 "project"
-            };
+            }
+        };
         let mut result = EffectiveSpawn {
             requires_helper: false,
             policy: task
@@ -3089,7 +3100,7 @@ impl Config {
             source: if task.spawn_policy.is_some() {
                 "task"
             } else {
-                source
+                source(settings.policy.is_some())
             },
             helper_model: task
                 .spawn_helper_model
@@ -3097,7 +3108,7 @@ impl Config {
             helper_source: if task.spawn_helper_model.is_some() {
                 "task"
             } else {
-                source
+                source(settings.helper_model.is_some())
             },
             depth,
             max_depth,

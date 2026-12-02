@@ -1,6 +1,5 @@
 ---
 source: src/tui/tests.rs
-assertion_line: 12874
 expression: rendered
 ---
 ┌ Projects · Enter open · n new · r rename · p path · s settings · S stats · d delete · / filte┐
@@ -9,11 +8,14 @@ expression: rendered
 │                                                                                              │
 │                                                                                              │
 │             ┌ Global settings ─────────────────────────────────────────────────┐             │
-│             │ Com │ Des │ Rev │ Exe │ Aut │ Prm │ Glo │ Syn                    │             │
+│             │ Com │ Des │ Rev │ Exe │ Aut │ Prm │ Dsp │ Syn                    │             │
 │             │──────────────────────────────────────────────────────────────────│             │
 │             │┌ Updates ───────────────────────────────────────────────────────┐│             │
 │             ││kanban4ai 9.9.9 available (released 20d ago)                    ││             │
 │             ││[ Check now ][ Update now ]                                     ││             │
+│             │└────────────────────────────────────────────────────────────────┘│             │
+│             │┌ Hyprland ──────────────────────────────────────────────────────┐│             │
+│             ││☐ follow the Hyprland theme (Space toggles)                     ││             │
 │             │└────────────────────────────────────────────────────────────────┘│             │
 │             │┌ Escape ────────────────────────────────────────────────────────┐│             │
 │             ││☐ Esc from board opens projects (Space toggles)                 ││             │
@@ -21,14 +23,11 @@ expression: rendered
 │             │┌ Archive retention, days (0 = off) ─────────────────────────────┐│             │
 │             ││30                                                              ││             │
 │             │└────────────────────────────────────────────────────────────────┘│             │
-│             │┌ <> Project sorting ────────────────────────────────────────────┐│             │
-│             ││› By name                                                       ││             │
-│             ││  Newest first                                                  ││             │
-│             ││  Smart (unread → running → newest)                             ││             │
-│             │└────────────────────────────────────────────────────────────────┘│             │
 │             │┌ Updates ───────────────────────────────────────────────────────┐│             │
 │             ││☑ check for updates when kanban4ai opens (Space toggles)        ││             │
 │             │└────────────────────────────────────────────────────────────────┘│             │
+│             │                                                                  │             │
+│             │                                                                  │             │
 │             │┌────────────────────────────────────────────────────────────────┐│             │
 │             ││[ Save ]  [ Cancel ]                                            ││             │
 │             ││(Ctrl + S)                ↑/↓ pick block · Enter edit · Tab next││             │
@@ -186,26 +185,20 @@ expression: rendered
 20:0-1 Style::new().fg(Color::Rgb(106, 153, 255)).bg(Color::Reset).underline_color(Color::Reset)
 20:1-14 Style::new().fg(Color::Reset).bg(Color::Reset).underline_color(Color::Reset)
 20:14-15 Style::new().fg(Color::Rgb(106, 153, 255)).bg(Color::Rgb(18, 18, 22)).underline_color(Color::Reset)
-20:15-16 Style::new().fg(Color::Rgb(72, 76, 92)).bg(Color::Rgb(18, 18, 22)).underline_color(Color::Reset)
-20:16-80 Style::new().fg(Color::Rgb(230, 230, 235)).bg(Color::Rgb(18, 18, 22)).underline_color(Color::Reset)
-20:80-81 Style::new().fg(Color::Rgb(72, 76, 92)).bg(Color::Rgb(18, 18, 22)).underline_color(Color::Reset)
+20:15-81 Style::new().fg(Color::Rgb(72, 76, 92)).bg(Color::Rgb(18, 18, 22)).underline_color(Color::Reset)
 20:81-82 Style::new().fg(Color::Rgb(106, 153, 255)).bg(Color::Rgb(18, 18, 22)).underline_color(Color::Reset)
 20:82-95 Style::new().fg(Color::Reset).bg(Color::Reset).underline_color(Color::Reset)
 20:95-96 Style::new().fg(Color::Rgb(106, 153, 255)).bg(Color::Reset).underline_color(Color::Reset)
 21:0-1 Style::new().fg(Color::Rgb(106, 153, 255)).bg(Color::Reset).underline_color(Color::Reset)
 21:1-14 Style::new().fg(Color::Reset).bg(Color::Reset).underline_color(Color::Reset)
-21:14-15 Style::new().fg(Color::Rgb(106, 153, 255)).bg(Color::Rgb(18, 18, 22)).underline_color(Color::Reset)
-21:15-16 Style::new().fg(Color::Rgb(72, 76, 92)).bg(Color::Rgb(18, 18, 22)).underline_color(Color::Reset)
-21:16-80 Style::new().fg(Color::Rgb(230, 230, 235)).bg(Color::Rgb(18, 18, 22)).underline_color(Color::Reset)
-21:80-81 Style::new().fg(Color::Rgb(72, 76, 92)).bg(Color::Rgb(18, 18, 22)).underline_color(Color::Reset)
-21:81-82 Style::new().fg(Color::Rgb(106, 153, 255)).bg(Color::Rgb(18, 18, 22)).underline_color(Color::Reset)
+21:14-82 Style::new().fg(Color::Rgb(106, 153, 255)).bg(Color::Rgb(18, 18, 22)).underline_color(Color::Reset)
 21:82-95 Style::new().fg(Color::Reset).bg(Color::Reset).underline_color(Color::Reset)
 21:95-96 Style::new().fg(Color::Rgb(106, 153, 255)).bg(Color::Reset).underline_color(Color::Reset)
 22:0-1 Style::new().fg(Color::Rgb(106, 153, 255)).bg(Color::Reset).underline_color(Color::Reset)
 22:1-14 Style::new().fg(Color::Reset).bg(Color::Reset).underline_color(Color::Reset)
-22:14-15 Style::new().fg(Color::Rgb(106, 153, 255)).bg(Color::Rgb(18, 18, 22)).underline_color(Color::Reset)
-22:15-81 Style::new().fg(Color::Rgb(72, 76, 92)).bg(Color::Rgb(18, 18, 22)).underline_color(Color::Reset)
-22:81-82 Style::new().fg(Color::Rgb(106, 153, 255)).bg(Color::Rgb(18, 18, 22)).underline_color(Color::Reset)
+22:14-16 Style::new().fg(Color::Rgb(106, 153, 255)).bg(Color::Rgb(18, 18, 22)).underline_color(Color::Reset)
+22:16-80 Style::new().fg(Color::Rgb(230, 230, 235)).bg(Color::Rgb(18, 18, 22)).underline_color(Color::Reset)
+22:80-82 Style::new().fg(Color::Rgb(106, 153, 255)).bg(Color::Rgb(18, 18, 22)).underline_color(Color::Reset)
 22:82-95 Style::new().fg(Color::Reset).bg(Color::Reset).underline_color(Color::Reset)
 22:95-96 Style::new().fg(Color::Rgb(106, 153, 255)).bg(Color::Reset).underline_color(Color::Reset)
 23:0-1 Style::new().fg(Color::Rgb(106, 153, 255)).bg(Color::Reset).underline_color(Color::Reset)
@@ -215,14 +208,16 @@ expression: rendered
 23:95-96 Style::new().fg(Color::Rgb(106, 153, 255)).bg(Color::Reset).underline_color(Color::Reset)
 24:0-1 Style::new().fg(Color::Rgb(106, 153, 255)).bg(Color::Reset).underline_color(Color::Reset)
 24:1-14 Style::new().fg(Color::Reset).bg(Color::Reset).underline_color(Color::Reset)
-24:14-16 Style::new().fg(Color::Rgb(106, 153, 255)).bg(Color::Rgb(18, 18, 22)).underline_color(Color::Reset)
-24:16-80 Style::new().fg(Color::Rgb(230, 230, 235)).bg(Color::Rgb(18, 18, 22)).underline_color(Color::Reset)
-24:80-82 Style::new().fg(Color::Rgb(106, 153, 255)).bg(Color::Rgb(18, 18, 22)).underline_color(Color::Reset)
+24:14-15 Style::new().fg(Color::Rgb(106, 153, 255)).bg(Color::Rgb(18, 18, 22)).underline_color(Color::Reset)
+24:15-81 Style::new().fg(Color::Rgb(230, 230, 235)).bg(Color::Rgb(18, 18, 22)).underline_color(Color::Reset)
+24:81-82 Style::new().fg(Color::Rgb(106, 153, 255)).bg(Color::Rgb(18, 18, 22)).underline_color(Color::Reset)
 24:82-95 Style::new().fg(Color::Reset).bg(Color::Reset).underline_color(Color::Reset)
 24:95-96 Style::new().fg(Color::Rgb(106, 153, 255)).bg(Color::Reset).underline_color(Color::Reset)
 25:0-1 Style::new().fg(Color::Rgb(106, 153, 255)).bg(Color::Reset).underline_color(Color::Reset)
 25:1-14 Style::new().fg(Color::Reset).bg(Color::Reset).underline_color(Color::Reset)
-25:14-82 Style::new().fg(Color::Rgb(106, 153, 255)).bg(Color::Rgb(18, 18, 22)).underline_color(Color::Reset)
+25:14-15 Style::new().fg(Color::Rgb(106, 153, 255)).bg(Color::Rgb(18, 18, 22)).underline_color(Color::Reset)
+25:15-81 Style::new().fg(Color::Rgb(230, 230, 235)).bg(Color::Rgb(18, 18, 22)).underline_color(Color::Reset)
+25:81-82 Style::new().fg(Color::Rgb(106, 153, 255)).bg(Color::Rgb(18, 18, 22)).underline_color(Color::Reset)
 25:82-95 Style::new().fg(Color::Reset).bg(Color::Reset).underline_color(Color::Reset)
 25:95-96 Style::new().fg(Color::Rgb(106, 153, 255)).bg(Color::Reset).underline_color(Color::Reset)
 26:0-1 Style::new().fg(Color::Rgb(106, 153, 255)).bg(Color::Reset).underline_color(Color::Reset)

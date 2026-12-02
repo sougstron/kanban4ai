@@ -1,10 +1,9 @@
 ---
 source: src/tui/tests.rs
-assertion_line: 14351
 expression: "render_at(&mut app, width, 36)"
 ---
 ┌ Global settings ───────────────────────────────┐
-│ Com │ Des │ Rev │ Exe │ Aut │ Prm │ Glo │ Syn  │
+│ Com │ Des │ Rev │ Exe │ Aut │ Prm │ Dsp │ Syn  │
 │────────────────────────────────────────────────│
 │┏ Sync ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┓│
 │┃This node                                     ┃│

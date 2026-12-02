@@ -8395,6 +8395,14 @@ impl App {
                     config.inherit = modal.inherit.to_mapping();
                     if legacy_subagent_inherit {
                         config.inherit.remove("subagents");
+                        // Preserve the implicit inheritance decision after saving defaults.
+                        if let Some(subagents) = config
+                            .orchestration
+                            .get_mut("subagents")
+                            .and_then(Value::as_mapping_mut)
+                        {
+                            subagents.retain(|key, _| key.as_str() == Some("max_children"));
+                        }
                     }
                     config.instructions = modal.description_text();
                     retain_source_legacy_auto_launch_keys(
@@ -10911,16 +10919,36 @@ fn parse_settings_groups(
         None
     } else {
         let caps = [
-            (&modal.spawn_max_depth, DialogField::SpawnMaxDepth, "Maximum subagent depth"),
-            (&modal.spawn_max_children, DialogField::SpawnMaxChildren, "Maximum total subagents"),
-            (&modal.subagent_max_parallel, DialogField::SubagentMaxParallel, "Maximum parallel subagents"),
+            (
+                &modal.spawn_max_depth,
+                DialogField::SpawnMaxDepth,
+                "Maximum subagent depth",
+            ),
+            (
+                &modal.spawn_max_children,
+                DialogField::SpawnMaxChildren,
+                "Maximum total subagents",
+            ),
+            (
+                &modal.subagent_max_parallel,
+                DialogField::SubagentMaxParallel,
+                "Maximum parallel subagents",
+            ),
         ];
         let mut values = [0; 3];
         for (value, (input, field, label)) in values.iter_mut().zip(caps) {
             let minimum = i64::from(field == DialogField::SubagentMaxParallel);
-            *value = input.lines()[0].trim().parse::<i64>().ok()
+            *value = input.lines()[0]
+                .trim()
+                .parse::<i64>()
+                .ok()
                 .filter(|number| *number >= minimum)
-                .ok_or_else(|| (field, format!("{label} must be an integer of at least {minimum}")))?;
+                .ok_or_else(|| {
+                    (
+                        field,
+                        format!("{label} must be an integer of at least {minimum}"),
+                    )
+                })?;
         }
         Some(values)
     };

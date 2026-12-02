@@ -444,12 +444,11 @@ const SETTINGS_PAGE_INSTRUCTIONS_FIELDS: [DialogField; 4] = [
 /// The Global Settings Common page: the machine-only settings first, then
 /// the global half of every inheritable group on that tab. The other tabs
 /// are the project pages minus their inherit checkbox.
-const GLOBAL_SETTINGS_PAGE_COMMON_FIELDS: [DialogField; 22] = [
+const GLOBAL_SETTINGS_PAGE_COMMON_FIELDS: [DialogField; 21] = [
     DialogField::Theme,
     DialogField::FollowHyprlandTheme,
     DialogField::EscapeToProjects,
     DialogField::ArchiveRetentionDays,
-    DialogField::ProjectSort,
     DialogField::UpdateCheckOnOpen,
     DialogField::AgentSettings,
     DialogField::TaskSort,
@@ -469,8 +468,9 @@ const GLOBAL_SETTINGS_PAGE_COMMON_FIELDS: [DialogField; 22] = [
     DialogField::Cancel,
 ];
 
-const GLOBAL_SETTINGS_PAGE_GLOBAL_FIELDS: [DialogField; 5] = [
+const GLOBAL_SETTINGS_PAGE_GLOBAL_FIELDS: [DialogField; 6] = [
     DialogField::BackendOrder,
+    DialogField::ProjectSort,
     DialogField::ProjectVisibility,
     DialogField::LimitsVisibility,
     DialogField::Confirm,
@@ -579,7 +579,6 @@ pub(crate) fn tab_for_field(field: DialogField) -> Option<SettingsTab> {
         | DialogField::InheritDetailTab
         | DialogField::EscapeToProjects
         | DialogField::ArchiveRetentionDays
-        | DialogField::ProjectSort
         | DialogField::UpdateCheckOnOpen => Some(SettingsTab::Common),
         DialogField::InheritDesigner
         | DialogField::DesignerEnabled
@@ -611,6 +610,7 @@ pub(crate) fn tab_for_field(field: DialogField) -> Option<SettingsTab> {
             Some(SettingsTab::Instructions)
         }
         DialogField::BackendOrder
+        | DialogField::ProjectSort
         | DialogField::ProjectVisibility
         | DialogField::LimitsVisibility => Some(SettingsTab::Global),
         DialogField::SyncPanel => Some(SettingsTab::Sync),
@@ -1603,8 +1603,9 @@ impl ModalState {
                 DialogField::Description,
             ) | (Modal::AnswerQuestion { .. }, DialogField::Answer)
                 | (
-                    Modal::Settings,
+                    Modal::Settings | Modal::GlobalSettings,
                     DialogField::Description
+                        | DialogField::SubagentInstructions
                         | DialogField::MaxRunningPerBackend
                         | DialogField::MaxRunningPerBackendModel
                 )
@@ -4612,10 +4613,8 @@ fn description_content_height(modal: &ModalState, row_width: u16) -> u16 {
     (&probe).render(area, &mut scratch);
     let rows =
         u16::try_from(probe.screen_cursor().row.saturating_add(1)).unwrap_or(DESCRIPTION_MAX_ROWS);
-    // The project instructions share their tab only with the subagent
-    // box, so they take most of the page (callers clamp to the space left)
-    // instead of a small box.
-    let min_rows = if matches!(modal.modal, Modal::Settings) {
+    // Leave room for the subagent prompt on the shared settings tab.
+    let min_rows = if modal.is_settings_form() {
         DESCRIPTION_MAX_ROWS - SUBAGENT_INSTRUCTIONS_HEIGHT
     } else {
         DESCRIPTION_MIN_ROWS
@@ -5918,6 +5917,7 @@ fn render_inherit_checkbox(
         InheritGroup::Reviewer => "reviewer",
         InheritGroup::Executor => "executors",
         InheritGroup::Placement => "runner",
+        InheritGroup::FanOut => "fan-out",
         InheritGroup::Subagents => "subagents",
     };
     let mark = if checked { "☑" } else { "☐" };

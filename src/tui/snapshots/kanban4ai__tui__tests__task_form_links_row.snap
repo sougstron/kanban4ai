@@ -1,6 +1,5 @@
 ---
 source: src/tui/tests.rs
-assertion_line: 14650
 expression: "screen.split(\"\\n\\n--- style\").next().unwrap()"
 ---
 ┌ To Do (2) ───────────┐┌ In Progress (0) ─────┐┌ Review (1) ──────────┐┌ Done (0) ── ▸ Kanban ┐
@@ -26,7 +25,7 @@ expression: "screen.split(\"\\n\\n--- style\").next().unwrap()"
 │             │┌ Agent settings ────────────────────────────────────────────────┐│             │
 │             ││opencode · openai/gpt-5.5  › Enter to configure                 ││             │
 │             │└────────────────────────────────────────────────────────────────┘│             │
-│             │┌ Permission · Space cycles, ←/→ inside ─────────────────────────┐│             │
+│             │┌ <> Permission · Space cycles ──────────────────────────────────┐│             │
 │             ││Project default                                                 ││             │
 │             ││                                                                ││             │
 │             │└────────────────────────────────────────────────────────────────┘│             │
@@ -37,7 +36,7 @@ expression: "screen.split(\"\\n\\n--- style\").next().unwrap()"
 │             │┌ Options ───────────────────────────────────────────────────────┐│             │
 │             ││off  › Enter to configure                                       ││             │
 │             │└────────────────────────────────────────────────────────────────┘│             │
-│             │┌ Runner · Space cycles, ←/→ inside ─────────────────────────────┐│             │
+│             │┌ <> Runner · Space cycles ──────────────────────────────────────┐│             │
 │             ││Inherit from project                                            ││             │
 │             │└────────────────────────────────────────────────────────────────┘│             │
 │             │┌ Runs after ────────────────────────────────────────────────────┐│             │
