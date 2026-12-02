@@ -1914,6 +1914,7 @@ fn promptmaxer_prompt_researches_in_english_and_writes_the_brief() {
     let dir = tempfile::tempdir().unwrap();
     let storage = Storage::new(dir.path());
     storage.init_board().unwrap();
+    write_agent_config(dir.path(), "auto_launch:\n  role: orchestrator\n");
     let mut task = storage
         .create_task(NewTask {
             title: "Добавить вход".into(),
