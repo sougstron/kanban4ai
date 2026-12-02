@@ -1007,16 +1007,21 @@ fn inherited_groups_take_every_value_from_the_global_config() {
 }
 
 #[test]
-fn child_limit_inherits_independently_of_other_subagent_settings() {
+fn explicit_subagent_inheritance_overrides_legacy_child_limit_inheritance() {
     let global = "orchestration:\n  subagents: {max_children: 8, max_parallel_per_parent: 2}\n";
-    for (limits, expected) in [(true, 8), (false, 0)] {
+    for (flags, children, parallel) in [
+        ("limits: true, subagents: false", 0, 1),
+        ("limits: false, subagents: true", 8, 2),
+        ("limits: true, fan_out: false", 8, 1),
+        ("limits: false, fan_out: true", 0, 2),
+    ] {
         let project = format!(
-            "inherit: {{limits: {limits}, fan_out: true, subagents: false}}\norchestration:\n  spawn: {{max_children: 0}}\n  subagents: {{max_parallel_per_parent: 1}}\n"
+            "inherit: {{{flags}}}\norchestration:\n  spawn: {{max_children: 0}}\n  subagents: {{max_parallel_per_parent: 1}}\n"
         );
         let (_store, config) = store_board(&project, Some(global));
         let settings = config.get_orchestration().unwrap().subagents;
-        assert_eq!(settings.max_children, Some(expected));
-        assert_eq!(settings.max_parallel_per_parent, 1);
+        assert_eq!(settings.max_children, Some(children), "{flags}");
+        assert_eq!(settings.max_parallel_per_parent, parallel, "{flags}");
     }
 }
 

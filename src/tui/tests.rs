@@ -12819,6 +12819,23 @@ fn open_global_settings(app: &mut App) {
 }
 
 #[test]
+fn global_prompt_tab_saves_both_instruction_fields() {
+    let (dir, mut app) = global_settings_app();
+    open_global_settings(&mut app);
+    app.modal.as_mut().unwrap().focus_field(DialogField::Description);
+    for code in [KeyCode::Char('A'), KeyCode::Enter, KeyCode::Char('B')] {
+        app.handle_key(key(code)).unwrap();
+    }
+    app.modal.as_mut().unwrap().focus_field(DialogField::SubagentInstructions);
+    app.handle_key(key(KeyCode::Char('C'))).unwrap();
+    app.handle_key(KeyEvent::new(KeyCode::Char('s'), KeyModifiers::CONTROL)).unwrap();
+    assert!(app.modal.is_none(), "{}", app.status);
+    let global = ProjectStore::at(dir.path()).load_global_config().unwrap();
+    assert_eq!(global.instructions, "A\nB");
+    assert_eq!(global.subagent_instructions, "C");
+}
+
+#[test]
 fn update_banner_shows_once_persists_dismissal_and_reopens_on_newer() {
     let _cache = update_cache_guard();
     force_update_cache(Some("9.9.9"));
@@ -13129,6 +13146,31 @@ fn raw_project_config(app: &App) -> serde_yaml_ng::Value {
 }
 
 #[test]
+fn project_subagent_limit_can_override_global_and_rejects_zero() {
+    let (_store, mut app) = inherit_settings_app(true);
+    app.handle_key(key(KeyCode::Char('s'))).unwrap();
+    let modal = app.modal.as_mut().unwrap();
+    modal.focus_field(DialogField::InheritSubagents);
+    assert!(!modal.field_enabled(DialogField::SubagentMaxParallel));
+    app.handle_key(key(KeyCode::Char(' '))).unwrap();
+
+    let save = KeyEvent::new(KeyCode::Char('s'), KeyModifiers::CONTROL);
+    let modal = app.modal.as_mut().unwrap();
+    assert!(modal.field_enabled(DialogField::SubagentMaxParallel));
+    *modal.subagent_max_parallel = TextArea::new(vec!["0".into()]);
+    app.handle_key(save).unwrap();
+    let modal = app.modal.as_mut().unwrap();
+    assert_eq!(modal.active_field(), DialogField::SubagentMaxParallel);
+    assert!(modal.error.as_deref().unwrap().contains("at least 1"));
+    *modal.subagent_max_parallel = TextArea::new(vec!["2".into()]);
+    app.handle_key(save).unwrap();
+
+    assert!(app.modal.is_none(), "{}", app.status);
+    assert_eq!(raw_project_config(&app)["inherit"]["subagents"].as_bool(), Some(false));
+    assert_eq!(app.ops.config.get_orchestration().unwrap().subagents.max_parallel_per_parent, 2);
+}
+
+#[test]
 fn inherited_groups_show_global_values_and_cannot_be_focused() {
     let (_store, mut app) = inherit_settings_app(true);
     assert_eq!(
@@ -13193,8 +13235,7 @@ fn unticking_a_group_saves_its_shown_values_and_leaves_inherited_groups_alone() 
         .expect("untick limits");
     {
         let modal = app.modal.as_mut().unwrap();
-        assert!(modal.field_enabled(DialogField::SpawnMaxChildren));
-        *modal.spawn_max_children = TextArea::new(vec!["0".to_string()]);
+        assert!(!modal.field_enabled(DialogField::SpawnMaxChildren));
         assert!(modal.field_enabled(DialogField::MaxRunningTotal));
         // Unticking keeps the global value as the project's starting point.
         assert_eq!(modal.max_running_total.lines()[0], "7");
@@ -13204,10 +13245,6 @@ fn unticking_a_group_saves_its_shown_values_and_leaves_inherited_groups_alone() 
     assert!(app.modal.is_none(), "{:?}", app.status);
 
     let raw = raw_project_config(&app);
-    assert_eq!(
-        raw["orchestration"]["subagents"]["max_children"].as_u64(),
-        Some(0)
-    );
     assert_eq!(raw["inherit"]["limits"].as_bool(), Some(false));
     assert_eq!(raw["inherit"]["designer"].as_bool(), Some(true));
     assert_eq!(raw["orchestration"]["max_running_total"].as_i64(), Some(7));
@@ -14790,7 +14827,7 @@ fn fanout_project_settings_snapshots() {
         .as_mut()
         .unwrap()
         .inherit
-        .set(crate::core::config::InheritGroup::FanOut, false);
+        .set(crate::core::config::InheritGroup::Subagents, false);
     app.modal
         .as_mut()
         .unwrap()
@@ -14800,11 +14837,11 @@ fn fanout_project_settings_snapshots() {
         .as_mut()
         .unwrap()
         .inherit
-        .set(crate::core::config::InheritGroup::FanOut, true);
+        .set(crate::core::config::InheritGroup::Subagents, true);
     app.modal
         .as_mut()
         .unwrap()
-        .focus_field(DialogField::InheritFanOut);
+        .focus_field(DialogField::InheritSubagents);
     insta::assert_snapshot!(
         "fanout_project_settings_inherited",
         render_at(&mut app, 100, 40)

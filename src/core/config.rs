@@ -874,11 +874,11 @@ pub fn copy_group(dst: &mut BoardConfig, src: &BoardConfig, group: InheritGroup)
             }
         }
         InheritGroup::Subagents => {
-            let max_children = child_limit(&dst.orchestration).cloned();
+            let limit = child_limit(&src.orchestration)
+                .cloned()
+                .unwrap_or_else(|| Value::from(SpawnSettings::default().max_children));
             copy_key(&mut dst.orchestration, &src.orchestration, "subagents");
-            if let Some(max_children) = max_children {
-                set_child_limit(&mut dst.orchestration, max_children);
-            }
+            set_child_limit(&mut dst.orchestration, limit);
         }
     }
 }
@@ -895,14 +895,29 @@ pub fn resolve_inherited(
     warnings: &mut Vec<String>,
 ) -> BoardConfig {
     let source = global.board_sections();
+    let explicit_subagent_inherit = raw.inherit.contains_key("subagents");
     let mut effective = raw.clone();
     let mut problems = Vec::new();
     for group in InheritGroup::ALL {
         if !flags.get(group) {
             continue;
         }
+        let copy_inherited = |target: &mut BoardConfig, source: &BoardConfig| {
+            let preserve_child_limit = if explicit_subagent_inherit {
+                group == InheritGroup::Limits
+            } else {
+                group == InheritGroup::Subagents
+            };
+            let limit = preserve_child_limit
+                .then(|| child_limit(&target.orchestration).cloned())
+                .flatten();
+            copy_group(target, source, group);
+            if let Some(limit) = limit {
+                set_child_limit(&mut target.orchestration, limit);
+            }
+        };
         let mut candidate = effective.clone();
-        copy_group(&mut candidate, &source, group);
+        copy_inherited(&mut candidate, &source);
         let err = match Config::validate(&mut candidate, &mut Vec::new()) {
             Ok(()) => {
                 effective = candidate;
@@ -911,7 +926,7 @@ pub fn resolve_inherited(
             Err(err) => err,
         };
         let mut fallback = effective.clone();
-        copy_group(&mut fallback, &BoardConfig::default(), group);
+        copy_inherited(&mut fallback, &BoardConfig::default());
         if Config::validate(&mut fallback, &mut Vec::new()).is_ok() {
             problems.push(format!(
                 "global {} settings are invalid ({err}); using built-in defaults",
@@ -1115,8 +1130,7 @@ pub struct SubagentSettings {
     pub policy: Option<SpawnPolicy>,
     /// Default child-run helper model; absent keeps the legacy `spawn.helper_model` value.
     pub helper_model: Option<SpawnHelperModel>,
-    /// Subagents of one parent running at once; the rest wait FIFO in the
-    /// parent's own queue.
+    /// Maximum live subagents a parent may have before spawn is refused.
     pub max_parallel_per_parent: usize,
     /// Subagents running at once on the whole board (machine guard).
     pub max_running_total: usize,

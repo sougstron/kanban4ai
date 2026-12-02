@@ -8389,7 +8389,13 @@ impl App {
                         Value::String("follow_hyprland_theme".to_string()),
                         Value::Bool(modal.follow_hyprland_theme),
                     );
+                    let legacy_subagent_inherit = !config.inherit.contains_key("subagents")
+                        && on_disk.get(InheritGroup::Subagents)
+                        && modal.inherit.get(InheritGroup::Subagents);
                     config.inherit = modal.inherit.to_mapping();
+                    if legacy_subagent_inherit {
+                        config.inherit.remove("subagents");
+                    }
                     config.instructions = modal.description_text();
                     retain_source_legacy_auto_launch_keys(
                         &self.ops.config.config_file,
@@ -9972,7 +9978,6 @@ fn selector_index(modal: &ModalState, field: DialogField) -> Option<usize> {
         | DialogField::Runner
         | DialogField::InheritDesigner
         | DialogField::InheritReviewer
-        | DialogField::InheritFanOut
         | DialogField::SpawnPolicy
         | DialogField::SpawnHelperModel
         | DialogField::ArchiveRetentionDays
@@ -9980,10 +9985,6 @@ fn selector_index(modal: &ModalState, field: DialogField) -> Option<usize> {
         | DialogField::SpawnMaxChildren
         | DialogField::InheritExecutor
         | DialogField::InheritSubagents
-        | DialogField::SubagentPolicy
-        | DialogField::SubagentHelperModel
-        | DialogField::SubagentMaxDepth
-        | DialogField::SubagentMaxChildren
         | DialogField::SubagentMaxParallel
         | DialogField::ProjectVisibility
         | DialogField::LimitsVisibility
@@ -10198,12 +10199,6 @@ fn fill_settings_group(modal: &mut ModalState, config: &BoardConfig, group: Inhe
                 TextArea::new(vec![format_delays(&orch.auto_restart_delays_minutes)]);
         }
         InheritGroup::Limits => {
-            *modal.spawn_max_children = TextArea::new(vec![
-                orch.subagents
-                    .max_children
-                    .unwrap_or(orch.spawn.max_children)
-                    .to_string(),
-            ]);
             modal.queue_enabled = orch.queue_enabled;
             *modal.max_running_total = TextArea::new(vec![orch.max_running_total.to_string()]);
             *modal.max_running_designer =
@@ -10248,19 +10243,15 @@ fn fill_settings_group(modal: &mut ModalState, config: &BoardConfig, group: Inhe
             }]);
             *modal.reviewer_max_rounds = TextArea::new(vec![bot.max_rounds.to_string()]);
         }
-        InheritGroup::FanOut => {
-            modal.spawn_policy = Some(orch.spawn.policy);
-            modal.spawn_helper_model = Some(orch.spawn.helper_model);
-            *modal.spawn_max_depth = TextArea::new(vec![orch.spawn.max_depth.to_string()]);
-        }
+        InheritGroup::FanOut => {}
         InheritGroup::Subagents => {
             modal.spawn_policy = orch.subagents.policy.or(Some(orch.spawn.policy));
             modal.spawn_helper_model = orch
                 .subagents
                 .helper_model
                 .or(Some(orch.spawn.helper_model));
-            *modal.subagent_max_depth = TextArea::new(vec![orch.subagents.max_depth.to_string()]);
-            *modal.subagent_max_children = TextArea::new(vec![
+            *modal.spawn_max_depth = TextArea::new(vec![orch.subagents.max_depth.to_string()]);
+            *modal.spawn_max_children = TextArea::new(vec![
                 orch.subagents
                     .max_children
                     .unwrap_or(orch.spawn.max_children)
@@ -10898,6 +10889,7 @@ struct SettingsDraft {
     backend: String,
     task_sort: String,
     orchestration: OrchestrationDraft,
+    subagent_caps: Option<[i64; 3]>,
 }
 
 fn parse_settings_groups(
@@ -10915,10 +10907,28 @@ fn parse_settings_groups(
             .unwrap_or_else(|| TASK_SORT_NUMBER.to_string()),
     )
     .to_string();
+    let subagent_caps = if modal.inherit.get(InheritGroup::Subagents) {
+        None
+    } else {
+        let caps = [
+            (&modal.spawn_max_depth, DialogField::SpawnMaxDepth, "Maximum subagent depth"),
+            (&modal.spawn_max_children, DialogField::SpawnMaxChildren, "Maximum total subagents"),
+            (&modal.subagent_max_parallel, DialogField::SubagentMaxParallel, "Maximum parallel subagents"),
+        ];
+        let mut values = [0; 3];
+        for (value, (input, field, label)) in values.iter_mut().zip(caps) {
+            let minimum = i64::from(field == DialogField::SubagentMaxParallel);
+            *value = input.lines()[0].trim().parse::<i64>().ok()
+                .filter(|number| *number >= minimum)
+                .ok_or_else(|| (field, format!("{label} must be an integer of at least {minimum}")))?;
+        }
+        Some(values)
+    };
     Ok(SettingsDraft {
         backend,
         task_sort,
         orchestration: parse_orchestration_modal(modal)?,
+        subagent_caps,
     })
 }
 
@@ -10930,57 +10940,7 @@ fn apply_settings_groups(
     draft: &SettingsDraft,
 ) -> Result<()> {
     let edits = |group: InheritGroup| !modal.inherit.get(group);
-    if edits(InheritGroup::Limits) {
-        let limit: usize = modal
-            .spawn_max_children
-            .lines()
-            .join("")
-            .trim()
-            .parse()
-            .map_err(|_| {
-                KanbanError::Invalid(
-                    "Maximum subagents per parent must be a non-negative integer".into(),
-                )
-            })?;
-        crate::core::config::set_child_limit(&mut config.orchestration, Value::from(limit));
-    }
-    if edits(InheritGroup::FanOut) {
-        let mut settings = OrchestrationSettings::from_mapping(&config.orchestration).spawn;
-        settings.policy = modal.spawn_policy.unwrap_or_default();
-        settings.helper_model = modal.spawn_helper_model.unwrap_or_default();
-        settings.max_depth = modal
-            .spawn_max_depth
-            .lines()
-            .join("")
-            .trim()
-            .parse()
-            .map_err(|_| {
-                KanbanError::Invalid("Fan-out depth must be a non-negative integer".into())
-            })?;
-        config.orchestration.insert(
-            Value::String("spawn".into()),
-            serde_yaml_ng::to_value(settings)?,
-        );
-    }
-    if edits(InheritGroup::Subagents) {
-        let max_depth = parse_cap_field(
-            &modal.subagent_max_depth,
-            DialogField::SubagentMaxDepth,
-            "Subagents maximum depth",
-        )
-        .map_err(|(_, message)| KanbanError::Invalid(message))?;
-        let max_children = parse_cap_field(
-            &modal.subagent_max_children,
-            DialogField::SubagentMaxChildren,
-            "Subagents maximum total children",
-        )
-        .map_err(|(_, message)| KanbanError::Invalid(message))?;
-        let max_parallel = parse_cap_field(
-            &modal.subagent_max_parallel,
-            DialogField::SubagentMaxParallel,
-            "Subagents max parallel per parent",
-        )
-        .map_err(|(_, message)| KanbanError::Invalid(message))?;
+    if let Some([max_depth, max_children, max_parallel]) = draft.subagent_caps {
         let subagents = ensure_mapping(&mut config.orchestration, "subagents");
         subagents.insert(
             Value::String("policy".into()),
@@ -11063,7 +11023,6 @@ fn apply_settings_groups(
         InheritGroup::Designer,
         InheritGroup::Reviewer,
         InheritGroup::Executor,
-        InheritGroup::Subagents,
     ] {
         if edits(group) {
             copy_group(config, &orchestrated, group);

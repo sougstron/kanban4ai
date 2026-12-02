@@ -728,7 +728,7 @@ impl Operations {
         materialize_task_launch_settings(&self.config.load()?, task)
     }
 
-    fn materialize_new_task(&self, new_task: NewTask) -> Result<NewTask> {
+    pub(super) fn materialize_new_task(&self, new_task: NewTask) -> Result<NewTask> {
         self.config
             .load()?
             .validate_permission(new_task.permission.as_deref())?;
@@ -790,7 +790,7 @@ impl Operations {
             return Ok(0);
         }
         let expired = |task: &Task| {
-            task_number(&task.id).is_some()
+            (task_number(&task.id).is_some() || task.is_subagent())
                 && task.status == TaskStatus::Archive
                 && (now - task.archived_at.unwrap_or(task.updated_at)).num_days() >= i64::from(days)
         };

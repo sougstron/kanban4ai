@@ -352,16 +352,17 @@ impl Storage {
     pub fn create_task_in_status(&self, new_task: NewTask, status: TaskStatus) -> Result<Task> {
         let _guard = self.lock()?;
         let task_id = self.get_next_id()?;
-        self.create_task_with_id(new_task, status, task_id)
+        self.create_task_with_id(new_task, status, task_id, |_| {})
     }
 
     /// Create a task with a caller-provided id. The caller must hold the
     /// board lock when the id was allocated.
-    pub fn create_task_with_id(
+    pub(crate) fn create_task_with_id(
         &self,
         new_task: NewTask,
         status: TaskStatus,
         task_id: String,
+        initialize: impl FnOnce(&mut Task),
     ) -> Result<Task> {
         if self.get_task_path(&task_id).is_some() {
             return Err(KanbanError::Invalid(format!(
@@ -394,6 +395,7 @@ impl Storage {
             task.completed_at = Some(task.created_at);
         }
 
+        initialize(&mut task);
         let filepath = self
             .tasks_dir
             .join(task.status.as_str())
@@ -412,9 +414,8 @@ impl Storage {
     }
 
     /// Allocate the next child id for a parent, preserving the parent's
-    /// display id and never renumbering an existing task.
-    pub fn get_next_subagent_id(&self, parent_id: &str) -> Result<String> {
-        let _guard = self.lock()?;
+    /// display id. The caller must hold the board lock through creation.
+    pub(crate) fn get_next_subagent_id(&self, parent_id: &str) -> Result<String> {
         let prefix = format!("{parent_id}-");
         let next = self
             .status_dirs()

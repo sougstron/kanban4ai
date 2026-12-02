@@ -662,9 +662,9 @@ preset, except readonly, which falls back to the project default.
 subagents:
   policy: allowed            # allowed | forbidden | forced
   helper_model: same         # same | executor_middle | executor_cheap
-  max_parallel_per_parent: 3   # beyond: FIFO in the parent's own queue
+  max_parallel_per_parent: 3   # reject new children at this live per-parent limit
   max_running_total: 6         # every subagent on the board (machine guard)
-  max_children: 4              # per parent; follows Inherit limits; absent → spawn.max_children
+  max_children: 4              # lifetime cap per parent; absent → spawn.max_children
   max_depth: 1                 # 1: a subagent cannot spawn subagents
   stall_timeout: 7200          # seconds without real transcript progress → failed
   context_budget_chars: 4000   # cap of `sub spawn --context` excerpts in the prompt
@@ -695,8 +695,9 @@ spawn:
 These values live under `orchestration` in global/project config. The Executor
 settings tab exposes the dedicated `subagents` group, which can inherit from
 global settings independently of executor pools. Existing `inherit.fan_out`
-and `spawn.*` keys remain supported; dedicated policy/model/depth values take
-precedence while legacy values remain fallbacks. Effective policy/model resolve
+and `spawn.*` keys remain supported. Projects without an explicit
+`inherit.subagents` still use `inherit.limits` for the total child cap.
+Dedicated policy and helper model values take precedence over legacy values. Effective policy/model resolve
 task override → project → global.
 The shared `Config::effective_spawn` resolver also enforces depth. Zero depth or
 zero children disables further spawning. Wait durations must be positive.
@@ -717,3 +718,8 @@ The background store pump or serve checks hourly. In a paired store the
 server expires tasks and sync delivers deletions when clients reconnect.
 Restoring and rearchiving starts a fresh period. Older archived tasks use
 their last update as a conservative estimate of when they entered Archive.
+
+
+Global Settings → Display contains backend order and visibility, project
+visibility, and limits visibility. Global Settings → Prompt adds common
+instructions to task agents and subagent instructions to child agents.
