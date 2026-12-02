@@ -58,6 +58,97 @@ fn tick_worker_stale_snapshot_keeps_user_action_and_applies_progress() {
 }
 
 #[test]
+fn tick_worker_ignores_diffs_from_old_board_generations_and_detail_visits() {
+    let (_dir, mut app) = app_with_board();
+    app.ops.create_task(NewTask::titled("Open detail")).unwrap();
+    app.reload_board().unwrap();
+    app.open_focused_detail().unwrap();
+    let rx = background(&mut app);
+
+    assert!(app.request_tick_refresh(false));
+    let result = ready(&rx);
+    assert!(result.diff.is_some());
+    app.refresh_after_action().unwrap();
+    app.apply_tick_result(result).unwrap();
+    assert!(!app.detail.as_ref().unwrap().diff.loaded);
+
+    let result = ready(&rx);
+    app.close_detail().unwrap();
+    app.open_focused_detail().unwrap();
+    app.apply_tick_result(result).unwrap();
+    assert!(!app.detail.as_ref().unwrap().diff.loaded);
+
+    app.apply_tick_result(ready(&rx)).unwrap();
+    assert!(app.detail.as_ref().unwrap().diff.loaded);
+}
+
+#[test]
+fn diff_refresh_keeps_the_selected_path_when_file_order_changes() {
+    use crate::core::task_diff::DiffSource;
+
+    let (_dir, mut app) = app_with_board();
+    app.ops.create_task(NewTask::titled("Open detail")).unwrap();
+    app.reload_board().unwrap();
+    app.open_focused_detail().unwrap();
+    let generation = app.detail.as_ref().unwrap().diff.generation;
+    let diff = |paths: &[&str]| TaskDiff {
+        source: DiffSource::Snapshot,
+        files: paths
+            .iter()
+            .map(|path| FileDiff {
+                path: (*path).into(),
+                ..FileDiff::default()
+            })
+            .collect(),
+        truncated: false,
+    };
+    assert!(app.apply_detail_diff(generation, Some(diff(&["a", "b"]))));
+    app.select_diff_file(1);
+    app.detail.as_mut().unwrap().diff.scroll = 3;
+    assert!(app.apply_detail_diff(generation, Some(diff(&["b", "a"]))));
+    let view = &app.detail.as_ref().unwrap().diff;
+    assert_eq!(view.selected_file().unwrap().path, "b");
+    assert_eq!(view.scroll, 3);
+    assert!(view.follow_selected);
+
+    assert!(app.apply_detail_diff(generation, Some(diff(&["a"]))));
+    let view = &app.detail.as_ref().unwrap().diff;
+    assert_eq!(view.selected_file().unwrap().path, "a");
+    assert_eq!(view.scroll, 0);
+}
+
+#[test]
+fn review_diff_mark_waits_on_the_worker_without_blocking_navigation() {
+    let (_dir, mut app, _) = crate::tui::tests::review_diff_app();
+    let rx = background(&mut app);
+    let lock = app.ops.storage.lock().unwrap();
+    app.handle_key(KeyEvent::new(KeyCode::Char('g'), KeyModifiers::ALT))
+        .unwrap();
+    assert!(app.file_viewed_pending);
+    app.handle_key(key(KeyCode::Down)).unwrap();
+    assert_eq!(app.detail.as_ref().unwrap().diff.selected, 1);
+    assert!(rx.try_recv().is_err());
+
+    drop(lock);
+    let AppEvent::FileViewedReady {
+        worker_id,
+        generation,
+        status,
+    } = rx.recv_timeout(Duration::from_secs(10)).unwrap()
+    else {
+        panic!("expected a viewed mark reply");
+    };
+    app.apply_file_viewed_result(worker_id, generation, status);
+    while app.tick_in_flight {
+        app.apply_tick_result(ready(&rx)).unwrap();
+    }
+    let view = &app.detail.as_ref().unwrap().diff;
+    assert_eq!(view.selected_file().unwrap().path, "src/new.rs");
+    assert_eq!(view.diff.as_ref().unwrap().viewed_count(), 1);
+    assert!(view.diff.as_ref().unwrap().files[0].viewed);
+}
+
+#[test]
 fn tick_worker_refresh_preserves_detail_editor_scroll_and_focus() {
     let (_dir, mut app) = app_with_board();
     let task = app.ops.create_task(NewTask::titled("Open detail")).unwrap();

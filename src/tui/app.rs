@@ -39,14 +39,15 @@ use crate::core::models::{
     TaskStatus,
 };
 use crate::core::operations::{
-    Operations, QuestionRef, SuggestionCount, TaskPatch, WaitWake, sort_tasks,
+    Operations, QuestionRef, SuggestionCount, TaskPatch, WaitWake, format_file_review_edit,
+    sort_tasks,
 };
 use crate::core::project::{Project, ProjectStore};
 use crate::core::provenance::{self, InputManifest};
 use crate::core::session::{SessionManager, SessionState};
 use crate::core::stats::{self, TaskAnalytics};
 use crate::core::storage::{BoardStamps, Fingerprint, NewTask, Storage, TaskCache};
-use crate::core::task_diff::TaskDiff;
+use crate::core::task_diff::{FileDiff, TaskDiff};
 use crate::core::telemetry::{self, SessionProgress, TokenBreakdown};
 use crate::core::thread::ThreadManager;
 use crate::core::timefmt;
@@ -66,7 +67,7 @@ use super::projects::{self, ProjectListItem, ProjectRow};
 use super::search::SearchState;
 use super::theme::{BUILTIN_THEMES, Theme};
 use super::thread_view::is_kanban_authored;
-use super::tick_worker::{self, ProgressCache, TickRequest, TickResult, TickWorker};
+use super::tick_worker::{self, FileViewed, ProgressCache, TickRequest, TickResult, TickWorker};
 
 #[cfg(test)]
 #[path = "tick_tests.rs"]
@@ -389,9 +390,10 @@ pub struct DetailState {
 /// the tick worker; nothing here shells out.
 #[derive(Clone, Default)]
 pub struct DiffView {
+    generation: u64,
     /// The Diff tab replaces the thread in the lower panel.
     pub open: bool,
-    /// `None` until the first computation finished.
+    /// The current task revision has been computed.
     pub loaded: bool,
     pub diff: Option<TaskDiff>,
     /// Selected file (index into `diff.files`), shown in the right pane.
@@ -416,6 +418,10 @@ impl DiffView {
     pub fn file_count(&self) -> usize {
         self.diff.as_ref().map_or(0, |diff| diff.files.len())
     }
+
+    fn selected_file(&self) -> Option<&FileDiff> {
+        self.diff.as_ref()?.files.get(self.selected)
+    }
 }
 
 impl DetailState {
@@ -432,6 +438,10 @@ impl DetailState {
         self.task
             .as_ref()
             .is_some_and(|task| task.status == TaskStatus::Review)
+    }
+
+    pub fn file_review_enabled(&self) -> bool {
+        self.edits_editable() && self.task.as_ref().is_some_and(|task| !task.is_subagent())
     }
 
     pub fn show_edits_panel(&self) -> bool {
@@ -543,6 +553,8 @@ pub struct App {
     tick_pending: bool,
     tick_global_pending: bool,
     board_generation: u64,
+    detail_diff_generation: u64,
+    file_viewed_pending: bool,
     /// Provider subscription limits drawn above the status bar. Pulled from the
     /// background-refreshed cache by the event loop, so rendering never reaches
     /// for a global and non-TUI callers (tests) start with no row.
@@ -1146,6 +1158,8 @@ impl App {
             tick_pending: false,
             tick_global_pending: false,
             board_generation: 0,
+            detail_diff_generation: 0,
+            file_viewed_pending: false,
             limits: None,
             archived_tasks,
             archive_selected: 0,
@@ -1280,6 +1294,8 @@ impl App {
             tick_pending: false,
             tick_global_pending: false,
             board_generation: 0,
+            detail_diff_generation: 0,
+            file_viewed_pending: false,
             limits: None,
             archived_tasks: Vec::new(),
             archive_selected: 0,
@@ -1634,6 +1650,25 @@ impl App {
         }
         if self.search.active {
             return self.handle_search_key(key);
+        }
+        if self.diff_tab_open()
+            && self
+                .detail
+                .as_ref()
+                .is_some_and(DetailState::file_review_enabled)
+            && key.modifiers == KeyModifiers::ALT
+        {
+            match normalize_command_key(key).code {
+                KeyCode::Char('g') => {
+                    self.toggle_diff_file_viewed();
+                    return Ok(());
+                }
+                KeyCode::Char('i') => {
+                    self.open_diff_file_comment();
+                    return Ok(());
+                }
+                _ => {}
+            }
         }
         if matches!(
             normalize_command_key(key),
@@ -3619,6 +3654,90 @@ impl App {
                 .is_some_and(|detail| detail.diff.open && detail.focus == DetailFocus::Thread)
     }
 
+    fn selected_review_file(&self) -> Option<(&str, &FileDiff)> {
+        let detail = self.detail.as_ref().filter(|detail| detail.diff.loaded)?;
+        Some((&detail.task_id, detail.diff.selected_file()?))
+    }
+
+    fn toggle_diff_file_viewed(&mut self) {
+        let Some((task_id, file)) = self.selected_review_file() else {
+            self.status = "No diff file selected".into();
+            return;
+        };
+        let Some(fingerprint) = file.fingerprint.clone() else {
+            self.status = "Viewed mark unavailable for this file".into();
+            return;
+        };
+        if self.file_viewed_pending {
+            return;
+        }
+        let mark = FileViewed {
+            generation: self.detail.as_ref().unwrap().diff.generation,
+            task_id: task_id.into(),
+            path: file.path.clone(),
+            fingerprint,
+            viewed: !file.viewed,
+        };
+        if self.launch_wake.is_none() {
+            let status = mark.save(&self.ops);
+            self.diff_cache = Default::default();
+            self.status = self
+                .refresh_after_action()
+                .err()
+                .map_or(status, |err| err.to_string());
+        } else if self
+            .tick_worker
+            .as_ref()
+            .is_some_and(|worker| worker.set_file_viewed(mark))
+        {
+            self.file_viewed_pending = true;
+            self.status = "Updating the viewed mark…".into();
+        } else {
+            self.status = "Cannot update the viewed mark: tick worker unavailable".into();
+        }
+    }
+
+    pub(super) fn apply_file_viewed_result(
+        &mut self,
+        worker_id: u64,
+        generation: u64,
+        status: String,
+    ) {
+        if self
+            .tick_worker
+            .as_ref()
+            .is_none_or(|worker| worker.id != worker_id)
+        {
+            return;
+        }
+        self.file_viewed_pending = false;
+        if self.screen == Screen::Detail
+            && let Some(detail) = self
+                .detail
+                .as_mut()
+                .filter(|detail| detail.diff.generation == generation)
+        {
+            self.detail_diff_generation = self.detail_diff_generation.wrapping_add(1);
+            detail.diff.generation = self.detail_diff_generation;
+            detail.diff.loaded = false;
+            self.status = status;
+        }
+        self.request_tick_refresh(false);
+    }
+
+    fn open_diff_file_comment(&mut self) {
+        let Some((task_id, file)) = self.selected_review_file() else {
+            self.status = "No diff file selected".into();
+            return;
+        };
+        let mut modal = ModalState::new(Modal::ReviewFileComment {
+            task_id: task_id.to_string(),
+            path: file.path.clone(),
+        });
+        modal.capture_initial_values();
+        self.modal = Some(modal);
+    }
+
     fn toggle_diff_tab(&mut self) {
         let open = self.detail.as_ref().is_some_and(|detail| !detail.diff.open);
         self.set_diff_tab(open);
@@ -3695,15 +3814,22 @@ impl App {
     }
 
     /// The open detail's task, for the tick worker to diff.
-    fn diff_task(&self) -> Option<Task> {
+    fn diff_task(&self) -> Option<(u64, Task)> {
         (self.screen == Screen::Detail)
-            .then(|| self.detail.as_ref()?.task.clone())
+            .then(|| {
+                let detail = self.detail.as_ref()?;
+                Some((detail.diff.generation, detail.task.clone()?))
+            })
             .flatten()
     }
 
-    fn apply_detail_diff(&mut self, task_id: &str, diff: Option<TaskDiff>) {
-        let Some(detail) = self.detail.as_mut().filter(|d| d.task_id == task_id) else {
-            return;
+    fn apply_detail_diff(&mut self, generation: u64, diff: Option<TaskDiff>) -> bool {
+        let Some(detail) = self
+            .detail
+            .as_mut()
+            .filter(|detail| self.screen == Screen::Detail && detail.diff.generation == generation)
+        else {
+            return false;
         };
         let on_thread = detail.focus == DetailFocus::Thread;
         let view = &mut detail.diff;
@@ -3716,13 +3842,20 @@ impl App {
             view.follow_selected = true;
         }
         if view.diff != diff {
-            view.diff = diff;
-            let selected = view.selected.min(view.file_count().saturating_sub(1));
-            if selected != view.selected {
-                view.selected = selected;
+            let old_path = view.selected_file().map(|file| file.path.as_str());
+            let files = diff.as_ref().map_or(&[][..], |diff| diff.files.as_slice());
+            let selected = old_path
+                .and_then(|path| files.iter().position(|file| file.path == path))
+                .unwrap_or_else(|| view.selected.min(files.len().saturating_sub(1)));
+            if old_path != files.get(selected).map(|file| file.path.as_str()) {
                 view.scroll = 0;
+                view.follow_selected = true;
             }
+            view.follow_selected |= selected != view.selected;
+            view.selected = selected;
+            view.diff = diff;
         }
+        true
     }
 
     fn scroll_detail(&mut self, delta: isize) {
@@ -3826,6 +3959,7 @@ impl App {
             }
         }
         self.tick_worker = None;
+        self.file_viewed_pending = false;
         self.tick_in_flight = false;
         self.tick_pending = false;
         self.tick_global_pending = false;
@@ -3846,9 +3980,6 @@ impl App {
         self.tick_in_flight = false;
         self.session_progress = result.progress;
         self.task_tokens = result.tokens;
-        if let Some((task_id, diff)) = result.diff.take() {
-            self.apply_detail_diff(&task_id, diff);
-        }
         if result.generation == self.board_generation {
             if let Some(board) = result.board.take() {
                 let sessions_changed = board.stamps.sessions != self.board.stamps.sessions;
@@ -3859,6 +3990,12 @@ impl App {
                 self.clamp_archive_selection();
                 self.finish_board_refresh(result.tasks_changed, sessions_changed, session_before)?;
                 self.expire_session_states_at(timefmt::now());
+            }
+            if let Some((generation, diff)) = result.diff.take()
+                && !self.apply_detail_diff(generation, diff)
+                && self.screen == Screen::Detail
+            {
+                self.tick_pending = true;
             }
         } else {
             // A user action won the race; compare against its board next.
@@ -3972,12 +4109,12 @@ impl App {
         self.poll_launches();
         timer.mark("poll_launches");
         self.reload_if_changed()?;
-        if self.tick_worker.is_none()
-            && let Some(task) = self.diff_task()
+        if self.launch_wake.is_none()
+            && let Some((generation, task)) = self.diff_task()
         {
-            // Synchronous fallback (tests, a stopped worker): same cache.
+            // Embedded callers and tests run without an event loop.
             let diff = self.diff_cache.get(&self.ops, &task);
-            self.apply_detail_diff(&task.id, diff);
+            self.apply_detail_diff(generation, diff);
         }
         timer.mark("reload_if_changed");
         super::diag::busy("tick: sync board");
@@ -5215,13 +5352,25 @@ impl App {
         let preserved_scroll = self.detail.as_ref().and_then(|detail| {
             (detail.task_id == task_id).then_some((detail.scroll, detail.pin_last_message))
         });
-        let preserved_diff = self
+        let previous_detail = self
             .detail
             .as_ref()
-            .filter(|detail| detail.task_id == task_id)
-            .map(|detail| detail.diff.clone());
+            .filter(|detail| detail.task_id == task_id);
         let hide_kanban = self.settings.hide_kanban_messages;
         let task = self.ops.get_task(task_id)?;
+        // A fresh open waits for changes before honoring the Diff default.
+        let mut diff = previous_detail.map_or_else(
+            || DiffView {
+                open_when_loaded: self.settings.detail_tab_diff,
+                ..DiffView::default()
+            },
+            |detail| detail.diff.clone(),
+        );
+        if previous_detail.is_none_or(|detail| detail.task != task) {
+            self.detail_diff_generation = self.detail_diff_generation.wrapping_add(1);
+            diff.generation = self.detail_diff_generation;
+            diff.loaded = false;
+        }
         let threads = ThreadManager::new(self.ops.data_root())?;
         let thread_stamp = threads.stamp(task_id);
         let messages = threads.load(task_id)?.messages;
@@ -5276,12 +5425,7 @@ impl App {
                 .map_or(0, |(selected, _)| *selected),
             subagent_count,
             back_to: preserved_subagents.and_then(|(_, back_to)| back_to),
-            // A fresh open waits for the diff before honoring a Diff default,
-            // so tasks without changes stay on the thread.
-            diff: preserved_diff.unwrap_or_else(|| DiffView {
-                open_when_loaded: self.settings.detail_tab_diff,
-                ..DiffView::default()
-            }),
+            diff,
         };
         // A fresh open stays on the thread so Esc closes the detail at once.
         // Plain letters still jump into the review editor (or the answer box)
@@ -8513,6 +8657,34 @@ impl App {
                     self.status = format!("Added suggestion to {task_id}");
                 }
                 self.refresh_after_action()?;
+            }
+            Modal::ReviewFileComment { task_id, path } => {
+                let Some(detail) = self
+                    .detail
+                    .as_mut()
+                    .filter(|detail| detail.task_id == task_id && detail.file_review_enabled())
+                else {
+                    modal.error = Some("This task is no longer open in Review".into());
+                    self.modal = Some(modal);
+                    return Ok(());
+                };
+                let comment = match format_file_review_edit(&path, None, &modal.description_text())
+                {
+                    Ok(comment) => comment,
+                    Err(err) => {
+                        modal.error = Some(err.to_string());
+                        self.modal = Some(modal);
+                        return Ok(());
+                    }
+                };
+                let editor = &mut detail.review_edits;
+                editor.move_cursor(CursorMove::Bottom);
+                editor.move_cursor(CursorMove::End);
+                if editor.lines().last().is_some_and(|line| !line.is_empty()) {
+                    editor.insert_newline();
+                }
+                editor.insert_str(comment);
+                self.status = "Added file comment to the review draft".into();
             }
             Modal::AnswerQuestion { task_id, .. } => {
                 let answer = modal.answer_text();

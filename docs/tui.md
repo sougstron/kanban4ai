@@ -142,6 +142,14 @@ The Diff tab does not count; the thread itself has to be showing that end.
   their absolute paths (source **tracked outside files** when nothing in the
   project changed). The tick worker reads
   the diff while the detail is open (at most every 5 s).
+  In Review, each file shows its change type (`A` added, `M` modified,
+  `D` deleted, `R` renamed, `?` unknown) and its viewed mark (`✓` viewed,
+  `○` unviewed, `·` unavailable). The right pane shows both paths for a
+  rename. `Viewed N/M` counts the current diff. `Alt+g` toggles the selected
+  file's mark from either Diff pane. `Alt+i` opens a file comment. Type the
+  comment and press `Ctrl+S` to append it with the path to the visible review
+  draft. Saving or closing the detail stores the draft, and `Ctrl+R` sends
+  its contents to the agent as ordinary review edits.
 - `r`: **Run (= queue) / Revoke** — put the task into the orchestration queue
   (To Do moves to In Progress with phase `queued`; Review folds its edits and
   joins the queue) and pump the queue once, so on an idle board the task starts
