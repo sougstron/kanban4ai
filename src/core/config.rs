@@ -136,6 +136,8 @@ auto_launch:
   - opencode-go/mimo-v2.5
   - opencode-go/minimax-m3
   agent: null
+  role: executor
+  subagent_model: same
 notifications:
   enabled: true
   questions: true
@@ -504,6 +506,33 @@ pub struct BoardConfig {
     pub extras: Mapping,
 }
 
+/// The primary agent contract for a board. Executors work alone; orchestrators
+/// are allowed to delegate implementation and investigation work.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AgentRole {
+    #[default]
+    Executor,
+    Orchestrator,
+}
+
+impl AgentRole {
+    pub fn parse(value: &str) -> Option<Self> {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "executor" => Some(Self::Executor),
+            "orchestrator" => Some(Self::Orchestrator),
+            _ => None,
+        }
+    }
+
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Executor => "executor",
+            Self::Orchestrator => "orchestrator",
+        }
+    }
+}
+
 impl Default for BoardConfig {
     fn default() -> Self {
         serde_yaml_ng::from_str(DEFAULT_CONFIG_YAML).expect("built-in default config is valid")
@@ -511,6 +540,62 @@ impl Default for BoardConfig {
 }
 
 impl BoardConfig {
+    /// Resolve the primary agent role. New `auto_launch.role` wins; forced
+    /// legacy fan-out is retained as a safe migration to orchestration.
+    pub fn agent_role(&self) -> AgentRole {
+        if let Some(role) = self
+            .auto_launch
+            .get("role")
+            .and_then(Value::as_str)
+            .and_then(AgentRole::parse)
+        {
+            return role;
+        }
+        let legacy_forced = self
+            .orchestration
+            .get("subagents")
+            .and_then(Value::as_mapping)
+            .and_then(|m| m.get("policy"))
+            .or_else(|| {
+                self.orchestration
+                    .get("spawn")
+                    .and_then(Value::as_mapping)
+                    .and_then(|m| m.get("policy"))
+            })
+            .and_then(Value::as_str)
+            .is_some_and(|policy| policy == "forced");
+        if legacy_forced {
+            AgentRole::Orchestrator
+        } else {
+            AgentRole::Executor
+        }
+    }
+
+    /// Resolve the model roster used by delegated children. The new key is
+    /// deliberately separate from the old policy settings but accepts their
+    /// value as a read-only migration fallback.
+    pub fn subagent_model(&self) -> SpawnHelperModel {
+        self.auto_launch
+            .get("subagent_model")
+            .and_then(Value::as_str)
+            .and_then(SpawnHelperModel::parse)
+            .or_else(|| {
+                self.orchestration
+                    .get("subagents")
+                    .and_then(Value::as_mapping)
+                    .and_then(|m| m.get("helper_model"))
+                    .or_else(|| {
+                        self.orchestration
+                            .get("spawn")
+                            .and_then(Value::as_mapping)
+                            .and_then(|m| m.get("helper_model"))
+                    })
+                    .and_then(Value::as_str)
+                    .and_then(SpawnHelperModel::parse)
+            })
+            .unwrap_or_default()
+    }
+
     /// Project override; the auto_launch spelling also participates in Agent inheritance.
     pub fn default_permission(&self) -> Option<String> {
         self.extras
@@ -850,7 +935,15 @@ fn set_child_limit(orch: &mut Mapping, limit: Value) {
 pub fn copy_group(dst: &mut BoardConfig, src: &BoardConfig, group: InheritGroup) {
     match group {
         InheritGroup::Agent => {
+            let project_role = dst.auto_launch.get("role").cloned();
+            let project_subagent_model = dst.auto_launch.get("subagent_model").cloned();
             dst.auto_launch = src.auto_launch.clone();
+            if let Some(value) = project_role {
+                dst.auto_launch.insert("role".into(), value);
+            }
+            if let Some(value) = project_subagent_model {
+                dst.auto_launch.insert("subagent_model".into(), value);
+            }
             dst.agents = src.agents.clone();
         }
         InheritGroup::Limits => {
@@ -3104,7 +3197,7 @@ impl Config {
             },
             helper_model: task
                 .spawn_helper_model
-                .unwrap_or(settings.helper_model.unwrap_or(legacy.helper_model)),
+                .unwrap_or(self.load()?.subagent_model()),
             helper_source: if task.spawn_helper_model.is_some() {
                 "task"
             } else {

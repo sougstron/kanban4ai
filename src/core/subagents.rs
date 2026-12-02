@@ -16,7 +16,7 @@
 
 use std::fs;
 
-use crate::core::config::{SpawnHelperModel, SpawnPolicy};
+use crate::core::config::{AgentRole, SpawnHelperModel, SpawnPolicy};
 use crate::core::error::{KanbanError, Result};
 use crate::core::models::{
     MessageKind, MessageRole, RunPhase, SessionStatus, SubCollected, SubState, Task, TaskKind,
@@ -159,6 +159,12 @@ impl Operations {
                 .load_task(&request.parent_id)?
                 .ok_or_else(|| KanbanError::Invalid("parent task not found".into()))?;
             self.require_current_agent_session(&parent, session_id)?;
+            if self.config.load()?.agent_role() == AgentRole::Executor {
+                return Err(KanbanError::Permission(
+                    "executor role is solo; configure auto_launch.role: orchestrator to spawn subagents"
+                        .into(),
+                ));
+            }
             if !matches!(parent.run_phase, None | Some(RunPhase::Execute)) {
                 return Err(KanbanError::Permission(
                     "only the parent's executor session may spawn subagents".into(),

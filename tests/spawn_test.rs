@@ -7,6 +7,9 @@ use kanban4ai::core::session::SessionManager;
 use kanban4ai::core::storage::NewTask;
 
 fn parent(ops: &Operations) -> Task {
+    let mut cfg = ops.config.load_raw().unwrap();
+    cfg.auto_launch.insert("role".into(), "orchestrator".into());
+    ops.config.save(&cfg).unwrap();
     let task = ops
         .create_task(NewTask {
             title: "Parent".into(),
@@ -28,6 +31,7 @@ fn request(parent: &Task) -> SpawnRequest {
 }
 fn config(ops: &Operations, yaml: &str) {
     let mut cfg = ops.config.load_raw().unwrap();
+    cfg.auto_launch.insert("role".into(), "orchestrator".into());
     cfg.inherit.insert("fan_out".into(), false.into());
     cfg.orchestration
         .insert("spawn".into(), serde_yaml_ng::from_str(yaml).unwrap());
@@ -35,6 +39,7 @@ fn config(ops: &Operations, yaml: &str) {
 }
 fn sub_config(ops: &Operations, yaml: &str) {
     let mut cfg = ops.config.load_raw().unwrap();
+    cfg.auto_launch.insert("role".into(), "orchestrator".into());
     cfg.inherit.insert("limits".into(), false.into());
     cfg.orchestration
         .insert("subagents".into(), serde_yaml_ng::from_str(yaml).unwrap());
@@ -138,6 +143,17 @@ fn spawn_requires_live_executor_session_and_respects_forbidden() {
         .to_string();
     assert!(error.contains("forbidden") && error.contains("task"));
     assert_eq!(ops.storage.get_all_tasks().unwrap().len(), 1);
+}
+
+#[test]
+fn executor_role_rejects_subagent_creation() {
+    let (_dir, ops, _) = common::ops_with_recorder(false);
+    let parent = parent(&ops);
+    let mut cfg = ops.config.load_raw().unwrap();
+    cfg.auto_launch.insert("role".into(), "executor".into());
+    ops.config.save(&cfg).unwrap();
+    let error = ops.spawn_task(request(&parent), "ses-parent").unwrap_err();
+    assert!(error.to_string().contains("executor role is solo"));
 }
 
 #[test]
