@@ -175,7 +175,7 @@ impl Operations {
                 t.is_live_subagent()
                     && t.parent_task.as_deref() == Some(&parent.id)
                     && t.title == request.title
-                    && t.description == request.description.trim()
+                    && t.description.trim() == request.description.trim()
             }) {
                 return Err(KanbanError::Permission(format!(
                     "live subagent {} already has the same title and description",
@@ -190,17 +190,6 @@ impl Operations {
                     (t.spawned || t.is_subagent()) && t.parent_task.as_deref() == Some(&parent.id)
                 })
                 .count();
-            if let Some(existing) = self.storage.list_tasks(None)?.iter().find(|t| {
-                t.is_live_subagent()
-                    && t.parent_task.as_deref() == Some(&parent.id)
-                    && t.title == request.title
-                    && t.description == request.description
-            }) {
-                return Err(KanbanError::Permission(format!(
-                    "live subagent {} already has the same title and description",
-                    existing.id
-                )));
-            }
             if children >= effective.max_children {
                 return Err(KanbanError::Permission(format!(
                     "{} reached orchestration.subagents.max_children ({})",

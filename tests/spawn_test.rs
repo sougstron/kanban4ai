@@ -380,6 +380,9 @@ fn concurrent_duplicate_spawns_keep_one_live_sibling() {
         .into_iter()
         .find_map(Result::ok)
         .expect("one spawn succeeds");
+    let mut legacy_child = child.clone();
+    legacy_child.description = "  ".into();
+    ops.storage.save_task(&legacy_child).unwrap();
     let mut duplicate = request(&parent);
     duplicate.description = "  ".into();
     let error = Operations::with_launcher(dir.path(), Box::new(common::RecordingLauncher::new()))
