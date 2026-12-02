@@ -1,8 +1,9 @@
 mod common;
 
-use kanban4ai::core::config::{Config, InheritGroup, SpawnHelperModel, SpawnPolicy};
+use kanban4ai::core::config::SpawnHelperModel;
+use kanban4ai::core::context::ContextManager;
 use kanban4ai::core::models::{MessageKind, MessageRole, RunPhase, SubState, Task, TaskStatus};
-use kanban4ai::core::operations::{Operations, SpawnRequest, TaskPatch};
+use kanban4ai::core::operations::{Operations, SpawnRequest};
 use kanban4ai::core::session::SessionManager;
 use kanban4ai::core::storage::NewTask;
 
@@ -29,17 +30,9 @@ fn request(parent: &Task) -> SpawnRequest {
         ..Default::default()
     }
 }
-fn config(ops: &Operations, yaml: &str) {
-    let mut cfg = ops.config.load_raw().unwrap();
-    cfg.auto_launch.insert("role".into(), "orchestrator".into());
-    cfg.inherit.insert("fan_out".into(), false.into());
-    cfg.orchestration
-        .insert("spawn".into(), serde_yaml_ng::from_str(yaml).unwrap());
-    ops.config.save(&cfg).unwrap();
-}
 fn sub_config(ops: &Operations, yaml: &str) {
     let mut cfg = ops.config.load_raw().unwrap();
-    cfg.auto_launch.insert("role".into(), "orchestrator".into());
+    cfg.inherit.insert("agent".into(), false.into());
     cfg.inherit.insert("limits".into(), false.into());
     cfg.orchestration
         .insert("subagents".into(), serde_yaml_ng::from_str(yaml).unwrap());
@@ -58,7 +51,6 @@ fn spawn_links_queues_inherits_permissions_and_assignment() {
     assert_eq!(child.agent_backend, parent.agent_backend);
     assert_eq!(child.ai_model, parent.ai_model);
     assert_eq!(child.ai_effort, parent.ai_effort);
-    assert_eq!(child.spawn_policy, Some(SpawnPolicy::Allowed));
     assert!(!child.use_orchestrator && !child.use_designer && !child.use_reviewer);
     assert!(
         ops.get_task(&parent.id)
@@ -125,8 +117,9 @@ fn spawn_posts_board_notes_instead_of_agent_context() {
 }
 
 #[test]
-fn spawn_requires_live_executor_session_and_respects_forbidden() {
+fn spawn_requires_live_executor_session_and_ignores_legacy_policy() {
     let (_dir, ops, _) = common::ops_with_recorder(false);
+    sub_config(&ops, "policy: forbidden");
     let mut parent = parent(&ops);
     assert!(ops.spawn_task(request(&parent), "wrong").is_err());
     for phase in [RunPhase::Design, RunPhase::Orchestrate, RunPhase::Review] {
@@ -135,25 +128,51 @@ fn spawn_requires_live_executor_session_and_respects_forbidden() {
         assert!(ops.spawn_task(request(&parent), "ses-parent").is_err());
     }
     parent.run_phase = None;
-    parent.spawn_policy = Some(SpawnPolicy::Forbidden);
     ops.storage.save_task(&parent).unwrap();
-    let error = ops
-        .spawn_task(request(&parent), "ses-parent")
-        .unwrap_err()
-        .to_string();
-    assert!(error.contains("forbidden") && error.contains("task"));
-    assert_eq!(ops.storage.get_all_tasks().unwrap().len(), 1);
+    write_legacy_policy(&ops, &parent, "forbidden");
+    let child = ops.spawn_task(request(&parent), "ses-parent").unwrap();
+    assert!(child.is_subagent());
 }
 
 #[test]
 fn executor_role_rejects_subagent_creation() {
     let (_dir, ops, _) = common::ops_with_recorder(false);
+    sub_config(&ops, "policy: forced");
     let parent = parent(&ops);
     let mut cfg = ops.config.load_raw().unwrap();
     cfg.auto_launch.insert("role".into(), "executor".into());
     ops.config.save(&cfg).unwrap();
+    write_legacy_policy(&ops, &parent, "forced");
     let error = ops.spawn_task(request(&parent), "ses-parent").unwrap_err();
     assert!(error.to_string().contains("executor role is solo"));
+    record_result(&ops, &parent);
+    assert_eq!(
+        ops.complete_task(&parent.id, "ses-parent", true)
+            .unwrap()
+            .unwrap()
+            .status,
+        TaskStatus::Review
+    );
+}
+
+fn write_legacy_policy(ops: &Operations, task: &Task, policy: &str) {
+    let path = ops
+        .storage
+        .tasks_dir
+        .join("in_progress")
+        .join(format!("{}.md", task.id));
+    let text = std::fs::read_to_string(&path).unwrap().replacen(
+        "---\n",
+        &format!("---\nspawn_policy: {policy}\nspawn_helper_model: executor_cheap\n"),
+        1,
+    );
+    std::fs::write(path, text).unwrap();
+}
+
+fn record_result(ops: &Operations, task: &Task) {
+    ContextManager::new(ops.data_root())
+        .append_context(&task.id, "Result recorded.", "agent", &ops.storage)
+        .unwrap();
 }
 
 #[test]
@@ -173,30 +192,26 @@ fn spawn_depth_children_and_dependency_deadlocks_are_bounded() {
             .to_string()
             .contains("max_children")
     );
-    assert_eq!(ops.effective_spawn(&child).unwrap().source, "depth limit");
-    sub_config(&ops, "max_depth: 0");
-    assert_eq!(
-        ops.effective_spawn(&parent).unwrap().policy,
-        SpawnPolicy::Forbidden
+    assert!(
+        ops.spawn_task(request(&child), child.session.as_deref().unwrap())
+            .unwrap_err()
+            .to_string()
+            .contains("max_depth")
     );
 }
 
 #[test]
-fn forced_done_requires_spawn_child_and_does_not_force_children() {
+fn orchestrator_done_requires_a_successful_child_run() {
     let (_dir, ops, _) = common::ops_with_recorder(false);
-    config(&ops, "policy: forced");
     let parent = parent(&ops);
-    assert!(
+    let requires_successful_child = || {
         ops.complete_task(&parent.id, "ses-parent", true)
             .unwrap_err()
             .to_string()
-            .contains("spawn_policy is forced")
-    );
+            .contains("orchestrator role requires a successful subagent")
+    };
+    assert!(requires_successful_child());
     let child = ops.spawn_task(request(&parent), "ses-parent").unwrap();
-    assert_eq!(
-        ops.effective_spawn(&child).unwrap().policy,
-        SpawnPolicy::Forbidden
-    );
     // A live subagent blocks the parent's done until it finishes.
     assert!(
         ops.complete_task(&parent.id, "ses-parent", true)
@@ -204,13 +219,33 @@ fn forced_done_requires_spawn_child_and_does_not_force_children() {
             .to_string()
             .contains("live subagents")
     );
+    ops.fail_subagent(&child.id, "failed").unwrap();
+    ops.sub_merge(&child.id).unwrap();
+    assert!(requires_successful_child());
+    let child = ops.spawn_task(request(&parent), "ses-parent").unwrap();
+    ops.sub_cancel(&child.id, "cancelled").unwrap();
+    assert!(requires_successful_child());
+
+    let mut legacy = ops
+        .create_task(NewTask {
+            title: "Legacy helper".into(),
+            parent_task: Some(parent.id.clone()),
+            ..Default::default()
+        })
+        .unwrap();
+    for (spawned, status) in [(true, TaskStatus::Done), (false, TaskStatus::Review)] {
+        legacy.spawned = spawned;
+        legacy.status = status;
+        ops.storage.save_task(&legacy).unwrap();
+        assert!(requires_successful_child());
+    }
+
+    let child = ops.spawn_task(request(&parent), "ses-parent").unwrap();
     ops.sub_done(&child.id, child.session.as_deref(), Some("Found it."))
         .unwrap();
     // The spawn note is a board note now; it no longer satisfies the
     // recorded-context gate on the parent's behalf.
-    kanban4ai::core::context::ContextManager::new(ops.data_root())
-        .append_context(&parent.id, "Result recorded.", "agent", &ops.storage)
-        .unwrap();
+    record_result(&ops, &parent);
     assert_eq!(
         ops.complete_task(&parent.id, "ses-parent", true)
             .unwrap()
@@ -228,17 +263,12 @@ fn helper_pool_and_explicit_override() {
     ] {
         let (_dir, ops, _) = common::ops_with_recorder(false);
         let mut cfg = ops.config.load_raw().unwrap();
+        cfg.auto_launch
+            .insert("subagent_model".into(), setting.as_str().into());
         cfg.orchestration.insert("executors".into(), serde_yaml_ng::from_str("middle:\n- backend: codex\n  model: gpt-5\ncheap:\n- backend: codex\n  model: gpt-5-mini").unwrap());
         ops.config.save(&cfg).unwrap();
         let parent = parent(&ops);
-        ops.update_task(
-            &parent.id,
-            TaskPatch {
-                spawn_helper_model: Some(Some(setting)),
-                ..Default::default()
-            },
-        )
-        .unwrap();
+        write_legacy_policy(&ops, &parent, "allowed");
         let child = ops.spawn_task(request(&parent), "ses-parent").unwrap();
         assert_eq!(child.role_profile.as_deref(), Some(profile));
         assert!(!child.explicit_assignment);
@@ -251,40 +281,6 @@ fn helper_pool_and_explicit_override() {
         assert!(child.role_profile.is_none());
         assert_eq!(child.ai_model.as_deref(), Some("gpt-5"));
     }
-}
-
-#[test]
-fn three_level_resolution_and_legacy_defaults() {
-    let (dir, _) = common::quiet_board(false);
-    let global = dir.path().join("global.yaml");
-    std::fs::write(
-        &global,
-        "orchestration:\n  spawn:\n    policy: forbidden\n    helper_model: executor_cheap\n",
-    )
-    .unwrap();
-    let cfg = Config::new(dir.path()).with_global_file(Some(global));
-    let task = Task::new("TASK-001", "Example");
-    assert!(cfg.inherit_flags().unwrap().get(InheritGroup::FanOut));
-    let effective = cfg.effective_spawn(&task, 0).unwrap();
-    assert_eq!(effective.policy, SpawnPolicy::Forbidden);
-    assert_eq!(effective.source, "global");
-    let mut raw = cfg.load_raw().unwrap();
-    raw.inherit.insert("fan_out".into(), false.into());
-    raw.orchestration.insert(
-        "spawn".into(),
-        serde_yaml_ng::from_str("policy: forced\nhelper_model: same").unwrap(),
-    );
-    cfg.save(&raw).unwrap();
-    assert_eq!(cfg.effective_spawn(&task, 0).unwrap().source, "project");
-    let mut task = task;
-    task.spawn_policy = Some(SpawnPolicy::Allowed);
-    assert_eq!(cfg.effective_spawn(&task, 0).unwrap().source, "task");
-    task.spawn_policy = None;
-    task.spawned = true;
-    assert_eq!(
-        cfg.effective_spawn(&task, 0).unwrap().policy,
-        SpawnPolicy::Allowed
-    );
 }
 
 #[test]
@@ -420,25 +416,26 @@ fn concurrent_duplicate_spawns_keep_one_live_sibling() {
 }
 
 #[test]
-fn forced_with_impossible_spawn_never_deadlocks() {
-    for yaml in ["max_depth: 0", "max_children: 0"] {
+fn caps_do_not_allow_an_orchestrator_to_complete_solo() {
+    for (yaml, cap) in [
+        ("max_depth: 0", "max_depth"),
+        ("max_children: 0", "max_children"),
+    ] {
         let (_dir, ops, _) = common::ops_with_recorder(false);
-        config(&ops, "policy: forced");
         sub_config(&ops, yaml);
         let parent = parent(&ops);
-        // Spawning stays impossible (depth limit / child cap) ...
-        assert!(!ops.effective_spawn(&parent).unwrap().requires_helper);
-        assert!(ops.spawn_task(request(&parent), "ses-parent").is_err());
-        // ... so done must not demand the impossible helper.
-        kanban4ai::core::context::ContextManager::new(ops.data_root())
-            .append_context(&parent.id, "Result recorded.", "agent", &ops.storage)
-            .unwrap();
-        assert_eq!(
+        assert!(
+            ops.spawn_task(request(&parent), "ses-parent")
+                .unwrap_err()
+                .to_string()
+                .contains(cap)
+        );
+        record_result(&ops, &parent);
+        assert!(
             ops.complete_task(&parent.id, "ses-parent", true)
-                .unwrap()
-                .unwrap()
-                .status,
-            TaskStatus::Review
+                .unwrap_err()
+                .to_string()
+                .contains("orchestrator role requires a successful subagent")
         );
     }
 }

@@ -68,7 +68,7 @@ use crate::agent::{
 };
 use crate::core::ask_form::AskForm;
 use crate::core::config::{
-    AgentRole, Config, ExecutorPools, IsolationCleanup, IsolationLand, IsolationMode,
+    AgentRole, BoardConfig, Config, ExecutorPools, IsolationCleanup, IsolationLand, IsolationMode,
     IsolationOnConflict, IsolationSeed, IsolationSettings, OnChangesRequested, RoleCandidate,
 };
 use crate::core::context::{ContextManager, role_for_source};
@@ -78,7 +78,7 @@ use crate::core::graph;
 use crate::core::limits;
 use crate::core::models::{
     IntegrationState, Message, MessageKind, MessageRole, MessageStatus, Role, RunMode, RunPhase,
-    Session, SessionStatus, SubState, Task, TaskStatus,
+    Session, SessionStatus, SubCollected, SubState, Task, TaskStatus,
 };
 use crate::core::notifier::{DesktopNotifier, NotificationConfig};
 use crate::core::project::{Project, ProjectStore, Roots};
@@ -141,8 +141,6 @@ impl AgentLauncher for NoopLauncher {
 /// Option-valued task fields use `Some(None)` to clear.
 #[derive(Debug, Default, Clone)]
 pub struct TaskPatch {
-    pub spawn_policy: Option<Option<crate::core::config::SpawnPolicy>>,
-    pub spawn_helper_model: Option<Option<crate::core::config::SpawnHelperModel>>,
     pub title: Option<String>,
     pub description: Option<String>,
     pub status: Option<String>,
@@ -525,15 +523,14 @@ impl Operations {
 
     pub fn create_task(&self, new_task: NewTask) -> Result<Task> {
         self.storage
-            .create_task(self.materialize_new_task(new_task)?)
+            .create_task(Self::materialize_new_task(&self.config.load()?, new_task)?)
     }
 
     /// Create directly in the requested board column, without exposing an
     /// intermediate To Do task to other board users.
     pub fn create_task_in_status(&self, new_task: NewTask, status: TaskStatus) -> Result<Task> {
-        let task = self
-            .storage
-            .create_task_in_status(self.materialize_new_task(new_task)?, status)?;
+        let new_task = Self::materialize_new_task(&self.config.load()?, new_task)?;
+        let task = self.storage.create_task_in_status(new_task, status)?;
         if status == TaskStatus::Review {
             self.trigger_chained_tasks(&task.id)?;
         }
@@ -608,12 +605,6 @@ impl Operations {
             return Ok(None);
         };
         let assignment_before = launch_assignment(&task);
-        if let Some(value) = patch.spawn_policy {
-            task.spawn_policy = value;
-        }
-        if let Some(value) = patch.spawn_helper_model {
-            task.spawn_helper_model = value;
-        }
         if let Some(runner) = patch.runner {
             task.runner = runner;
         }
@@ -728,10 +719,8 @@ impl Operations {
         materialize_task_launch_settings(&self.config.load()?, task)
     }
 
-    pub(super) fn materialize_new_task(&self, new_task: NewTask) -> Result<NewTask> {
-        self.config
-            .load()?
-            .validate_permission(new_task.permission.as_deref())?;
+    pub(super) fn materialize_new_task(board: &BoardConfig, new_task: NewTask) -> Result<NewTask> {
+        board.validate_permission(new_task.permission.as_deref())?;
         let mut task = Task::new(String::new(), String::new());
         task.ai_model = new_task.ai_model;
         task.ai_effort = new_task.ai_effort;
@@ -741,7 +730,7 @@ impl Operations {
         // blank still names an assignment). Otherwise any field the human
         // filled in is a pin, judged before defaults are written over it.
         let explicit_assignment = new_task.explicit_assignment || launch_fields_pinned(&task);
-        self.materialize_task_defaults(&mut task)?;
+        materialize_task_launch_settings(board, &mut task)?;
         Ok(NewTask {
             title: new_task.title,
             description: new_task.description,
@@ -1769,9 +1758,13 @@ impl Operations {
                     .sub_done(task_id, is_agent.then_some(session_id), None)
                     .map(Some);
             }
-            if is_agent {
-                self.require_no_live_subagents(task_id)?;
-            }
+            let children = if is_agent {
+                let children = self.subagents_of(task_id)?;
+                Self::require_children_settled(task_id, &children)?;
+                children
+            } else {
+                Vec::new()
+            };
 
             if is_agent && task.run_phase == Some(RunPhase::Orchestrate) {
                 drop(_guard);
@@ -1791,30 +1784,32 @@ impl Operations {
                 ));
             }
 
-            let children = self.storage.get_all_tasks()?;
-            let has_successful_child = children.iter().any(|child| {
-                (child.is_subagent() || child.spawned)
-                    && child.parent_task.as_deref() == Some(&task.id)
-                    && (child.sub_state == Some(SubState::Done)
-                        || matches!(child.status, TaskStatus::Review | TaskStatus::Done))
-            });
-            let effective_spawn = self.effective_spawn(&task)?;
-            let role_requires_child = self.config.load()?.agent_role() == AgentRole::Orchestrator
-                && effective_spawn.max_children > 0
-                && effective_spawn.policy != crate::core::config::SpawnPolicy::Forbidden;
-            if is_agent
-                && (effective_spawn.requires_helper || role_requires_child)
-                && !has_successful_child
-            {
-                let requirement = if effective_spawn.requires_helper {
-                    "spawn_policy is forced"
-                } else {
-                    "orchestrator role requires a successful subagent"
-                };
-                return Err(KanbanError::Permission(format!(
-                    "{requirement} for {}; create one with kanban sub spawn --parent {}",
-                    task.id, task.id
-                )));
+            if is_agent {
+                let board = self.config.load()?;
+                if board.agent_role() == AgentRole::Orchestrator {
+                    let mut successful = children
+                        .iter()
+                        .filter(|child| child.sub_state == Some(SubState::Done));
+                    if successful.clone().next().is_none() {
+                        return Err(KanbanError::Permission(format!(
+                            "orchestrator role requires a successful subagent for {task_id}. \
+                             Create one with kanban sub spawn --parent {task_id}"
+                        )));
+                    }
+                    let default_permission = board.default_permission();
+                    let has_merged_writable = successful.any(|child| {
+                        child.sub_collected == Some(SubCollected::Merged)
+                            && child.permission().or(default_permission.as_deref())
+                                != Some("readonly")
+                    });
+                    if !has_merged_writable && self.has_git_project_changes(&task) {
+                        return Err(KanbanError::Permission(format!(
+                            "orchestrator role requires a successful merged writable subagent \
+                             for {task_id} when there are Git project changes. \
+                             Collect the implementation with kanban sub merge <id>"
+                        )));
+                    }
+                }
             }
 
             if is_agent && self.config.get_rule("user_only_review_to_done")? {
@@ -2579,27 +2574,6 @@ impl Operations {
             }
         }
         Ok(started)
-    }
-
-    /// Resolve fan-out once for every caller, including its hard ancestry bound.
-    pub fn effective_spawn(&self, task: &Task) -> Result<crate::core::config::EffectiveSpawn> {
-        let mut depth = 0;
-        let mut current = task.clone();
-        let mut visited = std::collections::HashSet::new();
-        while current.spawned {
-            if !visited.insert(current.id.clone()) {
-                return Err(KanbanError::Invalid("cycle in spawn ancestry".into()));
-            }
-            depth += 1;
-            let Some(parent) = current.parent_task.as_deref() else {
-                break;
-            };
-            let Some(parent) = self.storage.load_task(parent)? else {
-                break;
-            };
-            current = parent;
-        }
-        self.config.effective_spawn(task, depth)
     }
 
     /// The legacy `kanban spawn`: now an alias of `kanban sub spawn`
@@ -4868,6 +4842,17 @@ impl Operations {
         let rel = task.worktree.as_deref()?;
         let path = self.storage.worktrees_dir.join(rel);
         path.is_dir().then_some(path)
+    }
+
+    fn has_git_project_changes(&self, task: &Task) -> bool {
+        let worktree = self.task_worktree_path(task);
+        let dir = worktree.as_deref().unwrap_or_else(|| self.work_path());
+        let tip = if worktree.is_some() {
+            Some("HEAD")
+        } else {
+            task.branch.as_deref()
+        };
+        vcs::has_project_changes(dir, task.base_commit.as_deref().zip(tip))
     }
 
     /// Where a task's agent-side processes run: its worktree when isolated,

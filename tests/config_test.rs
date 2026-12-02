@@ -5,26 +5,51 @@ mod common;
 use std::fs;
 
 use kanban4ai::core::config::{
-    AgentRole, BoardConfig, Config, InheritFlags, InheritGroup, IsolationCleanup, IsolationLand,
-    IsolationMode, IsolationOnConflict, IsolationSeed, OnChangesRequested, OrchestrationSettings,
-    SpawnHelperModel, SpawnPolicy,
+    AgentRole, Config, InheritFlags, InheritGroup, IsolationCleanup, IsolationLand, IsolationMode,
+    IsolationOnConflict, IsolationSeed, OnChangesRequested, OrchestrationSettings,
+    SpawnHelperModel,
 };
 
 #[test]
 fn agent_role_and_subagent_model_prefer_new_keys_and_migrate_legacy_values() {
-    let legacy: BoardConfig = serde_yaml_ng::from_str(
-        "orchestration:\n  spawn: {policy: forced, helper_model: executor_cheap}\n",
-    )
-    .unwrap();
-    assert_eq!(legacy.agent_role(), AgentRole::Orchestrator);
-    assert_eq!(legacy.subagent_model(), SpawnHelperModel::ExecutorCheap);
+    for (legacy, global) in [
+        (
+            "orchestration:\n  spawn: {policy: forced, helper_model: executor_cheap, max_depth: 2}\n",
+            false,
+        ),
+        (
+            "orchestration:\n  subagents: {policy: forced, helper_model: executor_cheap}\n",
+            true,
+        ),
+        (
+            "orchestration:\n  spawn: {policy: forced, helper_model: executor_cheap}\n",
+            true,
+        ),
+    ] {
+        let (_store, config) = if global {
+            store_board("", Some(legacy))
+        } else {
+            store_board(legacy, None)
+        };
+        let effective = config.load().unwrap();
+        assert_eq!(effective.agent_role(), AgentRole::Orchestrator, "{legacy}");
+        assert_eq!(effective.subagent_model(), SpawnHelperModel::ExecutorCheap);
+    }
 
-    let explicit: BoardConfig = serde_yaml_ng::from_str(
-        "auto_launch: {role: executor, subagent_model: executor_middle}\norchestration:\n  spawn: {policy: forced, helper_model: executor_cheap}\n",
-    )
-    .unwrap();
-    assert_eq!(explicit.agent_role(), AgentRole::Executor);
-    assert_eq!(explicit.subagent_model(), SpawnHelperModel::ExecutorMiddle);
+    let legacy = "orchestration:\n  subagents: {policy: forced, helper_model: executor_cheap}\n";
+    let explicit = "auto_launch: {role: executor, subagent_model: executor_middle}\n";
+    let (_store, config) = store_board(&format!("{explicit}{legacy}"), None);
+    let effective = config.load().unwrap();
+    assert_eq!(effective.agent_role(), AgentRole::Executor);
+    assert_eq!(effective.subagent_model(), SpawnHelperModel::ExecutorMiddle);
+
+    let (_store, config) = store_board(
+        &format!("{explicit}inherit: {{agent: true}}\n"),
+        Some("auto_launch: {role: orchestrator, subagent_model: executor_cheap}\n"),
+    );
+    let effective = config.load().unwrap();
+    assert_eq!(effective.agent_role(), AgentRole::Orchestrator);
+    assert_eq!(effective.subagent_model(), SpawnHelperModel::ExecutorCheap);
 }
 
 fn write_config(dir: &tempfile::TempDir, content: &str) -> Config {
@@ -1003,11 +1028,8 @@ fn inherited_groups_take_every_value_from_the_global_config() {
     let orch = config.get_orchestration().unwrap();
     assert_eq!(orch.max_running_total, 7);
     assert_eq!(orch.subagents.max_children, Some(9));
-    assert_eq!(orch.subagents.policy, Some(SpawnPolicy::Forbidden));
-    assert_eq!(
-        orch.subagents.helper_model,
-        Some(SpawnHelperModel::ExecutorCheap)
-    );
+    assert_eq!(effective.agent_role(), AgentRole::Executor);
+    assert_eq!(effective.subagent_model(), SpawnHelperModel::ExecutorCheap);
     assert_eq!(orch.subagents.max_parallel_per_parent, 2);
     assert_eq!(orch.subagents.max_depth, 4);
     assert_eq!(orch.max_running_per_role.get("executor"), Some(&3));

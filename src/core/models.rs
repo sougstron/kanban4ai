@@ -423,10 +423,6 @@ pub struct Task {
     pub parent_task: Option<String>,
     #[serde(default, skip_serializing_if = "is_false")]
     pub spawned: bool,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub spawn_policy: Option<crate::core::config::SpawnPolicy>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub spawn_helper_model: Option<crate::core::config::SpawnHelperModel>,
 
     /// Name of the `orchestration.roles` profile the orchestrator assigned to
     /// this node. The profile is an ordered roster of backend/model
@@ -688,8 +684,6 @@ impl Task {
             needs: None,
             parent_task: None,
             spawned: false,
-            spawn_policy: None,
-            spawn_helper_model: None,
             role_profile: None,
             roster_index: 0,
             orchestrated: false,

@@ -136,8 +136,6 @@ auto_launch:
   - opencode-go/mimo-v2.5
   - opencode-go/minimax-m3
   agent: null
-  role: executor
-  subagent_model: same
 notifications:
   enabled: true
   questions: true
@@ -334,9 +332,6 @@ orchestration:
     on_changes_requested: in_progress
     max_rounds: 3
   spawn:
-    policy: allowed
-    helper_model: same
-    max_depth: 2
     max_children: 4
     wait_poll_secs: 5
     wait_timeout_secs: 600
@@ -540,6 +535,12 @@ impl Default for BoardConfig {
 }
 
 impl BoardConfig {
+    fn legacy_child_setting(&self, key: &str) -> Option<&str> {
+        ["subagents", "spawn"]
+            .into_iter()
+            .find_map(|section| self.orchestration.get(section)?.get(key)?.as_str())
+    }
+
     /// Resolve the primary agent role. New `auto_launch.role` wins; forced
     /// legacy fan-out is retained as a safe migration to orchestration.
     pub fn agent_role(&self) -> AgentRole {
@@ -551,20 +552,7 @@ impl BoardConfig {
         {
             return role;
         }
-        let legacy_forced = self
-            .orchestration
-            .get("subagents")
-            .and_then(Value::as_mapping)
-            .and_then(|m| m.get("policy"))
-            .or_else(|| {
-                self.orchestration
-                    .get("spawn")
-                    .and_then(Value::as_mapping)
-                    .and_then(|m| m.get("policy"))
-            })
-            .and_then(Value::as_str)
-            .is_some_and(|policy| policy == "forced");
-        if legacy_forced {
+        if self.legacy_child_setting("policy") == Some("forced") {
             AgentRole::Orchestrator
         } else {
             AgentRole::Executor
@@ -580,17 +568,7 @@ impl BoardConfig {
             .and_then(Value::as_str)
             .and_then(SpawnHelperModel::parse)
             .or_else(|| {
-                self.orchestration
-                    .get("subagents")
-                    .and_then(Value::as_mapping)
-                    .and_then(|m| m.get("helper_model"))
-                    .or_else(|| {
-                        self.orchestration
-                            .get("spawn")
-                            .and_then(Value::as_mapping)
-                            .and_then(|m| m.get("helper_model"))
-                    })
-                    .and_then(Value::as_str)
+                self.legacy_child_setting("helper_model")
                     .and_then(SpawnHelperModel::parse)
             })
             .unwrap_or_default()
@@ -935,15 +913,7 @@ fn set_child_limit(orch: &mut Mapping, limit: Value) {
 pub fn copy_group(dst: &mut BoardConfig, src: &BoardConfig, group: InheritGroup) {
     match group {
         InheritGroup::Agent => {
-            let project_role = dst.auto_launch.get("role").cloned();
-            let project_subagent_model = dst.auto_launch.get("subagent_model").cloned();
             dst.auto_launch = src.auto_launch.clone();
-            if let Some(value) = project_role {
-                dst.auto_launch.insert("role".into(), value);
-            }
-            if let Some(value) = project_subagent_model {
-                dst.auto_launch.insert("subagent_model".into(), value);
-            }
             dst.agents = src.agents.clone();
         }
         InheritGroup::Limits => {
@@ -1108,8 +1078,7 @@ pub enum OnChangesRequested {
 /// this — never the raw `Mapping`, and no threshold is hardcoded elsewhere.
 #[derive(Debug, Clone)]
 pub struct OrchestrationSettings {
-    /// Deprecated (`orchestration.spawn`); still read for the helper policy
-    /// and model, and as the fallback for `subagents.max_children`.
+    /// Settings for the legacy wait command and fallback child cap.
     pub spawn: SpawnSettings,
     pub subagents: SubagentSettings,
     pub queue_enabled: bool,
@@ -1143,31 +1112,6 @@ pub struct OrchestrationSettings {
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
-pub enum SpawnPolicy {
-    #[default]
-    Allowed,
-    Forbidden,
-    Forced,
-}
-impl SpawnPolicy {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Allowed => "allowed",
-            Self::Forbidden => "forbidden",
-            Self::Forced => "forced",
-        }
-    }
-    pub fn parse(s: &str) -> Option<Self> {
-        match s {
-            "allowed" => Some(Self::Allowed),
-            "forbidden" => Some(Self::Forbidden),
-            "forced" => Some(Self::Forced),
-            _ => None,
-        }
-    }
-}
-#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-#[serde(rename_all = "snake_case")]
 pub enum SpawnHelperModel {
     #[default]
     Same,
@@ -1194,9 +1138,6 @@ impl SpawnHelperModel {
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct SpawnSettings {
-    pub policy: SpawnPolicy,
-    pub helper_model: SpawnHelperModel,
-    pub max_depth: u32,
     pub max_children: usize,
     pub wait_poll_secs: u64,
     pub wait_timeout_secs: u64,
@@ -1205,9 +1146,6 @@ pub struct SpawnSettings {
 impl Default for SpawnSettings {
     fn default() -> Self {
         Self {
-            policy: SpawnPolicy::Allowed,
-            helper_model: SpawnHelperModel::Same,
-            max_depth: 2,
             max_children: 4,
             wait_poll_secs: 5,
             wait_timeout_secs: 600,
@@ -1223,10 +1161,6 @@ impl Default for SpawnSettings {
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct SubagentSettings {
-    /// Default child-run policy; absent keeps the legacy `spawn.policy` value.
-    pub policy: Option<SpawnPolicy>,
-    /// Default child-run helper model; absent keeps the legacy `spawn.helper_model` value.
-    pub helper_model: Option<SpawnHelperModel>,
     /// Maximum live subagents a parent may have before spawn is refused.
     pub max_parallel_per_parent: usize,
     /// Subagents running at once on the whole board (machine guard).
@@ -1246,8 +1180,6 @@ pub struct SubagentSettings {
 impl Default for SubagentSettings {
     fn default() -> Self {
         Self {
-            policy: None,
-            helper_model: None,
             max_parallel_per_parent: 3,
             max_running_total: 6,
             max_children: None,
@@ -1257,16 +1189,19 @@ impl Default for SubagentSettings {
         }
     }
 }
-#[derive(Debug, Clone, serde::Serialize)]
-pub struct EffectiveSpawn {
-    pub requires_helper: bool,
-    pub policy: SpawnPolicy,
-    pub source: &'static str,
-    pub helper_model: SpawnHelperModel,
-    pub helper_source: &'static str,
-    pub depth: u32,
-    pub max_depth: u32,
-    pub max_children: usize,
+fn decode_child_settings<T: serde::de::DeserializeOwned>(
+    section: &str,
+    value: &Value,
+) -> serde_yaml_ng::Result<T> {
+    let mut value = value.clone();
+    if let Some(mapping) = value.as_mapping_mut() {
+        mapping.remove("policy");
+        mapping.remove("helper_model");
+        if section == "spawn" {
+            mapping.remove("max_depth");
+        }
+    }
+    serde_yaml_ng::from_value(value)
 }
 /// `orchestration.orchestrator`: bounds on a planning pass. There is no
 /// `enabled` key — the orchestrator is a per-task opt-in
@@ -2506,11 +2441,11 @@ impl OrchestrationSettings {
             },
             spawn: mapping
                 .get("spawn")
-                .and_then(|v| serde_yaml_ng::from_value(v.clone()).ok())
+                .and_then(|v| decode_child_settings("spawn", v).ok())
                 .unwrap_or_default(),
             subagents: mapping
                 .get("subagents")
-                .and_then(|v| serde_yaml_ng::from_value(v.clone()).ok())
+                .and_then(|v| decode_child_settings("subagents", v).ok())
                 .unwrap_or_default(),
             orchestrator: OrchestratorSettings {
                 max_subtasks: orchestrator_int("max_subtasks", 12),
@@ -2928,7 +2863,7 @@ impl Config {
         .collect();
         let orch = &mut config.orchestration;
         if let Some(value) = orch.get("spawn") {
-            let settings: SpawnSettings = serde_yaml_ng::from_value(value.clone())
+            let settings: SpawnSettings = decode_child_settings("spawn", value)
                 .map_err(|e| KanbanError::Invalid(format!("orchestration.spawn: {e}")))?;
             if settings.wait_poll_secs == 0
                 || settings.wait_timeout_secs == 0
@@ -2941,7 +2876,7 @@ impl Config {
         }
 
         if let Some(value) = orch.get("subagents") {
-            let settings: SubagentSettings = serde_yaml_ng::from_value(value.clone())
+            let settings: SubagentSettings = decode_child_settings("subagents", value)
                 .map_err(|e| KanbanError::Invalid(format!("orchestration.subagents: {e}")))?;
             if settings.max_parallel_per_parent == 0
                 || settings.max_running_total == 0
@@ -3164,63 +3099,6 @@ impl Config {
         let text = self.load()?.instructions;
         let text = text.trim();
         Ok((!text.is_empty()).then(|| text.to_string()))
-    }
-
-    pub fn effective_spawn(&self, task: &Task, depth: u32) -> Result<EffectiveSpawn> {
-        let orch = self.get_orchestration()?;
-        let legacy = orch.spawn;
-        let settings = &orch.subagents;
-        let max_children = settings.max_children.unwrap_or(legacy.max_children);
-        let max_depth = settings.max_depth;
-        let inherit = self.inherit_flags()?;
-        let source = |dedicated| {
-            let group = if dedicated {
-                InheritGroup::Subagents
-            } else {
-                InheritGroup::FanOut
-            };
-            if self.global_file.is_some() && inherit.get(group) {
-                "global"
-            } else {
-                "project"
-            }
-        };
-        let mut result = EffectiveSpawn {
-            requires_helper: false,
-            policy: task
-                .spawn_policy
-                .unwrap_or(settings.policy.unwrap_or(legacy.policy)),
-            source: if task.spawn_policy.is_some() {
-                "task"
-            } else {
-                source(settings.policy.is_some())
-            },
-            helper_model: task
-                .spawn_helper_model
-                .unwrap_or(self.load()?.subagent_model()),
-            helper_source: if task.spawn_helper_model.is_some() {
-                "task"
-            } else {
-                source(settings.helper_model.is_some())
-            },
-            depth,
-            max_depth,
-            max_children,
-        };
-        if task.spawned && task.spawn_policy.is_none() && result.policy == SpawnPolicy::Forced {
-            result.policy = SpawnPolicy::Allowed;
-            result.source = "spawned child";
-        }
-        if depth >= max_depth {
-            result.policy = SpawnPolicy::Forbidden;
-            result.source = "depth limit";
-        }
-        // A helper is only required when spawning is actually possible: the
-        // depth limit still allows children and max_children is not zero.
-        // Requiring the impossible would make `spawn` and `done` refuse each
-        // other forever.
-        result.requires_helper = result.policy == SpawnPolicy::Forced && max_children > 0;
-        Ok(result)
     }
 
     pub fn get_orchestration(&self) -> Result<OrchestrationSettings> {

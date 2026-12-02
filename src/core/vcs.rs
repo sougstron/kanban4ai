@@ -223,6 +223,45 @@ fn run<S: AsRef<OsStr>>(dir: &Path, args: &[S], index: Option<&Path>) -> Result<
     Ok(cmd.output()?)
 }
 
+/// Detect dirty project files and isolated commits beyond the task's base.
+pub(crate) fn has_project_changes(dir: &Path, commits: Option<(&str, &str)>) -> bool {
+    const BOARD_DATA: &str = ":(exclude).kanban";
+    run(
+        dir,
+        &[
+            "--no-optional-locks",
+            "status",
+            "--porcelain",
+            "--untracked-files=normal",
+            "--ignore-submodules=none",
+            "--",
+            ".",
+            BOARD_DATA,
+        ],
+        None,
+    )
+    .is_ok_and(|out| out.status.success() && !out.stdout.is_empty())
+        || commits.is_some_and(|(base, tip)| {
+            run(
+                dir,
+                &[
+                    "diff",
+                    "--quiet",
+                    "--no-ext-diff",
+                    "--no-textconv",
+                    "--ignore-submodules=none",
+                    base,
+                    tip,
+                    "--",
+                    ".",
+                    BOARD_DATA,
+                ],
+                None,
+            )
+            .is_ok_and(|out| out.status.code() == Some(1))
+        })
+}
+
 /// Keep full object names for binary changes and raw metadata for changes
 /// whose patch omits the index line, such as a pure rename or chmod.
 pub(crate) fn review_diff(dir: &Path, args: &[&str]) -> Option<String> {

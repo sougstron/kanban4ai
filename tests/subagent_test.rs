@@ -29,6 +29,9 @@ fn orchestration(ops: &Operations, key: &str, yaml: &str) {
 }
 
 fn parent(ops: &Operations) -> Task {
+    let mut cfg = ops.config.load_raw().unwrap();
+    cfg.auto_launch.insert("role".into(), "orchestrator".into());
+    ops.config.save(&cfg).unwrap();
     let task = ops
         .create_task(NewTask {
             title: "Parent".into(),
@@ -467,7 +470,6 @@ fn legacy_spawned_helpers_stay_visible_board_tasks() {
         ops.wait_poll(&[legacy.id.clone()]).unwrap()[0].state,
         "review"
     );
-    // A legacy helper never blocks its parent's done.
     ops.require_no_live_subagents(&parent.id).unwrap();
 }
 
@@ -543,6 +545,44 @@ fn git(dir: &Path, args: &[&str]) -> String {
 }
 
 #[test]
+fn readonly_child_can_complete_research_in_a_clean_git_project() {
+    let (dir, ops, _) = common::ops_with_recorder(false);
+    git(dir.path(), &["init", "-q"]);
+    let parent = parent(&ops);
+    let child = ops
+        .sub_spawn(
+            SubSpawnRequest {
+                parent_id: parent.id.clone(),
+                title: "Investigate".into(),
+                readonly: true,
+                ..Default::default()
+            },
+            "ses-parent",
+        )
+        .unwrap();
+    finish(&ops, &child.id, "Found it");
+    ContextManager::new(dir.path())
+        .append_context(&parent.id, "Research result.", "agent", &ops.storage)
+        .unwrap();
+    let dirty = dir.path().join("untracked.txt");
+    fs::write(&dirty, "work in the shared folder\n").unwrap();
+    assert!(
+        ops.complete_task(&parent.id, "ses-parent", true)
+            .unwrap_err()
+            .to_string()
+            .contains("requires a successful merged writable subagent")
+    );
+    fs::remove_file(dirty).unwrap();
+    assert_eq!(
+        ops.complete_task(&parent.id, "ses-parent", true)
+            .unwrap()
+            .unwrap()
+            .status,
+        TaskStatus::Review
+    );
+}
+
+#[test]
 fn from_parent_sees_uncommitted_work_and_merge_reaches_only_the_parent() {
     let store = tempfile::tempdir().unwrap();
     let work = tempfile::tempdir().unwrap();
@@ -571,8 +611,43 @@ fn from_parent_sees_uncommitted_work_and_merge_reaches_only_the_parent() {
         .storage
         .worktrees_dir
         .join(parent.worktree.as_deref().expect("parent worktree"));
+
     // Uncommitted parent work the subagent must see.
     fs::write(parent_wt.join("draft.txt"), "parent draft\n").unwrap();
+    let reviewer = ops
+        .sub_spawn(
+            SubSpawnRequest {
+                parent_id: parent.id.clone(),
+                title: "Review the parent's draft".into(),
+                readonly: true,
+                from_parent: Some(true),
+                ..Default::default()
+            },
+            "ses-parent",
+        )
+        .unwrap();
+    finish(&ops, &reviewer.id, "Reviewed");
+    ContextManager::new(&project.data_root)
+        .append_context(&parent.id, "Draft reviewed.", "agent", &ops.storage)
+        .unwrap();
+    let requires_writable_merge = || {
+        assert!(
+            ops.complete_task(&parent.id, "ses-parent", true)
+                .unwrap_err()
+                .to_string()
+                .contains("requires a successful merged writable subagent")
+        );
+    };
+    requires_writable_merge(); // untracked draft in the parent's worktree
+    ops.sub_merge(&reviewer.id).unwrap();
+    assert!(git(&parent_wt, &["status", "--porcelain"]).is_empty());
+    requires_writable_merge(); // the readonly merge committed the draft
+
+    let discarded = spawn(&ops, &parent, "Discarded implementation");
+    finish(&ops, &discarded.id, "Result to discard");
+    ops.sub_discard(&discarded.id).unwrap();
+    assert!(ops.sub_merge(&discarded.id).is_err());
+    requires_writable_merge();
 
     let child = spawn(&ops, &parent, "Extend the draft");
     let child = load(&ops, &child.id);
@@ -586,6 +661,7 @@ fn from_parent_sees_uncommitted_work_and_merge_reaches_only_the_parent() {
     );
     fs::write(child_wt.join("result.txt"), "subagent result\n").unwrap();
     finish(&ops, &child.id, "wrote result.txt");
+    requires_writable_merge();
     // Done never lands: the project is untouched, the branch is kept.
     assert!(!work.path().join("result.txt").exists());
     let branch = load(&ops, &child.id).branch.expect("branch kept");
@@ -610,4 +686,11 @@ fn from_parent_sees_uncommitted_work_and_merge_reaches_only_the_parent() {
     let merged = load(&ops, &child.id);
     assert!(merged.branch.is_none() && merged.worktree.is_none());
     assert_eq!(merged.integration, IntegrationState::Landed);
+    assert_eq!(
+        ops.complete_task(&parent.id, "ses-parent", true)
+            .unwrap()
+            .unwrap()
+            .status,
+        TaskStatus::Review
+    );
 }
