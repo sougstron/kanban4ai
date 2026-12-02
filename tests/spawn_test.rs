@@ -367,7 +367,11 @@ fn concurrent_duplicate_spawns_keep_one_live_sibling() {
         .map(|_| {
             let root = dir.path().to_path_buf();
             let req = request(&parent);
-            std::thread::spawn(move || Operations::new(root).spawn_task(req, "ses-parent"))
+            std::thread::spawn(move || {
+                let ops =
+                    Operations::with_launcher(root, Box::new(common::RecordingLauncher::new()));
+                ops.spawn_task(req, "ses-parent")
+            })
         })
         .collect();
     let results: Vec<_> = handles.into_iter().map(|h| h.join().unwrap()).collect();
@@ -376,11 +380,24 @@ fn concurrent_duplicate_spawns_keep_one_live_sibling() {
         .into_iter()
         .find_map(Result::ok)
         .expect("one spawn succeeds");
-    let error = Operations::new(dir.path())
-        .spawn_task(request(&parent), "ses-parent")
+    let mut duplicate = request(&parent);
+    duplicate.description = "  ".into();
+    let error = Operations::with_launcher(dir.path(), Box::new(common::RecordingLauncher::new()))
+        .spawn_task(duplicate, "ses-parent")
         .unwrap_err()
         .to_string();
     assert!(error.contains(&child.id));
+
+    let mut finished = child.clone();
+    finished.sub_state = Some(SubState::Done);
+    ops.storage.save_task(&finished).unwrap();
+    let mut allowed = request(&parent);
+    allowed.description = "  ".into();
+    assert!(
+        Operations::with_launcher(dir.path(), Box::new(common::RecordingLauncher::new()),)
+            .spawn_task(allowed, "ses-parent")
+            .is_ok()
+    );
 }
 
 #[test]
