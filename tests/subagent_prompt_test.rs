@@ -157,6 +157,8 @@ fn subagent_instructions_reach_only_subagents_and_project_ones_never_do() {
     assert!(sub_resume.contains("SUBAGENT-ONLY RULE"));
     assert!(sub_resume.contains("Role: subagent"));
     assert!(sub_resume.contains("Workflow: continue the assigned slice"));
+    assert!(sub_resume.contains("KANBAN_CMD is set to the current kanban4ai executable"));
+    assert!(sub_resume.contains("\"$KANBAN_CMD\" sub done"));
     assert!(!sub_resume.contains("PROJECT-WIDE RULE"));
     assert!(!sub_resume.contains("suggest"));
     assert!(!sub_resume.contains("heartbeat"));
