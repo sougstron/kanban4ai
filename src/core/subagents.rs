@@ -171,6 +171,17 @@ impl Operations {
                     parent.id, effective.source
                 )));
             }
+            if let Some(existing) = self.storage.list_tasks(None)?.iter().find(|t| {
+                t.is_live_subagent()
+                    && t.parent_task.as_deref() == Some(&parent.id)
+                    && t.title == request.title
+                    && t.description == request.description.trim()
+            }) {
+                return Err(KanbanError::Permission(format!(
+                    "live subagent {} already has the same title and description",
+                    existing.id
+                )));
+            }
             let children = self
                 .storage
                 .list_tasks(None)?
