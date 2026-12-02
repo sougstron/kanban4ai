@@ -230,7 +230,15 @@ back into the project when the task is done. Do not create, switch, or delete br
 not touch the project folder's own checkout.\n"
         ));
     }
-    append_role_instructions(roots, Role::Executor, &mut prompt);
+    append_role_instructions(
+        roots,
+        if primary_role == AgentRole::Orchestrator {
+            Role::Orchestrator
+        } else {
+            Role::Executor
+        },
+        &mut prompt,
+    );
     prompt.push_str("\nUser task:\n");
     if task.description.trim().is_empty() {
         prompt.push_str(&task.title);
@@ -403,11 +411,19 @@ creating or editing tasks and finishing this task; usual role and column rules s
 record each dispute with \"$KANBAN_CMD\" suggest.",
         );
     }
-    if role == Role::Executor {
+    let prompt_role = if role == Role::Executor {
         let board = Config::new(roots.data_root).load()?;
-        append_primary_agent_contract(&mut prompt, board.agent_role(), board.subagent_model());
-    }
-    append_project_instructions(roots, &mut prompt);
+        let primary_role = board.agent_role();
+        append_primary_agent_contract(&mut prompt, primary_role, board.subagent_model());
+        if primary_role == AgentRole::Orchestrator {
+            Role::Orchestrator
+        } else {
+            Role::Executor
+        }
+    } else {
+        role
+    };
+    append_role_instructions(roots, prompt_role, &mut prompt);
     if role == Role::Executor {
         append_open_subagents(roots, task, &mut prompt)?;
     }
@@ -604,7 +620,7 @@ decisions. Never ask what you can look up yourself.\n",
     append_context_economy(&mut prompt);
     append_interactive_wait(&mut prompt, task, session_id);
     prompt.push_str(role_column_block(Role::Promptmaxer));
-    append_promptmax_run_facts(roots, task, &orch, &board, &mut prompt)?;
+    append_promptmax_run_facts(task, &orch, &board, &mut prompt)?;
     prompt.push_str(PROMPTMAX_BRIEF_RULES);
     prompt.push_str(match orch.promptmax.style {
         PromptmaxStyle::Mega => PROMPTMAX_STYLE_MEGA,
@@ -625,7 +641,6 @@ decisions. Never ask what you can look up yourself.\n",
 /// What the brief must plan around: who runs it, under which permission, and
 /// what the subagent settings of this task allow.
 fn append_promptmax_run_facts(
-    roots: Roots<'_>,
     task: &Task,
     orch: &OrchestrationSettings,
     board: &BoardConfig,
@@ -1117,26 +1132,23 @@ fn global_prompt(roots: Roots<'_>, common: bool) -> Option<String> {
 /// names ever sees it, and only when that role is actually launched. Missing
 /// or empty files are simply skipped.
 ///
-/// The project-wide instructions from Project Settings (`instructions:` in
-/// `.kanban/config.yaml`) come first: every role of every task on the board
-/// gets them whenever they are not blank.
+/// Role-specific instructions come before project-wide instructions so the
+/// selected role is established before generic guidance and task text.
 fn append_role_instructions(roots: Roots<'_>, role: Role, prompt: &mut String) {
-    append_project_instructions(roots, prompt);
     let path = roots
         .data_path("instructions")
         .join(format!("{}.md", role.as_str()));
-    let Ok(text) = std::fs::read_to_string(&path) else {
-        return;
-    };
-    let text = text.trim();
-    if text.is_empty() {
-        return;
+    if let Ok(text) = std::fs::read_to_string(&path) {
+        let text = text.trim();
+        if !text.is_empty() {
+            prompt.push_str(&format!(
+                "\nProject instructions for the {} role (from {}); they apply to you only:\n{text}\n",
+                role.as_str(),
+                path.display()
+            ));
+        }
     }
-    prompt.push_str(&format!(
-        "\nProject instructions for the {} role (from {}); they apply to you only:\n{text}\n",
-        role.as_str(),
-        path.display()
-    ));
+    append_project_instructions(roots, prompt);
 }
 
 /// The results of the tasks this one depends on — the context half of a DAG
