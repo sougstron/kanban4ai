@@ -6462,21 +6462,6 @@ impl App {
     }
 
     fn populate_task_form_options(&self, modal: &mut ModalState, edited_task_id: Option<&str>) {
-        let mut inherited = edited_task_id
-            .and_then(|id| self.ops.get_task(id).ok().flatten())
-            .unwrap_or_else(|| Task::new("", ""));
-        inherited.spawn_policy = None;
-        inherited.spawn_helper_model = None;
-        if let Ok(value) = self.ops.effective_spawn(&inherited) {
-            modal.spawn_inherited_label = format!(
-                "{}: {}, {}: {}",
-                value.source,
-                value.policy.as_str(),
-                value.helper_source,
-                value.helper_model.as_str()
-            );
-        }
-
         let Ok(config) = self.ops.config.load() else {
             return;
         };
@@ -9976,8 +9961,6 @@ fn selector_index(modal: &ModalState, field: DialogField) -> Option<usize> {
         | DialogField::Runner
         | DialogField::InheritDesigner
         | DialogField::InheritReviewer
-        | DialogField::SpawnPolicy
-        | DialogField::SpawnHelperModel
         | DialogField::ArchiveRetentionDays
         | DialogField::SpawnMaxDepth
         | DialogField::SpawnMaxChildren
@@ -10181,13 +10164,9 @@ fn fill_settings_group(modal: &mut ModalState, config: &BoardConfig, group: Inhe
                 mapping_str(Some(&config.auto_launch), "default_agent")
                     .unwrap_or_else(|| "opencode".to_string()),
             ]);
-            *modal.role = TextArea::new(vec![
-                mapping_str(Some(&config.auto_launch), "role").unwrap_or_else(|| "executor".into()),
-            ]);
-            *modal.subagent_model = TextArea::new(vec![
-                mapping_str(Some(&config.auto_launch), "subagent_model")
-                    .unwrap_or_else(|| "same".into()),
-            ]);
+            *modal.role = TextArea::new(vec![config.agent_role().as_str().to_string()]);
+            *modal.subagent_model =
+                TextArea::new(vec![config.subagent_model().as_str().to_string()]);
         }
         InheritGroup::TaskSort => {
             *modal.task_sort = TextArea::new(vec![
@@ -10252,11 +10231,6 @@ fn fill_settings_group(modal: &mut ModalState, config: &BoardConfig, group: Inhe
         }
         InheritGroup::FanOut => {}
         InheritGroup::Subagents => {
-            modal.spawn_policy = orch.subagents.policy.or(Some(orch.spawn.policy));
-            modal.spawn_helper_model = orch
-                .subagents
-                .helper_model
-                .or(Some(orch.spawn.helper_model));
             *modal.spawn_max_depth = TextArea::new(vec![orch.subagents.max_depth.to_string()]);
             *modal.spawn_max_children = TextArea::new(vec![
                 orch.subagents
@@ -10987,14 +10961,6 @@ fn apply_settings_groups(
     let edits = |group: InheritGroup| !modal.inherit.get(group);
     if let Some([max_depth, max_children, max_parallel]) = draft.subagent_caps {
         let subagents = ensure_mapping(&mut config.orchestration, "subagents");
-        subagents.insert(
-            Value::String("policy".into()),
-            serde_yaml_ng::to_value(modal.spawn_policy)?,
-        );
-        subagents.insert(
-            Value::String("helper_model".into()),
-            serde_yaml_ng::to_value(modal.spawn_helper_model)?,
-        );
         insert_int(subagents, "max_depth", max_depth);
         insert_int(subagents, "max_children", max_children);
         insert_int(subagents, "max_parallel_per_parent", max_parallel);
