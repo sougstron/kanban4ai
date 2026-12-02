@@ -937,7 +937,7 @@ fn render_diff_panel(
                 FileChangeKind::Renamed => 'R',
                 FileChangeKind::Unknown => '?',
             };
-            let (mark, style) = if file.fingerprint.is_none() {
+            let (mark, style) = if file.viewable_fingerprint().is_none() {
                 ('·', muted)
             } else if file.viewed {
                 ('✓', Style::default().fg(theme.ok))
@@ -994,12 +994,49 @@ fn render_diff_panel(
     };
     let header = Line::from(Span::styled(path, path_style));
     let text_width = usize::from(lines_area.width.saturating_sub(1));
-    let file_lines: Vec<Line<'static>> = if file.binary {
-        vec![Line::from(Span::styled("Binary file", muted))]
+    let notice = if file.truncated {
+        Some("Patch truncated · Viewed unavailable")
     } else {
-        file.lines
-            .iter()
-            .map(|text| {
+        file.binary.then_some("Binary file")
+    };
+    let patch = if file.binary { &[][..] } else { &file.lines };
+
+    let list_height = list.height;
+    let lines_height = lines_area.height.saturating_sub(1);
+    let list_max = u16::try_from(list_lines.len())
+        .unwrap_or(u16::MAX)
+        .saturating_sub(list_height);
+    let lines_max = u16::try_from(patch.len() + usize::from(notice.is_some()))
+        .unwrap_or(u16::MAX)
+        .saturating_sub(lines_height);
+    let (list_scroll, lines_scroll) = {
+        let mut files_scroll = view.files_scroll;
+        if view.follow_selected {
+            let row = u16::try_from(selected).unwrap_or(u16::MAX);
+            if row < files_scroll {
+                files_scroll = row;
+            } else if row >= files_scroll.saturating_add(list_height) {
+                files_scroll = row.saturating_sub(list_height.saturating_sub(1));
+            }
+        }
+        (files_scroll.min(list_max), view.scroll.min(lines_max))
+    };
+
+    frame.render_widget(Paragraph::new(list_lines).scroll((list_scroll, 0)), list);
+    frame.render_widget(
+        Paragraph::new(
+            (0..separator.height)
+                .map(|_| Line::from("│"))
+                .collect::<Vec<_>>(),
+        )
+        .style(Style::default().fg(theme.border)),
+        separator,
+    );
+    if lines_area.height > 0 {
+        let file_lines: Vec<_> = notice
+            .map(|text| Line::from(Span::styled(text, muted)))
+            .into_iter()
+            .chain(patch.iter().map(|text| {
                 let style = if text.starts_with("@@") {
                     Style::default().fg(theme.focus)
                 } else if text.starts_with('+') {
@@ -1016,46 +1053,10 @@ fn render_diff_panel(
                     ),
                     style,
                 ))
-            })
-            .collect()
-    };
-
-    let list_height = list.height;
-    let lines_height = lines_area.height.saturating_sub(1);
-    let list_max = u16::try_from(list_lines.len())
-        .unwrap_or(u16::MAX)
-        .saturating_sub(list_height);
-    let lines_max = u16::try_from(file_lines.len())
-        .unwrap_or(u16::MAX)
-        .saturating_sub(lines_height);
-    let (list_scroll, lines_scroll) = {
-        let view = &mut app.detail.as_mut().unwrap().diff;
-        if view.follow_selected {
-            view.follow_selected = false;
-            let row = u16::try_from(selected).unwrap_or(u16::MAX);
-            if row < view.files_scroll {
-                view.files_scroll = row;
-            } else if row >= view.files_scroll.saturating_add(list_height) {
-                view.files_scroll = row.saturating_sub(list_height.saturating_sub(1));
-            }
-        }
-        view.files_scroll = view.files_scroll.min(list_max);
-        view.max_scroll = lines_max;
-        view.scroll = view.scroll.min(lines_max);
-        (view.files_scroll, view.scroll)
-    };
-
-    frame.render_widget(Paragraph::new(list_lines).scroll((list_scroll, 0)), list);
-    frame.render_widget(
-        Paragraph::new(
-            (0..separator.height)
-                .map(|_| Line::from("│"))
-                .collect::<Vec<_>>(),
-        )
-        .style(Style::default().fg(theme.border)),
-        separator,
-    );
-    if lines_area.height > 0 {
+            }))
+            .skip(usize::from(lines_scroll))
+            .take(usize::from(lines_height))
+            .collect();
         frame.render_widget(
             Paragraph::new(header),
             Rect {
@@ -1064,7 +1065,7 @@ fn render_diff_panel(
             },
         );
         frame.render_widget(
-            Paragraph::new(file_lines).scroll((lines_scroll, 0)),
+            Paragraph::new(file_lines),
             Rect::new(
                 lines_area.x,
                 lines_area.y + 1,
@@ -1093,6 +1094,12 @@ fn render_diff_panel(
             &mut state,
         );
     }
+
+    let view = &mut app.detail.as_mut().unwrap().diff;
+    view.follow_selected = false;
+    view.files_scroll = list_scroll;
+    view.max_scroll = lines_max;
+    view.scroll = lines_scroll;
 
     for index in 0..diff_file_count(app) {
         let Some(offset) = index.checked_sub(usize::from(list_scroll)) else {

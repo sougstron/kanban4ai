@@ -70,13 +70,14 @@ pub(super) struct FileViewed {
     pub task_id: String,
     pub path: String,
     pub fingerprint: String,
-    pub viewed: bool,
 }
 
 impl FileViewed {
     pub fn save(&self, ops: &Operations) -> String {
-        match ops.set_file_viewed(&self.task_id, &self.path, &self.fingerprint, self.viewed) {
-            Ok(Some(_)) if self.viewed => "Marked file viewed".into(),
+        match ops.toggle_file_viewed(&self.task_id, &self.path, &self.fingerprint) {
+            Ok(Some(task)) if task.viewed_files.contains_key(&self.path) => {
+                "Marked file viewed".into()
+            }
             Ok(Some(_)) => "Marked file unviewed".into(),
             Ok(None) => "Could not update the mark: file or task changed".into(),
             Err(err) => format!("Could not update the mark: {err}"),

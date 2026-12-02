@@ -554,7 +554,7 @@ pub struct App {
     tick_global_pending: bool,
     board_generation: u64,
     detail_diff_generation: u64,
-    file_viewed_pending: bool,
+    file_viewed_pending: usize,
     /// Provider subscription limits drawn above the status bar. Pulled from the
     /// background-refreshed cache by the event loop, so rendering never reaches
     /// for a global and non-TUI callers (tests) start with no row.
@@ -1159,7 +1159,7 @@ impl App {
             tick_global_pending: false,
             board_generation: 0,
             detail_diff_generation: 0,
-            file_viewed_pending: false,
+            file_viewed_pending: 0,
             limits: None,
             archived_tasks,
             archive_selected: 0,
@@ -1295,7 +1295,7 @@ impl App {
             tick_global_pending: false,
             board_generation: 0,
             detail_diff_generation: 0,
-            file_viewed_pending: false,
+            file_viewed_pending: 0,
             limits: None,
             archived_tasks: Vec::new(),
             archive_selected: 0,
@@ -1420,6 +1420,10 @@ impl App {
     }
 
     pub fn take_loop_outcome(&mut self) -> Option<LoopOutcome> {
+        if self.file_viewed_pending != 0 && (self.should_quit || self.pending_switch.is_some()) {
+            self.status = "Saving Viewed marks…".into();
+            return None;
+        }
         if let Some(outcome) = self.pending_switch.take() {
             return Some(outcome);
         }
@@ -3664,19 +3668,19 @@ impl App {
             self.status = "No diff file selected".into();
             return;
         };
-        let Some(fingerprint) = file.fingerprint.clone() else {
-            self.status = "Viewed mark unavailable for this file".into();
+        let Some(fingerprint) = file.viewable_fingerprint() else {
+            self.status = if file.truncated {
+                "Viewed mark unavailable for a truncated patch".into()
+            } else {
+                "Viewed mark unavailable for this file".into()
+            };
             return;
         };
-        if self.file_viewed_pending {
-            return;
-        }
         let mark = FileViewed {
             generation: self.detail.as_ref().unwrap().diff.generation,
             task_id: task_id.into(),
             path: file.path.clone(),
-            fingerprint,
-            viewed: !file.viewed,
+            fingerprint: fingerprint.to_owned(),
         };
         if self.launch_wake.is_none() {
             let status = mark.save(&self.ops);
@@ -3690,7 +3694,7 @@ impl App {
             .as_ref()
             .is_some_and(|worker| worker.set_file_viewed(mark))
         {
-            self.file_viewed_pending = true;
+            self.file_viewed_pending += 1;
             self.status = "Updating the viewed mark…".into();
         } else {
             self.status = "Cannot update the viewed mark: tick worker unavailable".into();
@@ -3710,7 +3714,7 @@ impl App {
         {
             return;
         }
-        self.file_viewed_pending = false;
+        self.file_viewed_pending = self.file_viewed_pending.saturating_sub(1);
         if self.screen == Screen::Detail
             && let Some(detail) = self
                 .detail
@@ -3959,7 +3963,7 @@ impl App {
             }
         }
         self.tick_worker = None;
-        self.file_viewed_pending = false;
+        self.file_viewed_pending = 0;
         self.tick_in_flight = false;
         self.tick_pending = false;
         self.tick_global_pending = false;
@@ -4077,13 +4081,45 @@ impl App {
         }
         // The open detail is re-read only when something it shows
         // changed: its task, its thread, or its session's state.
-        let detail_stale = self.detail.as_ref().is_some_and(|detail| {
-            tasks_changed
-                || self.detail_session_state() != session_before
+        let session_changed = self.detail_session_state() != session_before;
+        let detail_stale = self.detail.as_mut().is_some_and(|detail| {
+            if session_changed
                 || ThreadManager::new(self.ops.data_root())
                     .map(|tm| tm.stamp(&detail.task_id))
                     .ok()
                     != Some(detail.thread_stamp)
+            {
+                return true;
+            }
+            if !tasks_changed {
+                return false;
+            }
+            if let Some(previous) = detail.task.as_mut()
+                && let Some(current) = self
+                    .board
+                    .columns
+                    .iter()
+                    .flat_map(|column| &column.tasks)
+                    .find(|task| task.id == detail.task_id)
+                && previous.viewed_files != current.viewed_files
+                && detail.subagent_count
+                    == self
+                        .board
+                        .subagents
+                        .get(&detail.task_id)
+                        .map_or(0, Vec::len)
+            {
+                let old_marks =
+                    std::mem::replace(&mut previous.viewed_files, current.viewed_files.clone());
+                if previous == current {
+                    self.detail_diff_generation = self.detail_diff_generation.wrapping_add(1);
+                    detail.diff.generation = self.detail_diff_generation;
+                    detail.diff.loaded = false;
+                    return false;
+                }
+                previous.viewed_files = old_marks;
+            }
+            true
         });
         if detail_stale && let Some(detail) = self.detail.as_ref() {
             let task_id = detail.task_id.clone();

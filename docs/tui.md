@@ -135,18 +135,21 @@ The Diff tab does not count; the thread itself has to be showing that end.
   in the focused pane. When the executor submits work, the board saves the
   patch under `.kanban/diffs/`. The **review snapshot** stays readable after
   cleanup and later edits. A resubmission replaces the task's saved patch.
+  A newer submission from a peer makes the previous local snapshot ineligible.
   Active executors and tasks without a local snapshot use the first available
   source in this order: worktree against base, branch against base, landing
   commit, or backed-up originals against current files. Files and git
   checkouts outside the project recorded with `kanban track` follow under
   their absolute paths (source **tracked outside files** when nothing in the
-  project changed). The tick worker reads
+  project changed). If two entries track the same path, its first recorded
+  baseline wins. The tick worker reads
   the diff while the detail is open (at most every 5 s).
   In Review, each file shows its change type (`A` added, `M` modified,
   `D` deleted, `R` renamed, `?` unknown) and its viewed mark (`✓` viewed,
   `○` unviewed, `·` unavailable). The right pane shows both paths for a
   rename. `Viewed N/M` counts the current diff. `Alt+g` toggles the selected
-  file's mark from either Diff pane. `Alt+i` opens a file comment. Type the
+  file's mark from either Diff pane. Truncated patches are labelled in their
+  own pane and cannot be marked Viewed. `Alt+i` opens a file comment. Type the
   comment and press `Ctrl+S` to append it with the path to the visible review
   draft. Saving or closing the detail stores the draft, and `Ctrl+R` sends
   its contents to the agent as ordinary review edits.

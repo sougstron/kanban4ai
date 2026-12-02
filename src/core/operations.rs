@@ -247,11 +247,10 @@ fn clear_orchestration_join(task: &mut Task) {
     }
 }
 
-fn apply_human_review(task: &mut Task) {
+fn apply_human_review(task: &mut Task, now: NaiveDateTime) {
     task.status = TaskStatus::Review;
     task.run_phase = None;
     task.review_unseen = true;
-    let now = timefmt::now();
     task.updated_at = now;
     task.completed_at = Some(now);
 }
@@ -1874,8 +1873,11 @@ impl Operations {
                     });
                 }
 
-                let marks_changed = self.save_diff_snapshot(&mut task)?;
-                if !duplicate && self.should_start_bot_review(&task)? {
+                let bot_review = !duplicate && self.should_start_bot_review(&task)?;
+                let submitted = timefmt::now();
+                let marks_changed =
+                    self.save_diff_snapshot(&mut task, (!bot_review).then_some(submitted))?;
+                if bot_review {
                     if marks_changed {
                         self.storage.save_task(&task)?;
                     }
@@ -1885,13 +1887,11 @@ impl Operations {
 
                 resolver = self.land_on_review(&mut task);
 
-                task.status = TaskStatus::Review;
-                task.run_phase = None;
-                task.review_unseen = true;
+                apply_human_review(&mut task, submitted);
             } else {
                 if is_agent {
                     self.require_current_agent_session(&task, session_id)?;
-                    self.save_diff_snapshot(&mut task)?;
+                    self.save_diff_snapshot(&mut task, None)?;
                 }
                 let Some(done) = self.move_task_to_done(&task)? else {
                     return Ok(None);
@@ -1902,9 +1902,6 @@ impl Operations {
                 return Ok(Some(done));
             }
 
-            let now = timefmt::now();
-            task.updated_at = now;
-            task.completed_at = Some(now);
             self.storage.save_task(&task)?;
             task
         };
@@ -2267,8 +2264,12 @@ impl Operations {
             let mut resolver = false;
             match route {
                 VerdictRoute::HumanReview { exhausted } => {
+                    let submitted = timefmt::now();
+                    if let Some(patch) = self.read_diff_snapshot(&task) {
+                        self.write_diff_snapshot(&task, Some(submitted), &patch)?;
+                    }
                     resolver = self.land_on_review(&mut task);
-                    apply_human_review(&mut task);
+                    apply_human_review(&mut task, submitted);
                     if exhausted {
                         self.post_queue_note(
                             &task.id,
@@ -2777,7 +2778,38 @@ impl Operations {
         ))
     }
 
-    fn save_diff_snapshot(&self, task: &mut Task) -> Result<bool> {
+    fn write_diff_snapshot(
+        &self,
+        task: &Task,
+        submitted: Option<NaiveDateTime>,
+        patch: &str,
+    ) -> Result<()> {
+        let path = self.diff_snapshot_path(task);
+        std::fs::create_dir_all(path.parent().expect("snapshot directory"))?;
+        let submitted = submitted.as_ref().map(timefmt::format).unwrap_or_default();
+        atomic_write_text(&path, &format!("kanban-review {submitted}\n{patch}"))
+    }
+
+    fn read_diff_snapshot(&self, task: &Task) -> Option<String> {
+        let mut patch = std::fs::read_to_string(self.diff_snapshot_path(task)).ok()?;
+        if let Some((header, _)) = patch.split_once('\n')
+            && let Some(submitted) = header.strip_prefix("kanban-review ")
+        {
+            if task.status == TaskStatus::Review
+                && task.completed_at.as_ref().map(timefmt::format).as_deref() != Some(submitted)
+            {
+                return None;
+            }
+            patch.drain(..=header.len());
+        }
+        Some(patch)
+    }
+
+    fn save_diff_snapshot(
+        &self,
+        task: &mut Task,
+        submitted: Option<NaiveDateTime>,
+    ) -> Result<bool> {
         let patch = if let (Some(base), Some(dir)) =
             (task.base_commit.as_deref(), self.task_worktree_path(task))
             && dir.is_dir()
@@ -2795,16 +2827,14 @@ impl Operations {
                 .map(|(_, patch)| patch)
                 .unwrap_or_default()
         };
-        let path = self.diff_snapshot_path(task);
-        std::fs::create_dir_all(path.parent().expect("snapshot directory"))?;
-        atomic_write_text(&path, &patch)?;
+        self.write_diff_snapshot(task, submitted, &patch)?;
         let marks = task.viewed_files.len();
         if marks != 0 {
             task.viewed_files = task_diff::parse(task_diff::DiffSource::Snapshot, &patch)
                 .files
                 .into_iter()
                 .filter_map(|file| {
-                    let fingerprint = file.fingerprint?;
+                    let fingerprint = file.viewable_fingerprint()?.to_owned();
                     (task.viewed_files.get(&file.path) == Some(&fingerprint))
                         .then_some((file.path, fingerprint))
                 })
@@ -2820,7 +2850,7 @@ impl Operations {
             task.status,
             TaskStatus::Review | TaskStatus::Done | TaskStatus::Archive
         ) || task.run_phase == Some(RunPhase::Review))
-            && let Ok(patch) = std::fs::read_to_string(self.diff_snapshot_path(task))
+            && let Some(patch) = self.read_diff_snapshot(task)
         {
             (task_diff::DiffSource::Snapshot, patch)
         } else {
@@ -2828,10 +2858,9 @@ impl Operations {
         };
         let mut diff = task_diff::parse(source, &patch);
         for file in &mut diff.files {
-            file.viewed = file
-                .fingerprint
-                .as_ref()
-                .is_some_and(|fingerprint| task.viewed_files.get(&file.path) == Some(fingerprint));
+            file.viewed = file.viewable_fingerprint().is_some_and(|fingerprint| {
+                task.viewed_files.get(&file.path).map(String::as_str) == Some(fingerprint)
+            });
         }
         Some(diff)
     }
@@ -2844,6 +2873,25 @@ impl Operations {
         fingerprint: &str,
         viewed: bool,
     ) -> Result<Option<Task>> {
+        self.change_file_viewed(task_id, path, fingerprint, Some(viewed))
+    }
+
+    pub fn toggle_file_viewed(
+        &self,
+        task_id: &str,
+        path: &str,
+        fingerprint: &str,
+    ) -> Result<Option<Task>> {
+        self.change_file_viewed(task_id, path, fingerprint, None)
+    }
+
+    fn change_file_viewed(
+        &self,
+        task_id: &str,
+        path: &str,
+        fingerprint: &str,
+        viewed: Option<bool>,
+    ) -> Result<Option<Task>> {
         if path.is_empty() || path.contains('\0') || fingerprint.is_empty() {
             return Err(KanbanError::Invalid(
                 "Missing file path or diff fingerprint".into(),
@@ -2854,7 +2902,7 @@ impl Operations {
         let stale = || {
             KanbanError::Invalid("The file diff changed. Refresh it before marking Viewed.".into())
         };
-        let before = if viewed {
+        let before = if viewed != Some(false) {
             let Some(task) = self.storage.load_task(task_id)? else {
                 return Ok(None);
             };
@@ -2863,7 +2911,7 @@ impl Operations {
             }
             if !self.task_diff(&task).is_some_and(|diff| {
                 diff.files.iter().any(|file| {
-                    file.path == path && file.fingerprint.as_deref() == Some(fingerprint)
+                    file.path == path && file.viewable_fingerprint() == Some(fingerprint)
                 })
             }) {
                 return Err(stale());
@@ -2880,15 +2928,16 @@ impl Operations {
             return Err(review_only());
         }
         let current = task.viewed_files.get(path).map(String::as_str);
-        if let Some(before) = before {
-            if task.created_at != before.created_at
+        if let Some(before) = before
+            && (task.created_at != before.created_at
                 || task.completed_at != before.completed_at
                 || task.updated_at != before.updated_at
                 || (current != Some(fingerprint)
-                    && task.viewed_files.get(path) != before.viewed_files.get(path))
-            {
-                return Err(stale());
-            }
+                    && task.viewed_files.get(path) != before.viewed_files.get(path)))
+        {
+            return Err(stale());
+        }
+        if viewed.unwrap_or(current != Some(fingerprint)) {
             if current == Some(fingerprint) {
                 return Ok(Some(task));
             }

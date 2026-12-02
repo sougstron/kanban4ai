@@ -122,30 +122,37 @@ fn review_diff_mark_waits_on_the_worker_without_blocking_navigation() {
     let (_dir, mut app, _) = crate::tui::tests::review_diff_app();
     let rx = background(&mut app);
     let lock = app.ops.storage.lock().unwrap();
-    app.handle_key(KeyEvent::new(KeyCode::Char('g'), KeyModifiers::ALT))
-        .unwrap();
-    assert!(app.file_viewed_pending);
+    let mark = KeyEvent::new(KeyCode::Char('g'), KeyModifiers::ALT);
+    app.handle_key(mark).unwrap();
     app.handle_key(key(KeyCode::Down)).unwrap();
     assert_eq!(app.detail.as_ref().unwrap().diff.selected, 1);
+    app.handle_key(mark).unwrap();
+    assert_eq!(app.file_viewed_pending, 2);
+    app.should_quit = true;
+    assert!(app.take_loop_outcome().is_none());
     assert!(rx.try_recv().is_err());
 
     drop(lock);
-    let AppEvent::FileViewedReady {
-        worker_id,
-        generation,
-        status,
-    } = rx.recv_timeout(Duration::from_secs(10)).unwrap()
-    else {
-        panic!("expected a viewed mark reply");
-    };
-    app.apply_file_viewed_result(worker_id, generation, status);
+    for remaining in [1, 0] {
+        let AppEvent::FileViewedReady {
+            worker_id,
+            generation,
+            status,
+        } = rx.recv_timeout(Duration::from_secs(10)).unwrap()
+        else {
+            panic!("expected a viewed mark reply");
+        };
+        assert_eq!(status, "Marked file viewed");
+        app.apply_file_viewed_result(worker_id, generation, status);
+        assert_eq!(app.file_viewed_pending, remaining);
+        assert_eq!(app.take_loop_outcome().is_some(), remaining == 0);
+    }
     while app.tick_in_flight {
         app.apply_tick_result(ready(&rx)).unwrap();
     }
     let view = &app.detail.as_ref().unwrap().diff;
     assert_eq!(view.selected_file().unwrap().path, "src/new.rs");
-    assert_eq!(view.diff.as_ref().unwrap().viewed_count(), 1);
-    assert!(view.diff.as_ref().unwrap().files[0].viewed);
+    assert_eq!(view.diff.as_ref().unwrap().viewed_count(), 2);
 }
 
 #[test]

@@ -552,6 +552,15 @@ fn review_diff_freezes_the_submitted_patch_and_legacy_tasks_stay_live() {
     assert_eq!(diff.source, DiffSource::Snapshot);
     assert!(diff.files[0].lines.iter().any(|line| line == "+submitted"));
     assert!(!diff.files[0].lines.iter().any(|line| line == "+later task"));
+
+    // A peer resubmission updates the task, but never transfers its local patch.
+    let mut resubmitted = submitted;
+    resubmitted.completed_at = resubmitted
+        .completed_at
+        .map(|time| time + chrono::Duration::seconds(1));
+    let diff = ops.task_diff(&resubmitted).unwrap();
+    assert_eq!(diff.source, DiffSource::Backups);
+    assert!(diff.files[0].lines.iter().any(|line| line == "+later task"));
 }
 
 #[test]
@@ -4138,6 +4147,10 @@ fn verdict_approve_moves_to_review_and_fires_chains() {
     assert_eq!(approved.run_phase, None);
     assert!(approved.completed_at.is_some());
     assert!(approved.review_unseen);
+    assert_eq!(
+        ops.task_diff(&approved).unwrap().source,
+        kanban4ai::core::task_diff::DiffSource::Snapshot
+    );
 
     let chained_now = ops.get_task(&chained.id).unwrap().unwrap();
     assert_eq!(chained_now.status, TaskStatus::InProgress);

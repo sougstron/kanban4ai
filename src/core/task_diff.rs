@@ -4,7 +4,7 @@
 //!
 //! [`Operations::task_diff`]: crate::core::operations::Operations::task_diff
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::process::Command;
 
@@ -12,8 +12,7 @@ use sha2::{Digest, Sha256};
 
 use super::vcs::review_diff;
 
-/// Patch lines kept for one diff; the rest is dropped and flagged, so a
-/// vendored tree or a generated file cannot balloon the TUI's memory.
+/// Each file gets its own limit so one generated file cannot hide the rest.
 pub const MAX_PATCH_LINES: usize = 20_000;
 
 /// Where a [`TaskDiff`] was read from, shown in the Diff tab's header.
@@ -67,8 +66,15 @@ pub struct FileDiff {
     pub added: usize,
     pub removed: usize,
     pub binary: bool,
+    pub truncated: bool,
     /// Hunk lines from the first `@@` on, without the file headers.
     pub lines: Vec<String>,
+}
+
+impl FileDiff {
+    pub fn viewable_fingerprint(&self) -> Option<&str> {
+        self.fingerprint.as_deref().filter(|_| !self.truncated)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -110,8 +116,6 @@ pub fn parse(source: DiffSource, patch: &str) -> TaskDiff {
     let mut files = Vec::new();
     let mut blobs = HashMap::new();
     let mut current = None::<FilePatch>;
-    let mut kept = 0usize;
-    let mut truncated = false;
     for raw in patch.split_inclusive('\n') {
         let line = raw.lines().next().unwrap_or_default();
         if let Some((meta, paths)) = raw_header(line) {
@@ -151,21 +155,23 @@ pub fn parse(source: DiffSource, patch: &str) -> TaskDiff {
             } else if line.starts_with('-') {
                 file.file.removed += 1;
             }
-            if kept < MAX_PATCH_LINES {
+            if file.file.lines.len() < MAX_PATCH_LINES {
                 file.file.lines.push(line.to_string());
-                kept += 1;
             } else {
-                truncated = true;
+                file.file.truncated = true;
             }
         }
     }
     if let Some(file) = current {
         file.finish(&blobs, &mut files);
     }
+    // Overlapping external tracking entries use the first recorded baseline.
+    let mut seen = HashSet::new();
+    files.retain(|file| seen.insert(file.path.clone()));
     TaskDiff {
         source,
+        truncated: files.iter().any(|file| file.truncated),
         files,
-        truncated,
     }
 }
 
@@ -257,6 +263,8 @@ impl FilePatch {
             old.removed += self.file.removed;
             old.binary |= self.file.binary;
             old.lines.append(&mut self.file.lines);
+            old.truncated |= self.file.truncated || old.lines.len() > MAX_PATCH_LINES;
+            old.lines.truncate(MAX_PATCH_LINES);
             old.fingerprint =
                 old.fingerprint
                     .take()
@@ -705,9 +713,25 @@ Binary files a/img.png and b/img.png differ
         assert_ne!(diff.files[0].fingerprint, changed.files[0].fingerprint);
         assert_eq!(diff.files[0].lines, changed.files[0].lines);
         assert_eq!(changed.files.len(), 2);
-        assert!(changed.files[1].lines.is_empty());
+        assert!(changed.files[0].truncated);
+        assert!(!changed.files[1].truncated);
+        assert_eq!(changed.files[1].lines, ["@@ -1 +1 @@", "-old", "+new"]);
         assert_eq!((changed.files[1].added, changed.files[1].removed), (1, 1));
         assert!(changed.files[1].fingerprint.is_some());
+    }
+
+    #[test]
+    fn overlapping_paths_use_the_first_baseline() {
+        let diff = parse(
+            DiffSource::External,
+            concat!(
+                "diff --git a//outside/x b//outside/x\n@@ -1 +1 @@\n-first\n+new\n",
+                "diff --git a//outside/x b//outside/x\n@@ -1 +1 @@\n-second\n+new\n",
+            ),
+        );
+        assert_eq!(diff.files.len(), 1);
+        assert_eq!(diff.files[0].path, "/outside/x");
+        assert_eq!(diff.files[0].lines[1], "-first");
     }
 
     #[test]
