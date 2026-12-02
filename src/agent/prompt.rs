@@ -1,4 +1,6 @@
-use crate::core::config::{BoardConfig, Config, OrchestrationSettings, PromptmaxStyle};
+use crate::core::config::{
+    AgentRole, BoardConfig, Config, OrchestrationSettings, PromptmaxStyle, SpawnHelperModel,
+};
 use crate::core::context::result_digest;
 use crate::core::error::Result;
 use crate::core::models::{Message, MessageKind, MessageStatus, Role, Task, TaskStatus};
@@ -119,6 +121,7 @@ pub fn build_agent_prompt<'a>(
         Role::Executor => {}
     }
     let task_id = &task.id;
+    let board = Config::new(roots.data_root).load()?;
     let backups_dir = roots.data_path("backups").join(&task.id);
     let backups_dir = format!("{}/", backups_dir.display());
     let form_file = roots
@@ -206,6 +209,7 @@ context or suggest instead of applying it.\n",
         }
     }
     append_interactive_wait(&mut prompt, task, session_id);
+    append_primary_agent_contract(&mut prompt, board.agent_role(), board.subagent_model());
     prompt.push_str(role_column_block(Role::Executor));
     if let (Some(branch), Some(worktree)) = (&task.branch, &task.worktree) {
         let checkout = roots
@@ -287,7 +291,9 @@ KANBAN_SESSION={session_id}; use \"$KANBAN_CMD\" for kanban commands.\n",
         );
     }
     prompt.push_str(&format!(
-        "- Run every command in the foreground and wait for it, however long: your session ends with your reply and background jobs die with it.\n\
+        "- Role: subagent (focused side work for the parent).\n\
+- Workflow: investigate the assigned slice, make only the requested changes, verify them, and report the exact files and remaining uncertainty in the summary. Do not delegate or manage other agents.\n\
+- Run every command in the foreground and wait for it, however long: your session ends with your reply and background jobs die with it.\n\
 - Never ask: nobody answers. Decide unclear points yourself and name them in the summary.\n\
 - Finish, as the final command of your reply, with:\n\
   \"$KANBAN_CMD\" sub done {id} --session {session_id} --summary \"<result>\"\n\
@@ -333,7 +339,9 @@ pub fn build_resume_prompt<'a>(
     let roots = roots.into();
     if task.is_subagent() {
         let mut prompt = format!(
-            "Resume subagent {id}. The board session changed; earlier session ids are superseded.\n\
+            "Resume subagent {id}. Role: subagent (focused side work for the parent).\n\
+Workflow: continue the assigned slice, verify it, and report exact files and uncertainty in the required summary; do not delegate.\n\
+The board session changed; earlier session ids are superseded.\n\
 KANBAN_SESSION={session_id}. Finish, as the final command of your reply, with: \
 \"$KANBAN_CMD\" sub done {id} --session {session_id} --summary \"<result>\". \
 Continue from the latest state; do not repeat completed work.",
@@ -388,6 +396,10 @@ creating or editing tasks and finishing this task; usual role and column rules s
             "\nSilence mode remains mandatory: do not ask. Decide unclear points yourself and \
 record each dispute with \"$KANBAN_CMD\" suggest.",
         );
+    }
+    if role == Role::Executor {
+        let board = Config::new(roots.data_root).load()?;
+        append_primary_agent_contract(&mut prompt, board.agent_role(), board.subagent_model());
     }
     append_project_instructions(roots, &mut prompt);
     if role == Role::Executor {
@@ -626,6 +638,15 @@ fn append_promptmax_run_facts(
             .map(|e| format!(", effort {e}"))
             .unwrap_or_default(),
     );
+    match board.agent_role() {
+        AgentRole::Executor => facts.push_str(
+            "- Primary agent role: Executor (solo). The executor owns implementation, verification, and the final result; do not plan subagent delegation.\n",
+        ),
+        AgentRole::Orchestrator => facts.push_str(&format!(
+            "- Primary agent role: Orchestrator (execution workflow, not the separate DAG `orchestrate` phase). It must investigate first, delegate implementation and an independent review to children, then run its own final checks. Helper model: {}.\n",
+            board.subagent_model().as_str()
+        )),
+    }
     if orch.designer_enabled_for(task) && !task.designed {
         facts.push_str(
             "- A designer bot runs after you and before the executor; it reads your brief and \
@@ -650,7 +671,9 @@ records the implementation plan. Still give the full breakdown: the designer ref
     }
     let effective =
         crate::core::operations::Operations::new(roots.data_root).effective_spawn(task)?;
-    if effective.policy == SpawnPolicy::Forbidden || effective.max_children == 0 {
+    if board.agent_role() == AgentRole::Executor {
+        facts.push_str("- Subagents: not used; the selected Executor role is solo.\n");
+    } else if effective.policy == SpawnPolicy::Forbidden || effective.max_children == 0 {
         facts.push_str("- Subagents: forbidden for this task. Plan the work for a single agent and say so in the brief.\n");
     } else {
         facts.push_str(&format!(
@@ -988,6 +1011,24 @@ monitors, and \"notifications\" die with it, so nothing you launch can re-invoke
 
 /// The column-ownership contract each role is told, and that `move_task`
 /// enforces for designer/reviewer sessions.
+fn append_primary_agent_contract(
+    prompt: &mut String,
+    role: AgentRole,
+    helper_model: SpawnHelperModel,
+) {
+    match role {
+        AgentRole::Executor => prompt.push_str(
+            "\nRole: executor (solo primary agent)\n\
+Workflow: inspect, implement, verify, and finish the task yourself. Do not delegate subagents; the subagent commands are not part of this role.\n",
+        ),
+        AgentRole::Orchestrator => prompt.push_str(&format!(
+            "\nRole: orchestrator (primary execution mode; distinct from the DAG `orchestrate` phase)\n\
+Workflow (mandatory): first delegate a readonly investigation with `\"$KANBAN_CMD\" sub spawn --readonly`, then `sub wait` and read its `sub output`. Delegate implementation work to child agents, merge useful results, and send an independent review child before your own final checks. Use helper model `{}`. Finish only after the children are collected and you have run the final verification yourself.\n",
+            helper_model.as_str()
+        )),
+    }
+}
+
 fn role_column_block(role: Role) -> &'static str {
     match role {
         Role::Executor => {
@@ -1308,6 +1349,10 @@ fn append_spawn_helpers(roots: Roots<'_>, task: &Task, prompt: &mut String) -> R
     use crate::core::config::SpawnPolicy;
     if Role::from_phase(task.run_phase) != Role::Executor {
         return Ok(());
+    }
+    let board = Config::new(roots.data_root).load()?;
+    if board.agent_role() == AgentRole::Executor {
+        return append_legacy_helpers(roots, task, prompt);
     }
     let ops = crate::core::operations::Operations::new(roots.data_root);
     let effective = ops.effective_spawn(task)?;

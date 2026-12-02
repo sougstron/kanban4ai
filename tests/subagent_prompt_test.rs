@@ -89,6 +89,8 @@ fn subagent_prompt_is_short_and_carries_no_board_rules() {
         child.id
     )));
     assert!(prompt.contains(&parent.id));
+    assert!(prompt.contains("Role: subagent"));
+    assert!(prompt.contains("Workflow: investigate the assigned slice"));
     assert!(prompt.contains("foreground"));
     assert!(prompt.contains("Never ask"));
     let without_task = prompt.replace("Find the cache bug", "");
@@ -153,6 +155,8 @@ fn subagent_instructions_reach_only_subagents_and_project_ones_never_do() {
     )
     .unwrap();
     assert!(sub_resume.contains("SUBAGENT-ONLY RULE"));
+    assert!(sub_resume.contains("Role: subagent"));
+    assert!(sub_resume.contains("Workflow: continue the assigned slice"));
     assert!(!sub_resume.contains("PROJECT-WIDE RULE"));
     assert!(!sub_resume.contains("suggest"));
     assert!(!sub_resume.contains("heartbeat"));
@@ -208,6 +212,7 @@ fn global_prompt_text_is_segregated_on_fresh_and_resume_prompts() {
     .unwrap();
     assert!(sub.contains("GLOBAL-SUBAGENT"));
     assert!(!sub.contains("GLOBAL-COMMON"));
+    assert!(sub.find("Role: subagent") < sub.find("GLOBAL-SUBAGENT"));
     let roots =
         kanban4ai::core::project::Roots::same(dir.path()).with_global_file(Some(&global_path));
     let resume = build_resume_prompt(
@@ -220,6 +225,7 @@ fn global_prompt_text_is_segregated_on_fresh_and_resume_prompts() {
     .unwrap();
     assert!(resume.contains("GLOBAL-SUBAGENT"));
     assert!(!resume.contains("GLOBAL-COMMON"));
+    assert!(resume.find("Role: subagent") < resume.find("GLOBAL-SUBAGENT"));
 
     let roots =
         kanban4ai::core::project::Roots::same(dir.path()).with_global_file(Some(&global_path));
