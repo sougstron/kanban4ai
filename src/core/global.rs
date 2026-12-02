@@ -169,6 +169,12 @@ pub struct GlobalConfig {
     /// See [`crate::core::token_costs`].
     #[serde(default, skip_serializing_if = "Mapping::is_empty")]
     pub token_costs: Mapping,
+    /// Machine-wide instructions applied to every non-subagent role.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub instructions: String,
+    /// Machine-wide instructions applied only to subagents.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub subagent_instructions: String,
     #[serde(flatten, default)]
     pub extras: Mapping,
 }

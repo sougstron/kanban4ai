@@ -464,6 +464,7 @@ impl Operations {
             self.work_path(),
             self.project_id.as_deref(),
         )
+        .with_global_file(self.config.global_file())
     }
 
     pub(crate) fn thread_manager(&self) -> Result<ThreadManager> {
@@ -4825,7 +4826,8 @@ impl Operations {
         // Owned so `roots` can borrow the worktree path for its lifetime.
         let worktree = self.task_worktree_path(&task);
         let roots = match &worktree {
-            Some(path) => Roots::new(self.data_root(), path, self.project_id.as_deref()),
+            Some(path) => Roots::new(self.data_root(), path, self.project_id.as_deref())
+                .with_global_file(self.config.global_file()),
             None => self.roots(),
         };
         self.log_launch_step(&roots, &task, session_id, revert);

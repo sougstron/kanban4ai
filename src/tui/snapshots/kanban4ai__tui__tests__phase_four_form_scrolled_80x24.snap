@@ -1,5 +1,6 @@
 ---
 source: src/tui/tests.rs
+assertion_line: 8442
 expression: output
 ---
 ┌ To Do (1) ───────┐┌ In Progress (0) ─┐┌ Review (1) ──────┐┌ Done (0) ────────┐
@@ -11,7 +12,7 @@ expression: output
 │           ││Project default                                     ││           │
 │           ││                                                    ││           │
 │           │└────────────────────────────────────────────────────┘│           │
-│           │┌ Chain to ──────────────────────────────────────────┐│           │
+│           │┌ <> Chain to ───────────────────────────────────────┐│           │
 │           ││/ type to filter                                    ││           │
 │           ││› No chain                                          ││           │
 │           ││  TASK-001 (Question card)                          ││           │

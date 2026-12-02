@@ -5832,6 +5832,12 @@ impl App {
             Theme::normalize_name(config.projects_theme()).to_string(),
         ]);
         modal.follow_hyprland_theme = config.projects_follow_hyprland_theme();
+        *modal.description = super::dialogs::wrapped_description(super::dialogs::lines_or_empty(
+            config.instructions.trim_end(),
+        ));
+        modal.subagent_instructions = Box::new(super::dialogs::wrapped_description(
+            super::dialogs::lines_or_empty(config.subagent_instructions.trim_end()),
+        ));
         let hidden = config.hidden_projects();
         let mut rows: Vec<&ProjectRow> = self.projects.iter().collect();
         rows.sort_by_key(|row| row.display_name.to_lowercase());
@@ -8271,6 +8277,8 @@ impl App {
                     config.set_hidden_limits(&modal.hidden_limit_providers());
                     config.set_backend_order(&modal.backend_order);
                     config.set_hidden_backends(&modal.hidden_backends);
+                    config.instructions = modal.description_text();
+                    config.subagent_instructions = textarea_text(&modal.subagent_instructions);
                     config.set_auto_mode(&auto);
                     config.archive_retention_days = Some(
                         modal
