@@ -10640,15 +10640,18 @@ fn global_settings_projects_tab_hides_and_restores_a_project() {
     };
     assert_eq!(project_rows(&app), 1);
 
-    // Left from Common wraps onto Sync, then Limits, then the Projects tab,
-    // Global Settings only.
+    // Left from Common wraps onto Sync, then the consolidated Global tab.
     app.handle_key(key(KeyCode::Char('s')))
         .expect("open global settings");
     app.handle_key(key(KeyCode::Left)).expect("sync tab");
-    app.handle_key(key(KeyCode::Left)).expect("limits tab");
-    app.handle_key(key(KeyCode::Left)).expect("projects tab");
+    app.handle_key(key(KeyCode::Left)).expect("global tab");
     let modal = app.modal.as_ref().expect("global settings modal");
-    assert_eq!(modal.settings_tab, SettingsTab::Projects);
+    assert_eq!(modal.settings_tab, SettingsTab::Global);
+    app.modal
+        .as_mut()
+        .unwrap()
+        .focus_field(DialogField::ProjectVisibility);
+    let modal = app.modal.as_ref().unwrap();
     assert_eq!(modal.active_field(), DialogField::ProjectVisibility);
     assert!(modal.project_visibility[0].visible);
     app.handle_key(key(KeyCode::Enter))
@@ -10677,8 +10680,11 @@ fn global_settings_projects_tab_hides_and_restores_a_project() {
     // Ticking it again brings the row back.
     app.handle_key(key(KeyCode::Char('s'))).expect("reopen");
     app.handle_key(key(KeyCode::Left)).expect("sync tab");
-    app.handle_key(key(KeyCode::Left)).expect("limits tab");
-    app.handle_key(key(KeyCode::Left)).expect("projects tab");
+    app.handle_key(key(KeyCode::Left)).expect("global tab");
+    app.modal
+        .as_mut()
+        .unwrap()
+        .focus_field(DialogField::ProjectVisibility);
     assert!(!app.modal.as_ref().unwrap().project_visibility[0].visible);
     app.handle_key(key(KeyCode::Enter))
         .expect("step into the list");
@@ -10706,13 +10712,18 @@ fn global_settings_limits_tab_hides_and_restores_a_provider() {
     let _ = std::fs::remove_dir_all(&work);
     let (store_dir, mut app) = projects_app(&work, None);
 
-    // Left from Common wraps onto Sync, then Limits.
+    // Left from Common wraps onto Sync, then the consolidated Global tab.
     app.handle_key(key(KeyCode::Char('s')))
         .expect("open global settings");
     app.handle_key(key(KeyCode::Left)).expect("sync tab");
-    app.handle_key(key(KeyCode::Left)).expect("limits tab");
+    app.handle_key(key(KeyCode::Left)).expect("global tab");
     let modal = app.modal.as_ref().expect("global settings modal");
-    assert_eq!(modal.settings_tab, SettingsTab::Limits);
+    assert_eq!(modal.settings_tab, SettingsTab::Global);
+    app.modal
+        .as_mut()
+        .unwrap()
+        .focus_field(DialogField::LimitsVisibility);
+    let modal = app.modal.as_ref().unwrap();
     assert_eq!(modal.active_field(), DialogField::LimitsVisibility);
     let providers: Vec<&str> = modal
         .limits_visibility
@@ -10772,15 +10783,13 @@ fn global_settings_backends_tab_reorders_backend_pickers() {
     let _ = std::fs::remove_dir_all(&work);
     let (store_dir, mut app) = projects_app(&work, None);
 
-    // Left from Common wraps onto Sync, then Limits, Projects, then Backends.
+    // Left from Common wraps onto Sync, then the consolidated Global tab.
     app.handle_key(key(KeyCode::Char('s')))
         .expect("open global settings");
     app.handle_key(key(KeyCode::Left)).expect("sync tab");
-    app.handle_key(key(KeyCode::Left)).expect("limits tab");
-    app.handle_key(key(KeyCode::Left)).expect("projects tab");
-    app.handle_key(key(KeyCode::Left)).expect("backends tab");
+    app.handle_key(key(KeyCode::Left)).expect("global tab");
     let modal = app.modal.as_ref().expect("global settings modal");
-    assert_eq!(modal.settings_tab, SettingsTab::Backends);
+    assert_eq!(modal.settings_tab, SettingsTab::Global);
     assert_eq!(modal.active_field(), DialogField::BackendOrder);
     let before = modal.backend_order.clone();
     assert!(before.len() >= 2, "{before:?}");
@@ -10827,10 +10836,10 @@ fn global_settings_auto_tab_saves_auto_mode() {
     let _ = std::fs::remove_dir_all(&work);
     let (store_dir, mut app) = projects_app(&work, None);
 
-    // Left from Common wraps onto Sync, Limits, Projects, Backends, then Auto.
+    // Left from Common wraps onto Sync, Global, Prompt, then Auto.
     app.handle_key(key(KeyCode::Char('s')))
         .expect("open global settings");
-    for _ in 0..5 {
+    for _ in 0..4 {
         app.handle_key(key(KeyCode::Left)).expect("previous tab");
     }
     let modal = app.modal.as_ref().expect("global settings modal");
@@ -10945,8 +10954,7 @@ fn hidden_backends_leave_pickers_but_keep_an_existing_selection() {
 #[test]
 fn project_settings_never_show_the_projects_tab() {
     let modal = ModalState::new(Modal::Settings);
-    assert!(!modal.settings_tabs().contains(&SettingsTab::Projects));
-    assert!(!modal.settings_tabs().contains(&SettingsTab::Backends));
+    assert!(!modal.settings_tabs().contains(&SettingsTab::Global));
     assert_eq!(
         SettingsTab::Instructions.next(modal.settings_tabs()),
         SettingsTab::Common

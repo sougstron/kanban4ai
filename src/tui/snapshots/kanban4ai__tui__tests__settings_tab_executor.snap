@@ -1,5 +1,6 @@
 ---
 source: src/tui/tests.rs
+assertion_line: 2366
 expression: "render_at(&mut app, 80, 24)"
 ---
 ┌ To Do (0) ───────┐┌ In Progress (0) ─┐┌ Review (0) ──────┐┌ Done (0) ────────┐
@@ -11,7 +12,7 @@ expression: "render_at(&mut app, 80, 24)"
 │           │──────────────────────────────────────────────────────│           │
 │           │no cheap executor candidates configured               │           │
 │           │ ☐ Inherit executors from global                      │           │
-│           │┌ Executor · Middle 1 ───────────────────────────────┐│           │
+│           │┌ <> Executor · Middle 1 ────────────────────────────┐│           │
 │           ││/ type to filter                                    ││           │
 │           ││› — none —                                          ││           │
 │           ││  opencode/openai/gpt-5.5  5h 1%  7d 2%  (out of quo││           │

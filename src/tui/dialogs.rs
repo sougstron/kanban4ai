@@ -288,12 +288,8 @@ pub enum SettingsTab {
     Executor,
     /// Project Settings only: extra instructions injected into every task.
     Instructions,
-    /// Global Settings only: the order backend pickers list backends in.
-    Backends,
-    /// Global Settings only: which registered projects the list shows.
-    Projects,
-    /// Global Settings only: which providers the limits row shows.
-    Limits,
+    /// Global Settings only: backend order and visibility filters.
+    Global,
     /// Global Settings only: this node, its peers and replication state.
     Sync,
     /// Global Settings only: machine-wide auto mode.
@@ -309,17 +305,16 @@ impl SettingsTab {
         SettingsTab::Instructions,
     ];
 
-    /// The Global Settings strip: every project tab plus Backends, Projects,
-    /// Limits and Sync.
-    pub const GLOBAL: [SettingsTab; 9] = [
+    /// The Global Settings strip: project controls plus global filters,
+    /// prompts and sync.
+    pub const GLOBAL: [SettingsTab; 8] = [
         SettingsTab::Common,
         SettingsTab::Designer,
         SettingsTab::Reviewer,
         SettingsTab::Executor,
         SettingsTab::Auto,
-        SettingsTab::Backends,
-        SettingsTab::Projects,
-        SettingsTab::Limits,
+        SettingsTab::Instructions,
+        SettingsTab::Global,
         SettingsTab::Sync,
     ];
 
@@ -330,9 +325,7 @@ impl SettingsTab {
             SettingsTab::Reviewer => "Reviewer",
             SettingsTab::Executor => "Executor",
             SettingsTab::Instructions => "Prompt",
-            SettingsTab::Backends => "Backends",
-            SettingsTab::Projects => "Projects",
-            SettingsTab::Limits => "Limits",
+            SettingsTab::Global => "Global",
             SettingsTab::Sync => "Sync",
             SettingsTab::Auto => "Auto",
         }
@@ -346,9 +339,7 @@ impl SettingsTab {
             SettingsTab::Reviewer => "Rev",
             SettingsTab::Executor => "Exe",
             SettingsTab::Instructions => "Prm",
-            SettingsTab::Backends => "Bck",
-            SettingsTab::Projects => "Prj",
-            SettingsTab::Limits => "Lim",
+            SettingsTab::Global => "Glo",
             SettingsTab::Sync => "Syn",
             SettingsTab::Auto => "Aut",
         }
@@ -477,25 +468,17 @@ const GLOBAL_SETTINGS_PAGE_COMMON_FIELDS: [DialogField; 23] = [
     DialogField::Cancel,
 ];
 
-/// The Global Settings Backends page: one reorderable list of backends.
-const GLOBAL_SETTINGS_PAGE_BACKENDS_FIELDS: [DialogField; 3] = [
+const GLOBAL_SETTINGS_PAGE_GLOBAL_FIELDS: [DialogField; 5] = [
     DialogField::BackendOrder,
-    DialogField::Confirm,
-    DialogField::Cancel,
-];
-
-/// The Global Settings Projects page: one checklist of every registered
-/// project, ticked when the projects list shows it.
-const GLOBAL_SETTINGS_PAGE_PROJECTS_FIELDS: [DialogField; 3] = [
     DialogField::ProjectVisibility,
+    DialogField::LimitsVisibility,
     DialogField::Confirm,
     DialogField::Cancel,
 ];
 
-/// The Global Settings Limits page: one checklist of every provider, ticked
-/// when the limits row above the status bar shows it.
-const GLOBAL_SETTINGS_PAGE_LIMITS_FIELDS: [DialogField; 3] = [
-    DialogField::LimitsVisibility,
+const GLOBAL_SETTINGS_PAGE_PROMPT_FIELDS: [DialogField; 4] = [
+    DialogField::Description,
+    DialogField::SubagentInstructions,
     DialogField::Confirm,
     DialogField::Cancel,
 ];
@@ -524,12 +507,9 @@ const GLOBAL_SETTINGS_PAGE_SYNC_FIELDS: [DialogField; 3] = [
 /// Global Settings never shows Instructions; it falls back to Common too.
 pub(crate) fn settings_page_fields(tab: SettingsTab) -> &'static [DialogField] {
     match tab {
-        SettingsTab::Common
-        | SettingsTab::Backends
-        | SettingsTab::Projects
-        | SettingsTab::Limits
-        | SettingsTab::Sync
-        | SettingsTab::Auto => &SETTINGS_PAGE_COMMON_FIELDS,
+        SettingsTab::Common | SettingsTab::Global | SettingsTab::Sync | SettingsTab::Auto => {
+            &SETTINGS_PAGE_COMMON_FIELDS
+        }
         SettingsTab::Designer => &SETTINGS_PAGE_DESIGNER_FIELDS,
         SettingsTab::Reviewer => &SETTINGS_PAGE_REVIEWER_FIELDS,
         SettingsTab::Executor => &SETTINGS_PAGE_EXECUTOR_FIELDS,
@@ -540,7 +520,9 @@ pub(crate) fn settings_page_fields(tab: SettingsTab) -> &'static [DialogField] {
 /// The Global Settings page of one tab, buttons included.
 pub(crate) fn global_settings_page_fields(tab: SettingsTab) -> &'static [DialogField] {
     match tab {
-        SettingsTab::Common | SettingsTab::Instructions => &GLOBAL_SETTINGS_PAGE_COMMON_FIELDS,
+        SettingsTab::Instructions => &GLOBAL_SETTINGS_PAGE_PROMPT_FIELDS,
+        SettingsTab::Global => &GLOBAL_SETTINGS_PAGE_GLOBAL_FIELDS,
+        SettingsTab::Common => &GLOBAL_SETTINGS_PAGE_COMMON_FIELDS,
         SettingsTab::Designer => &SETTINGS_PAGE_DESIGNER_FIELDS[1..],
         SettingsTab::Reviewer => &SETTINGS_PAGE_REVIEWER_FIELDS[1..],
         SettingsTab::Executor => &[
@@ -558,9 +540,6 @@ pub(crate) fn global_settings_page_fields(tab: SettingsTab) -> &'static [DialogF
             DialogField::Confirm,
             DialogField::Cancel,
         ],
-        SettingsTab::Backends => &GLOBAL_SETTINGS_PAGE_BACKENDS_FIELDS,
-        SettingsTab::Projects => &GLOBAL_SETTINGS_PAGE_PROJECTS_FIELDS,
-        SettingsTab::Limits => &GLOBAL_SETTINGS_PAGE_LIMITS_FIELDS,
         SettingsTab::Sync => &GLOBAL_SETTINGS_PAGE_SYNC_FIELDS,
         SettingsTab::Auto => &GLOBAL_SETTINGS_PAGE_AUTO_FIELDS,
     }
@@ -627,9 +606,9 @@ pub(crate) fn tab_for_field(field: DialogField) -> Option<SettingsTab> {
         DialogField::Description | DialogField::SubagentInstructions => {
             Some(SettingsTab::Instructions)
         }
-        DialogField::BackendOrder => Some(SettingsTab::Backends),
-        DialogField::ProjectVisibility => Some(SettingsTab::Projects),
-        DialogField::LimitsVisibility => Some(SettingsTab::Limits),
+        DialogField::BackendOrder
+        | DialogField::ProjectVisibility
+        | DialogField::LimitsVisibility => Some(SettingsTab::Global),
         DialogField::SyncPanel => Some(SettingsTab::Sync),
         DialogField::AutoModeEnabled
         | DialogField::AutoModeArbiter
@@ -5138,7 +5117,11 @@ fn render_selector_field(
             app,
             &modal.subagent_instructions,
             area,
-            "Instructions for subagents only (instructions/subagent.md)",
+            if matches!(modal.modal, Modal::GlobalSettings) {
+                "Global instructions for subagents only"
+            } else {
+                "Instructions for subagents only (instructions/subagent.md)"
+            },
             modal.active_field() == field,
             app.is_hovered(HitAction::ModalField(field)),
         ),
@@ -6362,7 +6345,7 @@ fn render_select_filtered(
     let coloured = highlight_coloured(focused);
     let block = inside_border(
         Block::default()
-            .title(format!(" {title} "))
+            .title(format!(" <> {title} "))
             .borders(Borders::ALL)
             .border_style(Style::default().fg(border)),
         focused,
@@ -6833,7 +6816,7 @@ fn render_project_visibility(frame: &mut Frame<'_>, app: &App, modal: &ModalStat
     let focused = modal.active_field() == field;
     let block = inside_border(
         Block::default()
-            .title(" Show in projects list (Space toggles) ")
+            .title(" <> Show in projects list (Space toggles) ")
             .borders(Borders::ALL)
             .border_style(Style::default().fg(select_border(app, active, false))),
         focused,
@@ -6868,7 +6851,7 @@ fn render_limits_visibility(frame: &mut Frame<'_>, app: &App, modal: &ModalState
     let focused = modal.active_field() == field;
     let block = inside_border(
         Block::default()
-            .title(" Show in limits row (Space toggles) ")
+            .title(" <> Show in limits row (Space toggles) ")
             .borders(Borders::ALL)
             .border_style(Style::default().fg(select_border(app, active, false))),
         focused,
@@ -6918,7 +6901,7 @@ fn render_backend_order(frame: &mut Frame<'_>, app: &App, modal: &ModalState, ar
     let focused = modal.active_field() == field;
     let block = inside_border(
         Block::default()
-            .title(" Space shows/hides · Shift+↑/↓ or K/J moves ")
+            .title(" <> Space shows/hides · Shift+↑/↓ or K/J moves ")
             .borders(Borders::ALL)
             .border_style(Style::default().fg(select_border(app, active, false))),
         focused,
@@ -7017,6 +7000,8 @@ fn render_description_textarea(
     // Project settings reuse the textarea for the board's agent instructions.
     let title = if matches!(modal.modal, Modal::Settings) {
         " Instructions for every task (Enter newline) "
+    } else if matches!(modal.modal, Modal::GlobalSettings) {
+        " Global instructions for every task (Enter newline) "
     } else {
         " Description (Ctrl+V paste, Enter newline) "
     };

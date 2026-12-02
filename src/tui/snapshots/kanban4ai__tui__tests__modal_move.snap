@@ -1,5 +1,6 @@
 ---
 source: src/tui/tests.rs
+assertion_line: 1241
 expression: render_snapshot(&mut app)
 ---
 ┌ To Do (1) ───────────┐┌ In Progress (0) ─────┐┌ Review (1) ──────────┐┌ Done (0) ── ▸ Kanban ┐
@@ -9,7 +10,7 @@ expression: render_snapshot(&mut app)
 ││☑ interactiv┌ Move task ───────────────────────────────────────────────────────┐             │
 │└────────────│Move TASK-001 to status id:                                       │             │
 │             │                                                                  │             │
-│             │┌ Status ────────────────────────────────────────────────────────┐│             │
+│             │┌ <> Status ─────────────────────────────────────────────────────┐│             │
 │             ││› To Do (todo)                                                  ││             │
 │             ││  In Progress (in_progress)                                     ││             │
 │             ││  Review (review)                                               ││             │
