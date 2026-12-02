@@ -1,3 +1,11 @@
+# kanban4ai 0.8.31
+
+Notes are from the reviewed diff since 0.8.30. There were no `.changes/` logs.
+
+- **Dialogs stay inside the TUI stack budget.** Modal state is moved by value through the TUI. Its text fields and agent pickers are now heap-allocated, and a test refuses a `ModalState` larger than 4096 bytes. Inline fields of that size overflowed the 2 MiB debug-test stack (TASK-605/606).
+
+Board files stay loadable by 0.8.30. No new task fields, config keys, or command output changes. Store format is still 5. Sync protocol is still 3. Journal records are unchanged.
+
 # kanban4ai 0.8.30
 
 Notes are from the reviewed diff since 0.8.29. There were no `.changes/` logs.
