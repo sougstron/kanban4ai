@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::fmt;
 use std::str::FromStr;
 
@@ -448,6 +448,9 @@ pub struct Task {
     pub orchestrated: bool,
     #[serde(default)]
     pub review_edits: String,
+    /// Local review marks keyed by path, each for a specific diff fingerprint.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub viewed_files: BTreeMap<String, String>,
     /// Automatic relaunches consumed after clean agent exits that left the
     /// task In Progress without `done`/`ask`/`waiting`. Reset whenever a
     /// human (re)starts the task. Omitted from frontmatter while zero so
@@ -691,6 +694,7 @@ impl Task {
             roster_index: 0,
             orchestrated: false,
             review_edits: String::new(),
+            viewed_files: BTreeMap::new(),
             auto_resumes: 0,
             review_unseen: false,
             run_phase: None,

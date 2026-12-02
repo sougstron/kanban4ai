@@ -223,6 +223,36 @@ fn run<S: AsRef<OsStr>>(dir: &Path, args: &[S], index: Option<&Path>) -> Result<
     Ok(cmd.output()?)
 }
 
+/// Keep full object names for binary changes and raw metadata for changes
+/// whose patch omits the index line, such as a pure rename or chmod.
+pub(crate) fn review_diff(dir: &Path, args: &[&str]) -> Option<String> {
+    let mut command = vec![
+        "-c",
+        "core.quotePath=true",
+        "diff",
+        "--raw",
+        "--patch",
+        "--full-index",
+        "--abbrev=64",
+        "--find-renames",
+        "--no-color",
+        "--no-ext-diff",
+        "--no-textconv",
+        "--no-relative",
+        "--src-prefix=a/",
+        "--dst-prefix=b/",
+        "--ignore-submodules=none",
+        "--submodule=short",
+        "--unified=3",
+    ];
+    command.extend_from_slice(args);
+    let output = run(dir, &command, None).ok()?;
+    // A no-index comparison exits 1 when the files differ.
+    let ok = output.status.success()
+        || (args.first() == Some(&"--no-index") && output.status.code() == Some(1));
+    ok.then(|| String::from_utf8_lossy(&output.stdout).into_owned())
+}
+
 /// Convert a failed git invocation into an `Invalid` error carrying stderr.
 fn require(out: Output, what: &str) -> Result<Output> {
     if out.status.success() {

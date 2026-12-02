@@ -580,12 +580,7 @@ fn parse_entry(rel: &str, bytes: &[u8]) -> Result<()> {
 }
 
 fn parse_task(content: &str) -> std::result::Result<(), String> {
-    let mut parts = content.splitn(3, "---");
-    let (head, front, _) = match (parts.next(), parts.next(), parts.next()) {
-        (Some(head), Some(front), Some(body)) if head.trim().is_empty() => (head, front, body),
-        _ => return Err("invalid task file".into()),
-    };
-    let _ = head;
+    let (front, _) = storage::split_task_file(content).ok_or("invalid task file")?;
     serde_yaml_ng::from_str::<super::models::Task>(front).map_err(|err| err.to_string())?;
     Ok(())
 }
@@ -2596,7 +2591,13 @@ mod tests {
         fs::write(fix.data_root.join(".kanban/assets/foo.csv"), b"a,b\n").unwrap();
         arm(&fix.store);
         let storage = storage::Storage::new(&fix.data_root);
-        let task = storage.create_task(NewTask::titled("kept")).unwrap();
+        let mut task = storage.create_task(NewTask::titled("kept")).unwrap();
+        {
+            let _guard = storage.lock().unwrap();
+            task.viewed_files
+                .insert("src/old---name.rs".into(), "fingerprint".into());
+            storage.save_task(&task).unwrap();
+        }
         let spool = fix.store.join("sync/hub/spool/in-flight.ndjson");
         fs::create_dir_all(spool.parent().unwrap()).unwrap();
         fs::write(&spool, b"unfinished snapshot\n").unwrap();

@@ -25,6 +25,23 @@ use crate::core::models::{Task, TaskStatus};
 use crate::core::thread::ThreadManager;
 use crate::core::timefmt;
 
+/// Split a task document on delimiter lines. Field values can contain `---`.
+pub(crate) fn split_task_file(content: &str) -> Option<(&str, &str)> {
+    let (opening, content) = content.trim_start().split_once('\n')?;
+    if opening.trim_end() != "---" {
+        return None;
+    }
+    let mut offset = 0;
+    for line in content.split_inclusive('\n') {
+        let next = offset + line.len();
+        if line.trim_end() == "---" {
+            return Some((&content[..offset], &content[next..]));
+        }
+        offset = next;
+    }
+    None
+}
+
 /// Atomically replace `path` with `content` (temp file + rename).
 pub fn atomic_write_text(path: &Path, content: &str) -> Result<()> {
     if crate::core::sync::capture(path, Some(content))? {
@@ -305,13 +322,8 @@ impl Storage {
 
     pub fn parse_task_file(&self, filepath: &Path) -> Result<Task> {
         let content = fs::read_to_string(filepath)?;
-        let mut parts = content.splitn(3, "---");
-        let (_, frontmatter, body) = match (parts.next(), parts.next(), parts.next()) {
-            (Some(head), Some(frontmatter), Some(body)) if head.trim().is_empty() => {
-                (head, frontmatter, body)
-            }
-            _ => return Err(KanbanError::InvalidTaskFile(filepath.to_path_buf())),
-        };
+        let (frontmatter, body) = split_task_file(&content)
+            .ok_or_else(|| KanbanError::InvalidTaskFile(filepath.to_path_buf()))?;
         let mut task: Task = serde_yaml_ng::from_str(frontmatter)?;
         task.description = body.trim().to_string();
         Ok(task)

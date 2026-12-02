@@ -565,6 +565,7 @@ impl Operations {
         copied.context_size = 0;
         copied.auto_resumes = 0;
         copied.review_unseen = false;
+        copied.viewed_files.clear();
         copied.run_phase = None;
         copied.run_failure = None;
         copied.crash_restarts = 0;
@@ -1873,8 +1874,11 @@ impl Operations {
                     });
                 }
 
-                self.save_diff_snapshot(&task)?;
+                let marks_changed = self.save_diff_snapshot(&mut task)?;
                 if !duplicate && self.should_start_bot_review(&task)? {
+                    if marks_changed {
+                        self.storage.save_task(&task)?;
+                    }
                     drop(_guard);
                     return self.start_bot_review(task_id, session_id);
                 }
@@ -1887,7 +1891,7 @@ impl Operations {
             } else {
                 if is_agent {
                     self.require_current_agent_session(&task, session_id)?;
-                    self.save_diff_snapshot(&task)?;
+                    self.save_diff_snapshot(&mut task)?;
                 }
                 let Some(done) = self.move_task_to_done(&task)? else {
                     return Ok(None);
@@ -2773,7 +2777,7 @@ impl Operations {
         ))
     }
 
-    fn save_diff_snapshot(&self, task: &Task) -> Result<()> {
+    fn save_diff_snapshot(&self, task: &mut Task) -> Result<bool> {
         let patch = if let (Some(base), Some(dir)) =
             (task.base_commit.as_deref(), self.task_worktree_path(task))
             && dir.is_dir()
@@ -2782,7 +2786,7 @@ impl Operations {
             let repo = crate::core::vcs::detect(&dir)
                 .ok_or_else(|| KanbanError::Invalid("missing task repository".into()))?;
             let tree = repo.snapshot_tree(base)?;
-            let mut patch = task_diff::git_diff(&dir, &[base, tree.as_str(), "--"])
+            let mut patch = vcs::review_diff(&dir, &[base, tree.as_str(), "--"])
                 .ok_or_else(|| KanbanError::Invalid("could not capture task diff".into()))?;
             patch.push_str(&task_diff::external_patch(&self.external_dir(&task.id)));
             patch
@@ -2793,22 +2797,111 @@ impl Operations {
         };
         let path = self.diff_snapshot_path(task);
         std::fs::create_dir_all(path.parent().expect("snapshot directory"))?;
-        atomic_write_text(&path, &patch)
+        atomic_write_text(&path, &patch)?;
+        let marks = task.viewed_files.len();
+        if marks != 0 {
+            task.viewed_files = task_diff::parse(task_diff::DiffSource::Snapshot, &patch)
+                .files
+                .into_iter()
+                .filter_map(|file| {
+                    let fingerprint = file.fingerprint?;
+                    (task.viewed_files.get(&file.path) == Some(&fingerprint))
+                        .then_some((file.path, fingerprint))
+                })
+                .collect();
+        }
+        Ok(task.viewed_files.len() != marks)
     }
 
     /// Submitted work uses its saved patch. Older tasks and active executors
     /// use the available worktree, branch, landing commit or file backups.
     pub fn task_diff(&self, task: &Task) -> Option<task_diff::TaskDiff> {
-        if (matches!(
+        let (source, patch) = if (matches!(
             task.status,
             TaskStatus::Review | TaskStatus::Done | TaskStatus::Archive
         ) || task.run_phase == Some(RunPhase::Review))
             && let Ok(patch) = std::fs::read_to_string(self.diff_snapshot_path(task))
         {
-            return Some(task_diff::parse(task_diff::DiffSource::Snapshot, &patch));
+            (task_diff::DiffSource::Snapshot, patch)
+        } else {
+            self.live_task_patch(task)?
+        };
+        let mut diff = task_diff::parse(source, &patch);
+        for file in &mut diff.files {
+            file.viewed = file
+                .fingerprint
+                .as_ref()
+                .is_some_and(|fingerprint| task.viewed_files.get(&file.path) == Some(fingerprint));
         }
-        self.live_task_patch(task)
-            .map(|(source, patch)| task_diff::parse(source, &patch))
+        Some(diff)
+    }
+
+    /// Save a local mark for the file revision the reviewer actually opened.
+    pub fn set_file_viewed(
+        &self,
+        task_id: &str,
+        path: &str,
+        fingerprint: &str,
+        viewed: bool,
+    ) -> Result<Option<Task>> {
+        if path.is_empty() || path.contains('\0') || fingerprint.is_empty() {
+            return Err(KanbanError::Invalid(
+                "Missing file path or diff fingerprint".into(),
+            ));
+        }
+        let review_only =
+            || KanbanError::Permission("Files can be marked Viewed only in Review".into());
+        let stale = || {
+            KanbanError::Invalid("The file diff changed. Refresh it before marking Viewed.".into())
+        };
+        let before = if viewed {
+            let Some(task) = self.storage.load_task(task_id)? else {
+                return Ok(None);
+            };
+            if task.status != TaskStatus::Review {
+                return Err(review_only());
+            }
+            if !self.task_diff(&task).is_some_and(|diff| {
+                diff.files.iter().any(|file| {
+                    file.path == path && file.fingerprint.as_deref() == Some(fingerprint)
+                })
+            }) {
+                return Err(stale());
+            }
+            Some(task)
+        } else {
+            None
+        };
+        let _guard = self.storage.lock()?;
+        let Some(mut task) = self.storage.load_task(task_id)? else {
+            return Ok(None);
+        };
+        if task.status != TaskStatus::Review {
+            return Err(review_only());
+        }
+        let current = task.viewed_files.get(path).map(String::as_str);
+        if let Some(before) = before {
+            if task.created_at != before.created_at
+                || task.completed_at != before.completed_at
+                || task.updated_at != before.updated_at
+                || (current != Some(fingerprint)
+                    && task.viewed_files.get(path) != before.viewed_files.get(path))
+            {
+                return Err(stale());
+            }
+            if current == Some(fingerprint) {
+                return Ok(Some(task));
+            }
+            task.viewed_files
+                .insert(path.to_owned(), fingerprint.to_owned());
+        } else if current == Some(fingerprint) {
+            task.viewed_files.remove(path);
+        } else {
+            return Ok(Some(task));
+        }
+        // A machine-local mark does not change the replicated task timestamp.
+        self.storage.save_task(&task)?;
+        Ok(Some(task))
     }
 
     /// The project's diff (see [`Self::project_task_patch`]) followed by the
@@ -2847,18 +2940,18 @@ impl Operations {
     }
 
     fn project_task_patch(&self, task: &Task) -> Option<(task_diff::DiffSource, String)> {
-        use task_diff::{DiffSource, git_diff};
+        use task_diff::DiffSource;
         if let Some(base) = task.base_commit.as_deref() {
             if let Some(rel) = task.worktree.as_deref() {
                 let dir = self.storage.worktrees_dir.join(rel);
                 if dir.is_dir()
-                    && let Some(patch) = git_diff(&dir, &[base, "--"])
+                    && let Some(patch) = vcs::review_diff(&dir, &[base, "--"])
                 {
                     return Some((DiffSource::Worktree, patch));
                 }
             }
             if let Some(branch) = task.branch.as_deref()
-                && let Some(patch) = git_diff(self.work_path(), &[base, branch, "--"])
+                && let Some(patch) = vcs::review_diff(self.work_path(), &[base, branch, "--"])
             {
                 return Some((DiffSource::Branch, patch));
             }
@@ -2872,7 +2965,8 @@ impl Operations {
                 .map(|output| String::from_utf8_lossy(&output.stdout).trim().to_string())
                 .filter(|sha| !sha.is_empty());
             if let Some(sha) = land
-                && let Some(patch) = git_diff(self.work_path(), &[&format!("{sha}^1"), &sha, "--"])
+                && let Some(patch) =
+                    vcs::review_diff(self.work_path(), &[&format!("{sha}^1"), &sha, "--"])
             {
                 return Some((DiffSource::Landed, patch));
             }
@@ -7038,6 +7132,25 @@ pub(crate) fn safe_session_component(value: &str) -> String {
     } else {
         safe
     }
+}
+
+/// Add a file or line reference to the existing review feedback buffer.
+pub fn format_file_review_edit(path: &str, line: Option<usize>, text: &str) -> Result<String> {
+    let text = text.trim();
+    if path.is_empty() || path.contains('\0') || line == Some(0) || text.is_empty() {
+        return Err(KanbanError::Invalid(
+            "A file review edit needs a path, comment and valid line number (if supplied)".into(),
+        ));
+    }
+    let path = if path.chars().any(char::is_control) {
+        path.escape_debug().to_string()
+    } else {
+        path.to_owned()
+    };
+    Ok(match line {
+        Some(line) => format!("{path}:{line}: {text}"),
+        None => format!("{path}: {text}"),
+    })
 }
 
 pub fn sort_tasks(tasks: &mut [Task], by: &str, order: &str) {
