@@ -664,13 +664,15 @@ subagents:
   max_running_total: 6         # every subagent on the board (machine guard)
   max_children: 4              # per parent; follows Inherit limits; absent → spawn.max_children
   max_depth: 1                 # 1: a subagent cannot spawn subagents
-  stall_timeout: 7200          # seconds without transcript/log progress → failed
+  stall_timeout: 7200          # seconds without real transcript progress → failed
   context_budget_chars: 4000   # cap of `sub spawn --context` excerpts in the prompt
 ```
 
 Subagents ignore the board queue caps (`max_running_total`,
 `max_running_per_*`) entirely; these are their only limits. Caps and
-`stall_timeout` must be positive.
+`stall_timeout` must be positive. Heartbeats and backend compaction events do
+not count as progress; an empty Omo assistant reply is treated as a completed
+run and failed immediately when it did not call `sub done`.
 
 `orchestration.spawn` is **deprecated** but still read: `policy` and
 `helper_model` decide whether and on which model subagents run,

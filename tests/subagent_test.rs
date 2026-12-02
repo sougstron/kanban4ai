@@ -19,6 +19,7 @@ use kanban4ai::core::thread::ThreadManager;
 use std::fs;
 use std::path::Path;
 use std::process::{Command, Stdio};
+use std::thread;
 
 fn orchestration(ops: &Operations, key: &str, yaml: &str) {
     let mut cfg = ops.config.load_raw().unwrap();
@@ -160,6 +161,86 @@ fn trigger_wait_ignores_time_and_wakes_exactly_once() {
 }
 
 #[test]
+fn simultaneous_sibling_exits_fail_both_and_wake_parent_once() {
+    let (dir, ops, _recorder) = common::ops_with_recorder(true);
+    let parent = parent(&ops);
+    let a = spawn(&ops, &parent, "A");
+    let b = spawn(&ops, &parent, "B");
+    parent_waits(&ops, &parent);
+    let parent_session = load(&ops, &parent.id).session.unwrap();
+    let root = dir.path().to_path_buf();
+    let ids = [
+        (a.id.clone(), a.session.clone().unwrap()),
+        (b.id.clone(), b.session.clone().unwrap()),
+    ];
+
+    let threads: Vec<_> = ids
+        .into_iter()
+        .map(|(task_id, session_id)| {
+            let root = root.clone();
+            thread::spawn(move || {
+                Operations::with_launcher(&root, Box::new(RecordingLauncher::new()))
+                    .reconcile_agent_exit(&task_id, &session_id, 0)
+                    .unwrap()
+            })
+        })
+        .collect();
+    let outcomes: Vec<_> = threads
+        .into_iter()
+        .map(|thread| thread.join().unwrap())
+        .collect();
+    assert!(
+        outcomes
+            .iter()
+            .all(|outcome| matches!(outcome, AgentExitOutcome::ResumeExhausted))
+    );
+    assert_eq!(load(&ops, &a.id).sub_state, Some(SubState::Failed));
+    assert_eq!(load(&ops, &b.id).sub_state, Some(SubState::Failed));
+    let woken = load(&ops, &parent.id).session.unwrap();
+    assert_ne!(woken, parent_session);
+    ops.wake_subagent_waits().unwrap();
+    assert_eq!(
+        load(&ops, &parent.id).session.as_deref(),
+        Some(woken.as_str())
+    );
+}
+
+#[test]
+fn check_sessions_repairs_preclosed_running_subagent() {
+    let (dir, ops, recorder) = common::ops_with_recorder(true);
+    let parent = parent(&ops);
+    let child = spawn(&ops, &parent, "Already closed");
+    parent_waits(&ops, &parent);
+    let session_id = child.session.clone().unwrap();
+    let sessions = SessionManager::new(dir.path());
+    sessions.close_session(&session_id).unwrap();
+    let mut row = sessions.load_session(&session_id).unwrap();
+    row.ended_at = Some(kanban4ai::core::timefmt::now() - chrono::Duration::seconds(120));
+    sessions.save_session(&row).unwrap();
+
+    ops.pump_subagents().unwrap();
+
+    assert_eq!(load(&ops, &child.id).sub_state, Some(SubState::Failed));
+    assert_eq!(launches(&recorder, &parent.id), 2);
+}
+
+#[test]
+fn check_sessions_repairs_sessionless_running_subagent() {
+    let (_dir, ops, recorder) = common::ops_with_recorder(true);
+    let parent = parent(&ops);
+    let child = spawn(&ops, &parent, "Legacy sessionless");
+    parent_waits(&ops, &parent);
+    let mut stored = load(&ops, &child.id);
+    stored.session = None;
+    ops.storage.save_task(&stored).unwrap();
+
+    ops.pump_subagents().unwrap();
+
+    assert_eq!(load(&ops, &child.id).sub_state, Some(SubState::Failed));
+    assert_eq!(launches(&recorder, &parent.id), 2);
+}
+
+#[test]
 fn subagents_bypass_board_caps_and_queue_fifo_per_parent() {
     let (_dir, ops, recorder) = common::ops_with_recorder(true);
     let mut cfg = ops.config.load_raw().unwrap();
@@ -294,6 +375,69 @@ fn stall_watchdog_fails_a_silent_subagent() {
     let failed = load(&ops, &child.id);
     assert_eq!(failed.sub_state, Some(SubState::Failed));
     assert!(failed.sub_reason.unwrap().contains("stalled"));
+}
+
+#[test]
+fn empty_omo_reply_fails_the_subagent_and_wakes_parent() {
+    let (dir, ops, recorder) = common::ops_with_recorder(true);
+    let parent = parent(&ops);
+    let mut child = spawn(&ops, &parent, "Empty Omo reply");
+    child.agent_backend = Some("omo".into());
+    ops.storage.save_task(&child).unwrap();
+    parent_waits(&ops, &parent);
+    let transcript = dir.path().join(".kanban/logs").join(format!(
+        "{}.transcript.jsonl",
+        child.session.as_deref().unwrap()
+    ));
+    fs::write(
+        transcript,
+        r#"{"type":"message_end","message":{"role":"assistant","content":[]}}
+{"type":"compaction_end"}
+"#,
+    )
+    .unwrap();
+    let before = launches(&recorder, &parent.id);
+    ops.pump_subagents().unwrap();
+    assert_eq!(load(&ops, &child.id).sub_state, Some(SubState::Failed));
+    assert!(
+        load(&ops, &child.id)
+            .sub_reason
+            .unwrap()
+            .contains("completed")
+    );
+    assert_eq!(launches(&recorder, &parent.id), before + 1);
+}
+
+#[test]
+fn compaction_noise_does_not_extend_the_subagent_watchdog() {
+    let (dir, ops, _) = common::ops_with_recorder(true);
+    orchestration(&ops, "subagents", "stall_timeout: 1");
+    let parent = parent(&ops);
+    let mut child = spawn(&ops, &parent, "Compaction loop");
+    child.agent_backend = Some("omo".into());
+    ops.storage.save_task(&child).unwrap();
+    let mgr = SessionManager::new(dir.path());
+    let mut session = mgr.load_session(child.session.as_deref().unwrap()).unwrap();
+    session.started_at -= chrono::Duration::seconds(30);
+    mgr.save_session(&session).unwrap();
+    let transcript = dir.path().join(".kanban/logs").join(format!(
+        "{}.transcript.jsonl",
+        child.session.as_deref().unwrap()
+    ));
+    fs::write(
+        transcript,
+        r#"{"type":"compaction_end"}
+"#,
+    )
+    .unwrap();
+    ops.pump_subagents().unwrap();
+    assert_eq!(load(&ops, &child.id).sub_state, Some(SubState::Failed));
+    assert!(
+        load(&ops, &child.id)
+            .sub_reason
+            .unwrap()
+            .contains("stalled")
+    );
 }
 
 #[test]

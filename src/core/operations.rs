@@ -6006,11 +6006,10 @@ impl Operations {
 
     /// Reconcile an exited agent process (called by the launch wrapper).
     ///
-    /// A clean exit that leaves the task In Progress with no `done`, no open
-    /// question, and no declared wait is an unfinished run — typically an
-    /// agent that ended its reply expecting a background notification that
-    /// can never arrive. Such tasks are auto-resumed on a fresh session,
-    /// bounded by the `max_auto_resumes` threshold.
+    /// A clean exit that leaves a board task In Progress with no `done`, no
+    /// open question, and no declared wait is auto-resumed. Subagents take a
+    /// terminal failure path instead: their parent must be told promptly that
+    /// the child ended without `sub done`.
     ///
     /// Wraps [`Self::reconcile_agent_exit_inner`] with a single `AgentStep`
     /// audit post, skipped only when `session_id` never belonged to
@@ -6433,14 +6432,44 @@ impl Operations {
                         .load_task(task_id)?
                         .is_some_and(|t| t.is_subagent())
                     {
-                        let _ = self.fail_subagent(task_id, &format!("{cause}; not retryable"));
+                        let _ = self.fail_subagent_for_session(
+                            task_id,
+                            session_id,
+                            &format!("{cause}; not retryable"),
+                        );
                     }
                 }
                 CrashRestart::Backoff => {
-                    let _ = self.schedule_crash_restart(task_id, &cause);
+                    let _ = if self
+                        .storage
+                        .load_task(task_id)?
+                        .is_some_and(|t| t.is_subagent())
+                    {
+                        self.schedule_subagent_restart_for_session(
+                            task_id,
+                            Some(session_id),
+                            None,
+                            &cause,
+                        )
+                    } else {
+                        self.schedule_crash_restart(task_id, &cause)
+                    };
                 }
                 CrashRestart::After(at) => {
-                    let _ = self.schedule_crash_restart_at(task_id, Some(at), &cause);
+                    let _ = if self
+                        .storage
+                        .load_task(task_id)?
+                        .is_some_and(|t| t.is_subagent())
+                    {
+                        self.schedule_subagent_restart_for_session(
+                            task_id,
+                            Some(session_id),
+                            Some(at),
+                            &cause,
+                        )
+                    } else {
+                        self.schedule_crash_restart_at(task_id, Some(at), &cause)
+                    };
                 }
             }
             return Ok(AgentExitOutcome::Crashed);
@@ -6468,7 +6497,11 @@ impl Operations {
             // The agent declared `kanban fail`: resuming would only repeat it.
             session_mgr.crash_session(session_id)?;
             if task.is_subagent() {
-                self.fail_subagent(&task.id, "agent declared failure (see its thread)")?;
+                self.fail_subagent_for_session(
+                    &task.id,
+                    session_id,
+                    "agent declared failure (see its thread)",
+                )?;
             } else if let Ok(notifier) = self.notifier() {
                 notifier.stranded(
                     &task.id,
@@ -6484,6 +6517,16 @@ impl Operations {
             session_mgr.close_session(session_id)?;
             return Ok(AgentExitOutcome::Closed);
         }
+        if task.is_subagent() {
+            let failed = self
+                .fail_subagent_for_session(&task.id, session_id, "agent exited without sub done")?
+                .is_some();
+            return Ok(if failed {
+                AgentExitOutcome::ResumeExhausted
+            } else {
+                AgentExitOutcome::Closed
+            });
+        }
         if !self.auto_launch_enabled()? {
             session_mgr.close_session(session_id)?;
             return Ok(AgentExitOutcome::Closed);
@@ -6493,8 +6536,9 @@ impl Operations {
         if i64::from(task.auto_resumes) >= max_resumes {
             session_mgr.crash_session(session_id)?;
             if task.is_subagent() {
-                self.fail_subagent(
+                self.fail_subagent_for_session(
                     &task.id,
+                    session_id,
                     &format!("exited without sub done {max_resumes} times in a row"),
                 )?;
                 return Ok(AgentExitOutcome::ResumeExhausted);

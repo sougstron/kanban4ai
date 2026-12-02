@@ -17,6 +17,33 @@ use std::path::{Path, PathBuf};
 
 use serde_json::Value;
 
+/// What the newest backend event says about a run. Compaction and heartbeat
+/// output is deliberately not progress: it can continue after an empty Omo
+/// reply while the provider is already finished.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TranscriptState {
+    Complete,
+    Progress,
+    Noise,
+    Unknown,
+}
+
+pub fn transcript_state(path: &Path, backend: &str) -> TranscriptState {
+    transcript_watchdog(path, backend).0
+}
+
+/// Incrementally classify a transcript and return the last meaningful event.
+/// Compaction output never advances the timestamp, even when it is newer on disk.
+pub fn transcript_watchdog(
+    path: &Path,
+    backend: &str,
+) -> (TranscriptState, Option<chrono::NaiveDateTime>) {
+    let Some(found) = TranscriptCache::read_watchdog(path, Dialect::of(backend)) else {
+        return (TranscriptState::Unknown, None);
+    };
+    found
+}
+
 use crate::core::provenance::{
     claude_tool_summary, codex_tool_summary, opencode_tool_summary, pi_tool_summary,
 };
@@ -177,17 +204,27 @@ struct CachedTranscript {
     /// The file's bytes right before `offset` (up to [`TAIL_PROBE`]).
     tail: Vec<u8>,
     parser: Parser,
+    state: TranscriptState,
+    last_progress: Option<chrono::NaiveDateTime>,
     used: std::time::Instant,
 }
 
 impl TranscriptCache {
-    fn read(path: &Path, dialect: Dialect) -> Option<SessionProgress> {
+    fn cache() -> &'static std::sync::Mutex<HashMap<PathBuf, CachedTranscript>> {
         use std::sync::{Mutex, OnceLock};
         static CACHE: OnceLock<Mutex<HashMap<PathBuf, CachedTranscript>>> = OnceLock::new();
+        CACHE.get_or_init(Default::default)
+    }
+
+    fn read(path: &Path, dialect: Dialect) -> Option<SessionProgress> {
         let mut file = File::open(path).ok()?;
-        let len = file.metadata().ok()?.len();
-        let mut cache = CACHE
-            .get_or_init(Default::default)
+        let metadata = file.metadata().ok()?;
+        let len = metadata.len();
+        let modified = metadata
+            .modified()
+            .ok()
+            .map(|time| chrono::DateTime::<chrono::Local>::from(time).naive_local());
+        let mut cache = Self::cache()
             .lock()
             .unwrap_or_else(|poison| poison.into_inner());
         cache.retain(|cached, entry| cached == path || entry.used.elapsed() < TRANSCRIPT_IDLE);
@@ -202,6 +239,8 @@ impl TranscriptCache {
                     offset: 0,
                     tail: Vec::new(),
                     parser: Parser::new(dialect),
+                    state: TranscriptState::Unknown,
+                    last_progress: None,
                     used: std::time::Instant::now(),
                 },
             );
@@ -217,6 +256,7 @@ impl TranscriptCache {
             .map_or(0, |index| index + 1);
         for line in fresh[..complete].split(|byte| *byte == b'\n') {
             entry.parser.feed_line(line);
+            observe_watchdog(line, dialect, entry, modified);
         }
         if complete > 0 {
             entry.offset += complete as u64;
@@ -237,6 +277,93 @@ impl TranscriptCache {
             Some(parser.snapshot())
         }
     }
+
+    fn read_watchdog(
+        path: &Path,
+        dialect: Dialect,
+    ) -> Option<(TranscriptState, Option<chrono::NaiveDateTime>)> {
+        Self::read(path, dialect)?;
+        let cache = Self::cache().lock().ok()?;
+        cache
+            .get(path)
+            .map(|entry| (entry.state, entry.last_progress))
+    }
+}
+
+fn observe_watchdog(
+    line: &[u8],
+    dialect: Dialect,
+    entry: &mut CachedTranscript,
+    modified: Option<chrono::NaiveDateTime>,
+) {
+    let Ok(value) = serde_json::from_slice::<Value>(line) else {
+        return;
+    };
+    let kind = value.get("type").and_then(Value::as_str);
+    let noise = matches!(
+        kind,
+        Some("compaction_start" | "compaction_end" | "message_start")
+    );
+    if noise {
+        if entry.state == TranscriptState::Unknown {
+            entry.state = TranscriptState::Noise;
+        }
+        return;
+    }
+    let (progress, complete) = match dialect {
+        Dialect::PiFamily => match kind {
+            Some("agent_end") => (false, true),
+            Some("message_end") => {
+                let message = value.get("message");
+                if message.and_then(|m| m.get("role")).and_then(Value::as_str) != Some("assistant")
+                {
+                    (false, false)
+                } else {
+                    let empty = message
+                        .and_then(|m| m.get("content"))
+                        .and_then(Value::as_array)
+                        .is_none_or(Vec::is_empty);
+                    (!empty, empty)
+                }
+            }
+            Some("message_update") => (true, false),
+            _ => (false, false),
+        },
+        Dialect::Codex => match kind {
+            Some("turn.completed") => (false, true),
+            Some("item.completed" | "item.started" | "item.delta") => (true, false),
+            _ => (false, false),
+        },
+        Dialect::Claude => match kind {
+            Some("result") => (false, true),
+            Some("assistant") => (true, false),
+            _ => (false, false),
+        },
+        Dialect::Opencode => (kind == Some("part"), false),
+    };
+    if complete {
+        entry.state = TranscriptState::Complete;
+    } else if progress {
+        entry.state = TranscriptState::Progress;
+        entry.last_progress = event_time(&value).or(modified);
+    }
+}
+
+fn event_time(value: &Value) -> Option<chrono::NaiveDateTime> {
+    for key in ["timestamp", "created_at", "createdAt"] {
+        let Some(value) = value.get(key) else {
+            continue;
+        };
+        if let Some(text) = value.as_str()
+            && let Ok(time) = chrono::DateTime::parse_from_rfc3339(text)
+        {
+            return Some(time.naive_local());
+        }
+        if let Some(millis) = value.as_i64() {
+            return chrono::DateTime::from_timestamp_millis(millis).map(|time| time.naive_utc());
+        }
+    }
+    None
 }
 
 impl CachedTranscript {
@@ -760,6 +887,7 @@ impl PiParser {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::io::Write;
 
     const CLAUDE_TRANSCRIPT: &str = r#"
 {"type":"system","subtype":"init","session_id":"claude-abc"}
@@ -972,6 +1100,38 @@ mod tests {
         parse_claude("not json\n{\"type\":\"system\"}\n", &mut progress);
         assert!(!progress.has_data());
         assert_eq!(progress.tokens, None);
+    }
+
+    #[test]
+    fn watchdog_tracks_real_progress_and_terminal_markers_incrementally() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("run.transcript.jsonl");
+        std::fs::write(
+            &path,
+            "{\"type\":\"message_end\",\"timestamp\":\"2026-01-01T00:00:00Z\",\"message\":{\"role\":\"assistant\",\"content\":[{\"type\":\"toolCall\"}]}}\n{\"type\":\"compaction_end\",\"timestamp\":\"2026-01-01T00:10:00Z\"}\n",
+        )
+        .unwrap();
+        let (state, progress) = transcript_watchdog(&path, "pi");
+        assert_eq!(state, TranscriptState::Progress);
+        assert_eq!(progress.unwrap().format("%H:%M:%S").to_string(), "00:00:00");
+
+        std::fs::OpenOptions::new()
+            .append(true)
+            .open(&path)
+            .unwrap()
+            .write_all(b"{\"type\":\"agent_end\"}\n")
+            .unwrap();
+        assert_eq!(
+            transcript_watchdog(&path, "pi").0,
+            TranscriptState::Complete
+        );
+
+        let codex = dir.path().join("codex.transcript.jsonl");
+        std::fs::write(&codex, "{\"type\":\"turn.completed\"}\n").unwrap();
+        assert_eq!(
+            transcript_watchdog(&codex, "codex").0,
+            TranscriptState::Complete
+        );
     }
 
     #[test]

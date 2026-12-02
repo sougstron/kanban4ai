@@ -2280,12 +2280,25 @@ fn dispatch(cli: Cli) -> Result<ExitCode> {
                 println!("Found {} crashed sessions:", crashed.len());
                 for session in crashed {
                     println!("  {} (task: {})", session.id, session.task_id);
+                    if ops
+                        .storage
+                        .load_task(&session.task_id)?
+                        .is_some_and(|task| task.is_subagent())
+                    {
+                        let _ = ops.fail_subagent_for_session(
+                            &session.task_id,
+                            &session.id,
+                            "session heartbeat timed out",
+                        );
+                        continue;
+                    }
                     // Same steps as the daemon tick: a heartbeat-timeout
                     // crash gets its backoff (and its desktop alert) even
                     // when no daemon is running.
                     let _ = ops.schedule_crash_restart(&session.task_id, "heartbeat timeout");
                 }
             }
+            let _ = ops.pump_subagents()?;
             let restarted = ops.due_restarts()?;
             for task_id in &restarted {
                 println!("Crash-restart due: {task_id} handed to the queue");
