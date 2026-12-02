@@ -1462,7 +1462,7 @@ fn settings_agent_cancel_restores_staged_values_after_backend_change() {
         .expect("settings")
         .focus_field(DialogField::AgentSettings);
     app.handle_key(key(KeyCode::Enter)).expect("open popup");
-    app.modal.as_mut().expect("popup").model = TextArea::new(vec!["staged/model".into()]);
+    *app.modal.as_mut().expect("popup").model = TextArea::new(vec!["staged/model".into()]);
     app.handle_key(ctrl_key(KeyCode::Char('s')))
         .expect("stage popup");
     app.handle_key(key(KeyCode::Enter)).expect("reopen popup");
@@ -1544,7 +1544,7 @@ fn agent_launcher_summary_sanitizes_terminal_controls() {
     // Given a stored backend value containing a terminal escape.
     let (_dir, mut app) = populated_app();
     app.handle_key(key(KeyCode::Char('n'))).expect("new task");
-    app.modal.as_mut().expect("modal").backend = TextArea::new(vec!["bad\u{001b}name".into()]);
+    *app.modal.as_mut().expect("modal").backend = TextArea::new(vec!["bad\u{001b}name".into()]);
 
     // When the parent form renders its launcher summary.
     let rendered = render_at(&mut app, 100, 32);
@@ -1930,7 +1930,7 @@ fn settings_validation_error_focuses_the_field_tab() {
         .expect("open settings");
     {
         let modal = app.modal.as_mut().expect("settings");
-        modal.max_running_total = TextArea::new(vec!["not-a-number".to_string()]);
+        *modal.max_running_total = TextArea::new(vec!["not-a-number".to_string()]);
         modal.set_settings_tab(SettingsTab::Executor);
         modal.field_index = modal.fields().len() - 2;
     }
@@ -2284,7 +2284,7 @@ fn settings_edits_survive_tab_round_trips_and_one_save_persists_all() {
             .position(|option| option.value.as_deref() == Some("claude/sonnet"))
             .expect("claude/sonnet option");
         modal.executor_selected[3] = sonnet;
-        modal.executor_week_threshold = TextArea::new(vec!["9".to_string()]);
+        *modal.executor_week_threshold = TextArea::new(vec!["9".to_string()]);
     }
 
     // A round-trip through Common and back must not drop either edit.
@@ -2401,7 +2401,7 @@ fn settings_instructions_tab_round_trips_through_config() {
         .expect("reopen settings");
     let modal = app.modal.as_mut().unwrap();
     assert_eq!(modal.description_text(), "Use pnpm\nNo emojis");
-    modal.description = TextArea::default();
+    *modal.description = TextArea::default();
     app.handle_key(KeyEvent::new(KeyCode::Char('s'), KeyModifiers::CONTROL))
         .unwrap();
     assert!(app.modal.is_none(), "{:?}", app.status);
@@ -2704,7 +2704,7 @@ fn multiline_up_at_top_and_down_at_bottom_reach_line_edges() {
         .focus_field(DialogField::Description);
     {
         let modal = app.modal.as_mut().expect("modal");
-        modal.description = TextArea::from(["first", "second", "third"]);
+        *modal.description = TextArea::from(["first", "second", "third"]);
         modal.enter_block();
     }
 
@@ -2890,7 +2890,7 @@ fn settings_save_persists_effective_keys_clears_nulls_and_applies_theme() {
         .expect("open settings");
     {
         let modal = app.modal.as_mut().expect("settings modal");
-        modal.title = TextArea::new(vec!["Renamed project".to_string()]);
+        *modal.title = TextArea::new(vec!["Renamed project".to_string()]);
         modal.focus_field(DialogField::AgentSettings);
     }
     app.handle_key(key(KeyCode::Enter))
@@ -3372,7 +3372,7 @@ fn settings_symlink_refusal_preserves_modal_and_staged_values() {
     app.handle_key(key(KeyCode::Char('s')))
         .expect("open settings");
     let modal = app.modal.as_mut().expect("settings modal");
-    modal.title = TextArea::new(vec!["Staged project name".to_string()]);
+    *modal.title = TextArea::new(vec!["Staged project name".to_string()]);
     modal.field_index = modal.fields().len() - 2;
     app.handle_key(key(KeyCode::Enter))
         .expect("refuse symlink save");
@@ -3399,7 +3399,7 @@ fn clicking_selected_settings_backend_preserves_staged_values() {
     app.handle_key(key(KeyCode::Enter))
         .expect("open agent settings");
     let backend_index = app.modal.as_ref().unwrap().backend_selected;
-    app.modal.as_mut().unwrap().model = TextArea::new(vec!["staged/model".to_string()]);
+    *app.modal.as_mut().unwrap().model = TextArea::new(vec!["staged/model".to_string()]);
     let _ = render_at(&mut app, 120, 32);
     let hit = app
         .hitboxes
@@ -3597,16 +3597,16 @@ fn settings_save_persists_orchestration_and_keeps_unknown_keys() {
     {
         let modal = app.modal.as_mut().expect("settings");
         modal.queue_enabled = false;
-        modal.max_running_total = TextArea::new(vec!["4".to_string()]);
-        modal.max_running_designer = TextArea::new(vec!["2".to_string()]);
-        modal.max_running_per_backend_model =
+        *modal.max_running_total = TextArea::new(vec!["4".to_string()]);
+        *modal.max_running_designer = TextArea::new(vec!["2".to_string()]);
+        *modal.max_running_per_backend_model =
             TextArea::new(vec!["claude/opus: 1".to_string(), "opus: 2".to_string()]);
         modal.auto_restart_enabled = false;
-        modal.auto_restart_delays = TextArea::new(vec!["5, 15".to_string()]);
+        *modal.auto_restart_delays = TextArea::new(vec!["5, 15".to_string()]);
         modal.designer_enabled = true;
         modal.reviewer_enabled = true;
-        modal.reviewer_on_changes = TextArea::new(vec!["todo".to_string()]);
-        modal.reviewer_max_rounds = TextArea::new(vec!["4".to_string()]);
+        *modal.reviewer_on_changes = TextArea::new(vec!["todo".to_string()]);
+        *modal.reviewer_max_rounds = TextArea::new(vec!["4".to_string()]);
         modal.field_index = modal.fields().len() - 2;
     }
     app.handle_key(key(KeyCode::Enter)).expect("save");
@@ -3664,7 +3664,7 @@ fn settings_model_cap_rejects_unknown_backend_and_empty_model() {
         .expect("open settings");
     {
         let modal = app.modal.as_mut().expect("settings");
-        modal.max_running_per_backend_model = TextArea::new(vec!["mystery/model: 1".to_string()]);
+        *modal.max_running_per_backend_model = TextArea::new(vec!["mystery/model: 1".to_string()]);
         modal.field_index = modal.fields().len() - 2;
     }
     app.handle_key(key(KeyCode::Enter)).expect("save rejected");
@@ -3681,7 +3681,7 @@ fn settings_model_cap_rejects_unknown_backend_and_empty_model() {
 
     {
         let modal = app.modal.as_mut().expect("settings");
-        modal.max_running_per_backend_model = TextArea::new(vec!["claude/".to_string()]);
+        *modal.max_running_per_backend_model = TextArea::new(vec!["claude/".to_string()]);
         modal.field_index = modal.fields().len() - 2;
     }
     app.handle_key(key(KeyCode::Enter))
@@ -3706,7 +3706,7 @@ fn settings_model_cap_prefills_backend_prefix_on_first_edit() {
         .as_mut()
         .unwrap()
         .focus_field(DialogField::MaxRunningPerBackendModel);
-    app.modal.as_mut().unwrap().max_running_per_backend_model = TextArea::default();
+    *app.modal.as_mut().unwrap().max_running_per_backend_model = TextArea::default();
     app.handle_key(key(KeyCode::Char('o'))).expect("type model");
     let text = app
         .modal
@@ -7220,7 +7220,7 @@ fn new_task_dialog_rejects_an_invalid_launch_time_and_stays_open() {
     // Garbage value: refused the same way.
     {
         let modal = app.modal.as_mut().expect("modal");
-        modal.launch_time = TextArea::new(vec!["25:99".to_string()]);
+        *modal.launch_time = TextArea::new(vec!["25:99".to_string()]);
     }
     app.handle_key(ctrl_key(KeyCode::Char('s')))
         .expect("save options popup");
@@ -7247,7 +7247,7 @@ fn new_task_dialog_rejects_an_invalid_launch_time_and_stays_open() {
     // A valid value goes through.
     {
         let modal = app.modal.as_mut().expect("modal");
-        modal.launch_time = TextArea::new(vec!["08:15".to_string()]);
+        *modal.launch_time = TextArea::new(vec!["08:15".to_string()]);
     }
     app.handle_key(ctrl_key(KeyCode::Char('s')))
         .expect("save options popup");
@@ -9997,7 +9997,7 @@ fn renaming_a_project_also_renames_it_in_the_board_settings() {
         "Ledger",
         "the dialog offers the shown name"
     );
-    modal.title = TextArea::new(vec!["Ledger Book".to_string()]);
+    *modal.title = TextArea::new(vec!["Ledger Book".to_string()]);
     app.handle_key(key(KeyCode::Tab)).expect("focus save");
     app.handle_key(key(KeyCode::Enter)).expect("save rename");
     assert!(app.modal.is_none(), "{}", app.status);
@@ -13186,7 +13186,7 @@ fn unticking_a_group_saves_its_shown_values_and_leaves_inherited_groups_alone() 
     {
         let modal = app.modal.as_mut().unwrap();
         assert!(modal.field_enabled(DialogField::SpawnMaxChildren));
-        modal.spawn_max_children = TextArea::new(vec!["0".to_string()]);
+        *modal.spawn_max_children = TextArea::new(vec!["0".to_string()]);
         assert!(modal.field_enabled(DialogField::MaxRunningTotal));
         // Unticking keeps the global value as the project's starting point.
         assert_eq!(modal.max_running_total.lines()[0], "7");
@@ -13269,8 +13269,8 @@ fn global_settings_edit_and_save_the_inheritable_groups() {
         assert!(modal.fields().contains(&DialogField::MaxRunningTotal));
         assert!(!modal.fields().contains(&DialogField::InheritLimits));
         assert!(!modal.fields().contains(&DialogField::Title));
-        modal.spawn_max_children = TextArea::new(vec!["12".to_string()]);
-        modal.max_running_total = TextArea::new(vec!["9".to_string()]);
+        *modal.spawn_max_children = TextArea::new(vec!["12".to_string()]);
+        *modal.max_running_total = TextArea::new(vec!["9".to_string()]);
         modal.set_settings_tab(SettingsTab::Designer);
         assert_eq!(modal.active_field(), DialogField::DesignerEnabled);
     }
@@ -15303,4 +15303,18 @@ fn settings_designer_tab_edits_and_saves_the_promptmaxer() {
         crate::core::config::PromptmaxStyle::Mega
     );
     assert_eq!(orch.promptmax.bot.model.as_deref(), Some("same"));
+}
+
+/// `ModalState` holds every modal's state and is moved by value through deep
+/// TUI call chains. Debug test threads have a 2 MiB stack, so large inline
+/// fields caused stack overflows (TASK-605/606). Box new large fields
+/// (pickers, TextAreas) instead of raising the budget.
+#[test]
+fn modal_state_size_budget() {
+    let size = std::mem::size_of::<ModalState>();
+    assert!(
+        size <= 4096,
+        "ModalState is {size} bytes, over the 4096-byte budget; box new large \
+         fields (pickers, TextAreas) instead of raising the budget"
+    );
 }

@@ -925,26 +925,26 @@ pub struct ModalState {
     /// keeps it, so Tab/Shift+Tab hop straight into the next block's inside.
     /// Blocks with nothing inside (buttons, launchers) ignore it.
     pub editing: bool,
-    pub title: TextArea<'static>,
-    pub description: TextArea<'static>,
+    pub title: Box<TextArea<'static>>,
+    pub description: Box<TextArea<'static>>,
     /// Project Settings only: `.kanban/instructions/subagent.md`. Boxed:
     /// every dialog carries the form, and its frames are already large.
     pub subagent_instructions: Box<TextArea<'static>>,
-    pub backend: TextArea<'static>,
-    pub model: TextArea<'static>,
-    pub effort: TextArea<'static>,
-    pub agent: TextArea<'static>,
-    pub chain_to: TextArea<'static>,
+    pub backend: Box<TextArea<'static>>,
+    pub model: Box<TextArea<'static>>,
+    pub effort: Box<TextArea<'static>>,
+    pub agent: Box<TextArea<'static>>,
+    pub chain_to: Box<TextArea<'static>>,
     /// The orchestrator's `depends_on` edges as loaded; only the Links
     /// button changes them, and `depends_on_cleared` tells Save to write.
     pub depends_on: Vec<String>,
     pub depends_on_cleared: bool,
     pub planned_launch: bool,
-    pub launch_time: TextArea<'static>,
-    pub target_status: TextArea<'static>,
-    pub answer: TextArea<'static>,
-    pub theme: TextArea<'static>,
-    pub task_sort: TextArea<'static>,
+    pub launch_time: Box<TextArea<'static>>,
+    pub target_status: Box<TextArea<'static>>,
+    pub answer: Box<TextArea<'static>>,
+    pub theme: Box<TextArea<'static>>,
+    pub task_sort: Box<TextArea<'static>>,
     pub runner: Option<Runner>,
     pub interactive: bool,
     pub permission: Option<String>,
@@ -954,8 +954,8 @@ pub struct ModalState {
     pub spawn_policy: Option<crate::core::config::SpawnPolicy>,
     pub spawn_helper_model: Option<crate::core::config::SpawnHelperModel>,
     pub spawn_inherited_label: String,
-    pub spawn_max_depth: TextArea<'static>,
-    pub spawn_max_children: TextArea<'static>,
+    pub spawn_max_depth: Box<TextArea<'static>>,
+    pub spawn_max_children: Box<TextArea<'static>>,
     pub use_orchestrator: bool,
     pub use_promptmax: bool,
     pub use_designer: bool,
@@ -969,7 +969,7 @@ pub struct ModalState {
     /// self-update may replace the binary.
     pub update_upgrade_command: Option<String>,
     pub archive_retention_days: Box<TextArea<'static>>,
-    pub project_sort: TextArea<'static>,
+    pub project_sort: Box<TextArea<'static>>,
     pub form_scroll: usize,
     pub error: Option<String>,
     /// Typed filters for the selectors that can hold long lists. Keyed by the
@@ -1025,17 +1025,17 @@ pub struct ModalState {
     /// cap-map validation still accepts a backend its picker leaves out.
     pub configured_backends: Vec<String>,
     /// Global Settings Sync tab; loaded the first time the tab shows.
-    pub sync: super::sync_tab::SyncTab,
+    pub sync: Box<super::sync_tab::SyncTab>,
     pub purge_data: bool,
     pub queue_enabled: bool,
-    pub max_running_total: TextArea<'static>,
-    pub max_running_designer: TextArea<'static>,
-    pub max_running_reviewer: TextArea<'static>,
-    pub max_running_executor: TextArea<'static>,
-    pub max_running_per_backend: TextArea<'static>,
-    pub max_running_per_backend_model: TextArea<'static>,
+    pub max_running_total: Box<TextArea<'static>>,
+    pub max_running_designer: Box<TextArea<'static>>,
+    pub max_running_reviewer: Box<TextArea<'static>>,
+    pub max_running_executor: Box<TextArea<'static>>,
+    pub max_running_per_backend: Box<TextArea<'static>>,
+    pub max_running_per_backend_model: Box<TextArea<'static>>,
     pub auto_restart_enabled: bool,
-    pub auto_restart_delays: TextArea<'static>,
+    pub auto_restart_delays: Box<TextArea<'static>>,
     pub designer_enabled: bool,
     pub promptmax_enabled: bool,
     pub(crate) designer: Box<AgentPicker>,
@@ -1046,7 +1046,7 @@ pub struct ModalState {
     pub(crate) promptmax: Box<AgentPicker>,
     pub reviewer_enabled: bool,
     pub(crate) reviewer: Box<AgentPicker>,
-    pub reviewer_on_changes: TextArea<'static>,
+    pub reviewer_on_changes: Box<TextArea<'static>>,
     pub reviewer_on_changes_options: Vec<SelectOption>,
     /// Executor-pool slot selectors share one backend/model option list;
     /// each slot keeps its own selection and filter text. Index order is
@@ -1056,15 +1056,15 @@ pub struct ModalState {
     pub executor_filters: [String; 6],
     /// Remaining-percent floors a provider must clear before a pool
     /// candidate is considered usable.
-    pub executor_week_threshold: TextArea<'static>,
-    pub executor_five_hour_threshold: TextArea<'static>,
+    pub executor_week_threshold: Box<TextArea<'static>>,
+    pub executor_five_hour_threshold: Box<TextArea<'static>>,
     pub reviewer_on_changes_selected: usize,
-    pub reviewer_max_rounds: TextArea<'static>,
+    pub reviewer_max_rounds: Box<TextArea<'static>>,
     pub(crate) arbiter: Box<AgentPicker>,
     pub auto_mode_enabled: bool,
     pub auto_mode_arbiter: bool,
-    pub auto_mode_arbiter_timeout: TextArea<'static>,
-    pub auto_mode_max_resolver_runs: TextArea<'static>,
+    pub auto_mode_arbiter_timeout: Box<TextArea<'static>>,
+    pub auto_mode_max_resolver_runs: Box<TextArea<'static>>,
     /// Availability probe for the current project, taken once when the
     /// settings dialog opens (the probe runs git subprocesses).
     pub isolation_status: Option<Availability>,
@@ -1088,26 +1088,26 @@ impl ModalState {
             settings_tab: SettingsTab::Common,
             field_index: 0,
             editing: false,
-            title: one_line(""),
-            description: if wraps_description {
+            title: Box::new(one_line("")),
+            description: Box::new(if wraps_description {
                 wrapped_description(Vec::new())
             } else {
                 TextArea::default()
-            },
+            }),
             subagent_instructions: Box::default(),
-            backend: one_line(""),
-            model: one_line(""),
-            effort: one_line(""),
-            agent: one_line(""),
-            chain_to: one_line(""),
+            backend: Box::new(one_line("")),
+            model: Box::new(one_line("")),
+            effort: Box::new(one_line("")),
+            agent: Box::new(one_line("")),
+            chain_to: Box::new(one_line("")),
             depends_on: Vec::new(),
             depends_on_cleared: false,
             planned_launch: false,
-            launch_time: one_line(""),
-            target_status: one_line("todo"),
-            answer: TextArea::default(),
-            theme: one_line("dark"),
-            task_sort: one_line("task_number"),
+            launch_time: Box::new(one_line("")),
+            target_status: Box::new(one_line("todo")),
+            answer: Box::default(),
+            theme: Box::new(one_line("dark")),
+            task_sort: Box::new(one_line("task_number")),
             runner: None,
             interactive: false,
             permission: None,
@@ -1123,8 +1123,8 @@ impl ModalState {
             spawn_policy: None,
             spawn_helper_model: None,
             spawn_inherited_label: "project defaults".into(),
-            spawn_max_depth: one_line("2"),
-            spawn_max_children: one_line("4"),
+            spawn_max_depth: Box::new(one_line("2")),
+            spawn_max_children: Box::new(one_line("4")),
             use_orchestrator: false,
             use_promptmax: false,
             use_designer: false,
@@ -1134,7 +1134,7 @@ impl ModalState {
             update_check_error: None,
             update_upgrade_command: None,
             archive_retention_days: Box::new(one_line("30")),
-            project_sort: one_line("name"),
+            project_sort: Box::new(one_line("name")),
             form_scroll: 0,
             error: None,
             backend_filter: String::new(),
@@ -1179,19 +1179,19 @@ impl ModalState {
             sync: Default::default(),
             purge_data: false,
             queue_enabled: true,
-            max_running_total: one_line("3"),
-            max_running_designer: one_line("1"),
-            max_running_reviewer: one_line("1"),
-            max_running_executor: one_line("3"),
+            max_running_total: Box::new(one_line("3")),
+            max_running_designer: Box::new(one_line("1")),
+            max_running_reviewer: Box::new(one_line("1")),
+            max_running_executor: Box::new(one_line("3")),
             executor_slot_options: Vec::new(),
             executor_selected: [0; 6],
             executor_filters: Default::default(),
-            executor_week_threshold: one_line("5"),
-            executor_five_hour_threshold: one_line("15"),
-            max_running_per_backend: TextArea::default(),
-            max_running_per_backend_model: TextArea::default(),
+            executor_week_threshold: Box::new(one_line("5")),
+            executor_five_hour_threshold: Box::new(one_line("15")),
+            max_running_per_backend: Box::default(),
+            max_running_per_backend_model: Box::default(),
             auto_restart_enabled: true,
-            auto_restart_delays: one_line("1, 30, 270"),
+            auto_restart_delays: Box::new(one_line("1, 30, 270")),
             designer_enabled: false,
             promptmax_enabled: false,
             designer: Box::new(AgentPicker::new()),
@@ -1199,15 +1199,15 @@ impl ModalState {
             promptmax: Box::new(AgentPicker::new()),
             reviewer_enabled: false,
             reviewer: Box::new(AgentPicker::new()),
-            reviewer_on_changes: one_line("in_progress"),
+            reviewer_on_changes: Box::new(one_line("in_progress")),
             reviewer_on_changes_options: Vec::new(),
             reviewer_on_changes_selected: 0,
-            reviewer_max_rounds: one_line("3"),
+            reviewer_max_rounds: Box::new(one_line("3")),
             arbiter: Box::new(AgentPicker::new()),
             auto_mode_enabled: false,
             auto_mode_arbiter: false,
-            auto_mode_arbiter_timeout: one_line("900"),
-            auto_mode_max_resolver_runs: one_line("3"),
+            auto_mode_arbiter_timeout: Box::new(one_line("900")),
+            auto_mode_max_resolver_runs: Box::new(one_line("3")),
             isolation_status: None,
             inherit: InheritFlags::all(false),
             global_view: None,
@@ -1218,16 +1218,16 @@ impl ModalState {
 
     pub fn for_task(modal: Modal, task: &Task) -> Self {
         let mut state = Self::new(modal);
-        state.title = one_line(&task.title);
-        state.description = wrapped_description(lines_or_empty(&task.description));
-        state.backend = one_line(task.agent_backend.as_deref().unwrap_or(""));
-        state.model = one_line(task.ai_model.as_deref().unwrap_or(""));
-        state.effort = one_line(task.ai_effort.as_deref().unwrap_or(""));
-        state.agent = one_line(task.agent_name.as_deref().unwrap_or(""));
-        state.chain_to = one_line(task.chained_to.as_deref().unwrap_or(""));
+        *state.title = one_line(&task.title);
+        *state.description = wrapped_description(lines_or_empty(&task.description));
+        *state.backend = one_line(task.agent_backend.as_deref().unwrap_or(""));
+        *state.model = one_line(task.ai_model.as_deref().unwrap_or(""));
+        *state.effort = one_line(task.ai_effort.as_deref().unwrap_or(""));
+        *state.agent = one_line(task.agent_name.as_deref().unwrap_or(""));
+        *state.chain_to = one_line(task.chained_to.as_deref().unwrap_or(""));
         state.depends_on = task.depends_on.clone();
         state.planned_launch = task.launch_at.is_some();
-        state.launch_time = one_line(
+        *state.launch_time = one_line(
             task.launch_at
                 .map(|at| at.format("%H:%M").to_string())
                 .as_deref()
@@ -1700,7 +1700,7 @@ impl ModalState {
                 use_promptmax: self.use_promptmax,
                 use_reviewer: self.use_reviewer,
                 planned_launch: self.planned_launch,
-                launch_time: self.launch_time.clone(),
+                launch_time: (*self.launch_time).clone(),
             },
         })));
         self.editing = false;
@@ -1736,7 +1736,7 @@ impl ModalState {
                     self.use_promptmax = options.original.use_promptmax;
                     self.use_reviewer = options.original.use_reviewer;
                     self.planned_launch = options.original.planned_launch;
-                    self.launch_time = options.original.launch_time.clone();
+                    *self.launch_time = options.original.launch_time.clone();
                 }
             }
         }
@@ -1750,10 +1750,10 @@ impl ModalState {
     fn picker_snapshot(&self, slot: AgentSlot) -> AgentPicker {
         match slot {
             AgentSlot::Primary => AgentPicker {
-                backend: self.backend.clone(),
-                model: self.model.clone(),
-                effort: self.effort.clone(),
-                agent: self.agent.clone(),
+                backend: (*self.backend).clone(),
+                model: (*self.model).clone(),
+                effort: (*self.effort).clone(),
+                agent: (*self.agent).clone(),
                 backend_options: self.backend_options.clone(),
                 model_options: self.model_options.clone(),
                 effort_options: self.effort_options.clone(),
@@ -1775,10 +1775,10 @@ impl ModalState {
     fn restore_picker(&mut self, slot: AgentSlot, picker: AgentPicker) {
         match slot {
             AgentSlot::Primary => {
-                self.backend = picker.backend;
-                self.model = picker.model;
-                self.effort = picker.effort;
-                self.agent = picker.agent;
+                *self.backend = picker.backend;
+                *self.model = picker.model;
+                *self.effort = picker.effort;
+                *self.agent = picker.agent;
                 self.backend_options = picker.backend_options;
                 self.model_options = picker.model_options;
                 self.effort_options = picker.effort_options;
@@ -1891,7 +1891,7 @@ impl ModalState {
 
     pub fn set_backend_text_for(&mut self, slot: AgentSlot, value: &str) {
         match slot {
-            AgentSlot::Primary => self.backend = one_line(value),
+            AgentSlot::Primary => *self.backend = one_line(value),
             AgentSlot::Designer => self.designer.backend = one_line(value),
             AgentSlot::Promptmax => self.promptmax.backend = one_line(value),
             AgentSlot::Reviewer => self.reviewer.backend = one_line(value),
@@ -1901,7 +1901,7 @@ impl ModalState {
 
     pub fn set_model_text_for(&mut self, slot: AgentSlot, value: &str) {
         match slot {
-            AgentSlot::Primary => self.model = one_line(value),
+            AgentSlot::Primary => *self.model = one_line(value),
             AgentSlot::Designer => self.designer.model = one_line(value),
             AgentSlot::Promptmax => self.promptmax.model = one_line(value),
             AgentSlot::Reviewer => self.reviewer.model = one_line(value),
@@ -1911,7 +1911,7 @@ impl ModalState {
 
     pub fn set_effort_text_for(&mut self, slot: AgentSlot, value: &str) {
         match slot {
-            AgentSlot::Primary => self.effort = one_line(value),
+            AgentSlot::Primary => *self.effort = one_line(value),
             AgentSlot::Designer => self.designer.effort = one_line(value),
             AgentSlot::Promptmax => self.promptmax.effort = one_line(value),
             AgentSlot::Reviewer => self.reviewer.effort = one_line(value),
@@ -1921,7 +1921,7 @@ impl ModalState {
 
     pub fn set_agent_text_for(&mut self, slot: AgentSlot, value: &str) {
         match slot {
-            AgentSlot::Primary => self.agent = one_line(value),
+            AgentSlot::Primary => *self.agent = one_line(value),
             AgentSlot::Designer => self.designer.agent = one_line(value),
             AgentSlot::Promptmax => self.promptmax.agent = one_line(value),
             AgentSlot::Reviewer => self.reviewer.agent = one_line(value),
@@ -3008,7 +3008,7 @@ impl ModalState {
         let Some(backend) = self.backend_text() else {
             return;
         };
-        self.max_running_per_backend_model = TextArea::new(vec![format!("{backend}/")]);
+        *self.max_running_per_backend_model = TextArea::new(vec![format!("{backend}/")]);
         // Place the cursor after the prefix so the next keystroke appends the model id.
         self.max_running_per_backend_model
             .move_cursor(ratatui_textarea::CursorMove::End);
@@ -3046,7 +3046,7 @@ impl ModalState {
     /// edges together. Nothing is written until Save.
     pub fn clear_links(&mut self) {
         self.chain_selected = select_matching(&self.chain_options, None);
-        self.chain_to = one_line("");
+        *self.chain_to = one_line("");
         self.chain_filter.clear();
         if !self.depends_on.is_empty() {
             self.depends_on.clear();
@@ -3293,59 +3293,59 @@ impl ModalState {
         match kind {
             SelectorKind::Backend => {
                 let text = selected_value(&self.backend_options, self.backend_selected);
-                self.backend = one_line(text.as_deref().unwrap_or(""));
+                *self.backend = one_line(text.as_deref().unwrap_or(""));
             }
             SelectorKind::Model => {
                 let text = selected_value(&self.model_options, self.model_selected);
-                self.model = one_line(text.as_deref().unwrap_or(""));
+                *self.model = one_line(text.as_deref().unwrap_or(""));
             }
             SelectorKind::Effort => {
                 let text = selected_value(&self.effort_options, self.effort_selected);
-                self.effort = one_line(text.as_deref().unwrap_or(""));
+                *self.effort = one_line(text.as_deref().unwrap_or(""));
             }
             SelectorKind::Agent => {
                 let text = selected_value(&self.agent_options, self.agent_selected);
-                self.agent = one_line(text.as_deref().unwrap_or(""));
+                *self.agent = one_line(text.as_deref().unwrap_or(""));
             }
             SelectorKind::ChainTo => {
                 let text = selected_value(&self.chain_options, self.chain_selected);
-                self.chain_to = one_line(text.as_deref().unwrap_or(""));
+                *self.chain_to = one_line(text.as_deref().unwrap_or(""));
             }
             SelectorKind::TargetStatus => {
                 let text = selected_value(&self.status_options, self.status_selected);
-                self.target_status = one_line(text.as_deref().unwrap_or(""));
+                *self.target_status = one_line(text.as_deref().unwrap_or(""));
             }
             // The kind lives in `kind_selected` itself; nothing to sync.
             SelectorKind::MessageKind => {}
             SelectorKind::Question => {
                 self.variant_selected = None;
-                self.answer = TextArea::default();
+                *self.answer = TextArea::default();
             }
             SelectorKind::Variant => {
                 if let Some(answer) = self.selected_variant() {
-                    self.answer = TextArea::new(vec![answer]);
+                    *self.answer = TextArea::new(vec![answer]);
                 } else {
-                    self.answer = TextArea::default();
+                    *self.answer = TextArea::default();
                 }
             }
             SelectorKind::Theme => {
                 let text = selected_value(&self.theme_options, self.theme_selected);
-                self.theme = one_line(text.as_deref().unwrap_or("dark"));
+                *self.theme = one_line(text.as_deref().unwrap_or("dark"));
             }
             SelectorKind::TaskSort => {
                 let text = selected_value(&self.task_sort_options, self.task_sort_selected);
-                self.task_sort = one_line(text.as_deref().unwrap_or("task_number"));
+                *self.task_sort = one_line(text.as_deref().unwrap_or("task_number"));
             }
             SelectorKind::ProjectSort => {
                 let text = selected_value(&self.project_sort_options, self.project_sort_selected);
-                self.project_sort = one_line(text.as_deref().unwrap_or("name"));
+                *self.project_sort = one_line(text.as_deref().unwrap_or("name"));
             }
             SelectorKind::ReviewerOnChanges => {
                 let text = selected_value(
                     &self.reviewer_on_changes_options,
                     self.reviewer_on_changes_selected,
                 );
-                self.reviewer_on_changes = one_line(text.as_deref().unwrap_or("in_progress"));
+                *self.reviewer_on_changes = one_line(text.as_deref().unwrap_or("in_progress"));
             }
             // The slot selection is the value; nothing to sync.
             SelectorKind::ExecutorSlot(_) => {}
@@ -6978,7 +6978,7 @@ fn render_description_textarea(
             .border_style(Style::default().fg(border)),
         focused,
     ));
-    frame.render_widget(&modal.description, area);
+    frame.render_widget(&*modal.description, area);
 }
 
 fn render_project_form(
