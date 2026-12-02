@@ -9971,6 +9971,12 @@ fn selector_index(modal: &ModalState, field: DialogField) -> Option<usize> {
         | DialogField::SpawnMaxDepth
         | DialogField::SpawnMaxChildren
         | DialogField::InheritExecutor
+        | DialogField::InheritSubagents
+        | DialogField::SubagentPolicy
+        | DialogField::SubagentHelperModel
+        | DialogField::SubagentMaxDepth
+        | DialogField::SubagentMaxChildren
+        | DialogField::SubagentMaxParallel
         | DialogField::ProjectVisibility
         | DialogField::LimitsVisibility
         | DialogField::BackendOrder
@@ -10238,6 +10244,22 @@ fn fill_settings_group(modal: &mut ModalState, config: &BoardConfig, group: Inhe
             modal.spawn_policy = Some(orch.spawn.policy);
             modal.spawn_helper_model = Some(orch.spawn.helper_model);
             *modal.spawn_max_depth = TextArea::new(vec![orch.spawn.max_depth.to_string()]);
+        }
+        InheritGroup::Subagents => {
+            modal.spawn_policy = orch.subagents.policy.or(Some(orch.spawn.policy));
+            modal.spawn_helper_model = orch
+                .subagents
+                .helper_model
+                .or(Some(orch.spawn.helper_model));
+            *modal.subagent_max_depth = TextArea::new(vec![orch.subagents.max_depth.to_string()]);
+            *modal.subagent_max_children = TextArea::new(vec![
+                orch.subagents
+                    .max_children
+                    .unwrap_or(orch.spawn.max_children)
+                    .to_string(),
+            ]);
+            *modal.subagent_max_parallel =
+                TextArea::new(vec![orch.subagents.max_parallel_per_parent.to_string()]);
         }
         InheritGroup::Executor => {
             let thresholds = orch.executors.thresholds;
@@ -10932,6 +10954,38 @@ fn apply_settings_groups(
             serde_yaml_ng::to_value(settings)?,
         );
     }
+    if edits(InheritGroup::Subagents) {
+        let max_depth = parse_cap_field(
+            &modal.subagent_max_depth,
+            DialogField::SubagentMaxDepth,
+            "Subagents maximum depth",
+        )
+        .map_err(|(_, message)| KanbanError::Invalid(message))?;
+        let max_children = parse_cap_field(
+            &modal.subagent_max_children,
+            DialogField::SubagentMaxChildren,
+            "Subagents maximum total children",
+        )
+        .map_err(|(_, message)| KanbanError::Invalid(message))?;
+        let max_parallel = parse_cap_field(
+            &modal.subagent_max_parallel,
+            DialogField::SubagentMaxParallel,
+            "Subagents max parallel per parent",
+        )
+        .map_err(|(_, message)| KanbanError::Invalid(message))?;
+        let subagents = ensure_mapping(&mut config.orchestration, "subagents");
+        subagents.insert(
+            Value::String("policy".into()),
+            serde_yaml_ng::to_value(modal.spawn_policy)?,
+        );
+        subagents.insert(
+            Value::String("helper_model".into()),
+            serde_yaml_ng::to_value(modal.spawn_helper_model)?,
+        );
+        insert_int(subagents, "max_depth", max_depth);
+        insert_int(subagents, "max_children", max_children);
+        insert_int(subagents, "max_parallel_per_parent", max_parallel);
+    }
 
     if edits(InheritGroup::Placement) {
         config.runner.insert(
@@ -11001,6 +11055,7 @@ fn apply_settings_groups(
         InheritGroup::Designer,
         InheritGroup::Reviewer,
         InheritGroup::Executor,
+        InheritGroup::Subagents,
     ] {
         if edits(group) {
             copy_group(config, &orchestrated, group);
