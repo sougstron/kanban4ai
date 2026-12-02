@@ -1,3 +1,21 @@
+# kanban4ai 0.8.33
+
+Notes are from the reviewed diff since 0.8.32. There were no `.changes/` logs.
+
+- **Global Settings has a Prompt tab.** Optional `instructions` and `subagent_instructions` are edited there. Common instructions reach task agents; subagent instructions reach child agents. Each is added before the matching project instructions on fresh and resumed runs. Empty values are omitted from the file.
+
+- **Display filters live on the Display tab.** Project sort, hidden projects, hidden limits, backend order, and hidden backends are edited on Global Settings Display.
+
+- **Subagent settings are their own inherit group.** `inherit.subagents` covers `orchestration.subagents` and can follow global settings independently of executor pools. A project without an explicit `inherit.subagents` keeps its dedicated subagent values and uses `inherit.limits` for the total child cap. Dedicated policy and helper model take precedence over legacy `spawn.*`. Effective policy and model still resolve task override, then project, then global.
+
+- **A parent at the live cap is refused, not queued.** `orchestration.subagents.policy` is `allowed`, `forbidden`, or `forced`. `helper_model` is `same`, `executor_middle`, or `executor_cheap`. Once `max_parallel_per_parent` live siblings exist, a new child is refused until the parent runs `kanban sub wait`. The board-wide subagent cap still queues eligible children FIFO. An exhausted executor pool still fails the subagent.
+
+- **New subagents get child ids.** New ids are `TASK-N-1`, `TASK-N-2`, and so on. Existing legacy ids are not rewritten. This version keeps those ids stable in storage, display, and sync assignment.
+
+- **A subagent that finishes without `sub done` fails.** An empty Omo assistant reply is a completed run and fails immediately when it did not call `sub done`. Heartbeats and backend compaction do not reset `stall_timeout`. A heartbeat-timeout crash of a subagent session fails that subagent instead of scheduling a board crash-restart.
+
+Board files without the new keys stay loadable by 0.8.32. Store format is still 5. Sync protocol is still 3. Journal records are unchanged. A saved `orchestration.subagents.policy` or `helper_model` is an unknown field that 0.8.32 rejects (`deny_unknown_fields`). A 0.8.32 peer that projects a claimed child display id (`TASK-N-M`) panics in id assignment. Update peers with this release before syncing those writes.
+
 # kanban4ai 0.8.32
 
 Notes are from the reviewed diff since 0.8.31. There were no `.changes/` logs.
@@ -13,7 +31,6 @@ Notes are from the reviewed diff since 0.8.31. There were no `.changes/` logs.
 - **Task files with `---` inside a field value load.** The splitter treats only a line that is exactly `---` as a delimiter, including when the projects list counts review badges. 0.8.31 still splits on the first three occurrences of that text.
 
 Board files stay loadable by 0.8.31. `viewed_files` is a new optional local task field, omitted while empty; 0.8.31 ignores that unknown field and drops it if it rewrites the file. A field value containing `---` now loads here. No new config keys. Store format is still 5. Sync protocol is still 3. Journal records are unchanged.
-
 # kanban4ai 0.8.31
 
 Notes are from the reviewed diff since 0.8.30. There were no `.changes/` logs.
@@ -21,7 +38,6 @@ Notes are from the reviewed diff since 0.8.30. There were no `.changes/` logs.
 - **Dialogs stay inside the TUI stack budget.** Modal state is moved by value through the TUI. Its text fields and agent pickers are now heap-allocated, and a test refuses a `ModalState` larger than 4096 bytes. Inline fields of that size overflowed the 2 MiB debug-test stack (TASK-605/606).
 
 Board files stay loadable by 0.8.30. No new task fields, config keys, or command output changes. Store format is still 5. Sync protocol is still 3. Journal records are unchanged.
-
 # kanban4ai 0.8.30
 
 Notes are from the reviewed diff since 0.8.29. There were no `.changes/` logs.
@@ -35,7 +51,6 @@ Notes are from the reviewed diff since 0.8.29. There were no `.changes/` logs.
 - **The limits row no longer prints a data age.** Stale provider numbers stay on the row without a suffix such as `(7d old)`. `kanban limits` still shows observation age. How windows are fetched and merged is unchanged.
 
 Board files stay loadable by 0.8.29. No new task fields. `review_unseen` is still omitted while false. `max_children` already existed; 0.8.29 reads an explicit value, and a file that omits it is filled with 4 here and with 5 there. Store format is still 5. Sync protocol is still 3. Journal records are unchanged.
-
 # kanban4ai 0.8.29
 
 Notes are from the reviewed diff since 0.8.28. There were no `.changes/` logs.
@@ -45,7 +60,6 @@ Notes are from the reviewed diff since 0.8.28. There were no `.changes/` logs.
 - **`→` on the projects list opens the selected project's board.** The same as `Enter`: the highlighted project's board opens. On the pinned `Create project for <cwd>` row it does nothing — only `Enter` or `n` create a project.
 
 Board files stay loadable by 0.8.28. This is a TUI key-handling change only: no new task fields, no config keys, no command output changes. Store format is still 5. Sync protocol is still 3. Journal records are unchanged.
-
 # kanban4ai 0.8.28
 
 Notes are from the reviewed diff since 0.8.27. There were no `.changes/` logs.
@@ -54,7 +68,6 @@ Notes are from the reviewed diff since 0.8.27. There were no `.changes/` logs.
 - **`kanban fail` parks a run that must not be worked around.** `kanban fail <id> <reason> [--session <id>]` records `run_failure: AGENT_FAILED` and the reason on the thread. When that session exits, the task is crashed instead of auto-resumed: a board task gets a stranded alert, and a subagent is marked failed. The next launch clears the code. Interactive prompts tell the agent to ask when a required tool, access, or service fails. Silence mode tells it to run `fail` and then end the reply. A regular file at the resolved store path is a retired-store marker: commands fail with the note in that file instead of an I/O error.
 
 Board files stay loadable by 0.8.27. `archived_at` is omitted while unset. 0.8.27 ignores that unknown task field and drops it if it rewrites the file, so a task it archives is dated from `updated_at` once this version runs. `archive_retention_days` is a new store-config key; 0.8.27 keeps unknown config keys and does not expire tasks. Store format is still 5. Sync protocol is still 3. Journal records are unchanged. Expiry is an ordinary task deletion, and this version also removes a thread file whose sync record is marked deleted.
-
 # kanban4ai 0.8.27
 
 Notes are from the reviewed diff since 0.8.26. There were no `.changes/` logs.
@@ -62,7 +75,6 @@ Notes are from the reviewed diff since 0.8.26. There were no `.changes/` logs.
 - **omo is a backend.** oh-my-opencode on the senpi/pi engine joins the pi family. `kanban create --backend omo` launches `omo -p --mode json`, passes effort as `--thinking`, and resumes a captured conversation with `omo --session <id>`. Stdin is closed, the same as pi and omp. Readonly adds `--exclude-tools edit,write`, the same partial file-edit gate as pi. The model list is `models-store.json` merged with `models.json` under `OMO_CODING_AGENT_DIR` (default `~/.omo/agent`); bundled catalogs are compiled into the `omo` binary. Telemetry, replies, provenance, and subscription limits reuse the pi-family parsers. The default config adds an `omo` agent and a per-backend cap of 2.
 
 Board files stay loadable by 0.8.26. No new task fields. Loading a board fills in `agents.omo` and `orchestration.max_running_per_backend.omo` when they are missing. 0.8.26 keeps an extra agent entry and reports an unknown backend cap as a warning rather than refusing the file. A task whose backend is `omo` does not get the pi-family launch flags on 0.8.26. Store format is still 5. Sync protocol is still 3. Journal records are unchanged.
-
 # kanban4ai 0.8.26
 
 Notes are from the reviewed diff since 0.8.25. There were no `.changes/` logs.
@@ -70,7 +82,6 @@ Notes are from the reviewed diff since 0.8.25. There were no `.changes/` logs.
 - **Task diffs include files and git checkouts outside the project.** `kanban track <id> <path>...` records an outside file's original under `.kanban/external/<id>/` (a missing path counts as a new file) or a git checkout's `HEAD`. Tracking a path again keeps that first record. A folder that is not inside a git checkout is refused; track its files one by one. The live Diff tab and the review snapshot written by `kanban done` append those changes under absolute paths. When the project itself has no changes, the source label is **tracked outside files**. A checkout's diff includes later commits, uncommitted edits, and untracked files. Executor prompts tell the agent to track a path before changing it.
 
 Board files stay loadable by 0.8.25. The records are new local files under `.kanban/external/`; 0.8.25 does not read them. A review snapshot written by this version can include those absolute-path hunks, and 0.8.25 still shows that saved patch. No new task fields. Project `config.yaml`, the store format (5), the sync protocol (3), and journal records are unchanged.
-
 # kanban4ai 0.8.25
 
 Notes are from the reviewed diff since 0.8.24. There were no `.changes/` logs.
@@ -78,7 +89,6 @@ Notes are from the reviewed diff since 0.8.24. There were no `.changes/` logs.
 - **The Diff tab keeps the patch the executor submitted.** When an agent finishes with `kanban done`, the board writes that patch to `.kanban/diffs/<id>-<created>.patch`. Review, Done, Archive, and a bot-review phase read this review snapshot, so later edits and worktree cleanup do not change what the review shows. Submitting again replaces that file. A worktree capture includes untracked files and does not stage them. A task already in review before this version, or one with no saved file, still uses the first live source: the worktree against its base, the branch against its base, the landing commit, or backups against the current files.
 
 Board files stay loadable by 0.8.24. The snapshot is a new local file under `.kanban/diffs/`; 0.8.24 does not read it. No new task fields. Project `config.yaml`, the store format (5), the sync protocol (3), and journal records are unchanged.
-
 # kanban4ai 0.8.24
 
 Notes are from the reviewed diff since 0.8.23. There were no `.changes/` logs.
@@ -87,7 +97,6 @@ Notes are from the reviewed diff since 0.8.23. There were no `.changes/` logs.
 - **A plan node can opt into the promptmaxer.** `promptmax: true` on a plan node sets `use_promptmax` on the task `kanban plan` creates, the same way `designer` and `reviewer` already do. The orchestrator prompt documents the key.
 
 Board files stay loadable by 0.8.23. No new task fields: `use_promptmax` already exists. A plan file may include `promptmax`; 0.8.23 ignores that unknown key and does not opt the node in. Project `config.yaml`, the store format (5), the sync protocol (3), and journal records are unchanged.
-
 # kanban4ai 0.8.23
 
 Notes are from the reviewed diff since 0.8.22. There were no `.changes/` logs.
@@ -97,7 +106,6 @@ Notes are from the reviewed diff since 0.8.22. There were no `.changes/` logs.
 - **An optional promptmaxer runs before the designer and the executor.** It runs when `orchestration.designer.promptmax.enabled` is on, or when the task has `use_promptmax` (`kanban create --promptmax`, the task form's Promptmax checkbox, or `use_promptmax` on the HTTP task API). The phase is `promptmax`. The promptmaxer writes an English brief to `.kanban/prompts/<id>.md`, and `kanban done` is refused while that file is empty. The designer or the executor then receives the brief. Style is `expanded` (default) or `mega`. Model `same` uses the task's own backend and model. The Designer settings tab holds the toggle, the Mega checkbox, and the launcher. A card shows `✍ brief` while a promptmax pass is pending or running.
 
 Board files that are not in the `promptmax` phase stay loadable by 0.8.22. `use_promptmax` and `promptmaxed` are omitted while false; 0.8.22 ignores those unknown fields and drops them if it rewrites the file. `run_phase: promptmax` does not parse on 0.8.22, and a journal run whose phase is `promptmaxer` is rejected there as an invalid run descriptor, which can stall sync until that peer is updated. Project `config.yaml` may gain `tui.detail_tab` and `orchestration.designer.promptmax`; 0.8.22 keeps unknown keys and does not apply them. Store format is still 5. Sync protocol is still 3.
-
 # kanban4ai 0.8.22
 
 Notes are from the reviewed diff since 0.8.21. There were no `.changes/` logs.
@@ -105,7 +113,6 @@ Notes are from the reviewed diff since 0.8.21. There were no `.changes/` logs.
 - **Ctrl+O on the Diff tab opens the selected file's folder.** It uses the same file-manager opener as the projects list and a task's pinned result. A worktree diff opens the worktree's copy; any other diff opens the work folder's copy. A deleted file, or a file that is not on disk yet, opens the nearest folder that still exists. The Diff status line includes `Ctrl+O folder`.
 
 Board files stay loadable by 0.8.21. Project `config.yaml`, the store format (5), the sync protocol (3), and journal records are unchanged.
-
 # kanban4ai 0.8.21
 
 Notes are from the reviewed diff since 0.8.20. There were no `.changes/` logs.
@@ -114,7 +121,6 @@ Notes are from the reviewed diff since 0.8.20. There were no `.changes/` logs.
 - **Those chords no longer delete a word in the detail.** The detail always owns Alt+←/→ for the tabs, so word deletion in its text panels stays on Alt+Backspace and Alt+Delete. Dialog text fields still delete a word with Alt+←/→ where no tabs own the chord.
 
 Board files stay loadable by 0.8.20. Project `config.yaml`, the store format (5), the sync protocol (3), and journal records are unchanged.
-
 # kanban4ai 0.8.20
 
 Notes are from the reviewed diff since 0.8.19. There were no `.changes/` logs.
@@ -123,7 +129,6 @@ Notes are from the reviewed diff since 0.8.19. There were no `.changes/` logs.
 - **Detail has a Thread | Diff tab.** `g`, or a click on a tab label in the border title, switches the lower panel. The Diff tab lists every changed file with its `+/−` counts; `↑/↓` select a file, `Enter` or a click expands or collapses its hunks, and PgUp/PgDn/wheel/Home/End scroll. The source is the first that applies: the worktree against its base commit (uncommitted edits included), the branch against its base, the `kanban: land TASK-N` commit, or a non-isolated run's backups against the current files. The tick worker recomputes the diff while that detail is open, at most every 5 seconds, off the render path.
 
 Board files stay loadable by 0.8.19. Project `config.yaml` may gain `tui.detail_header_expanded`; 0.8.19 keeps unknown `tui` keys and does not apply them. Store format is still 5. Sync protocol is still 3. Journal records are unchanged.
-
 # kanban4ai 0.8.19
 
 Notes are from the reviewed diff since 0.8.18. There were no `.changes/` logs.
@@ -132,7 +137,6 @@ Notes are from the reviewed diff since 0.8.18. There were no `.changes/` logs.
 - **Yolo's 24h window stacks under its 1h window.** The limits row draws each provider's shortest window on the upper line and longer windows below, so yolo reads as a column the way claude's 5h/7d does.
 
 Board files stay loadable by 0.8.18. New task keys (`kind`, `sub_state`, `sub_reason`, `seed_commit`, `sub_summary`, `sub_context`, `sub_collected`) and session `wait_trigger` are omitted while unset; 0.8.18 ignores unknown task and session fields. A subagent file still carries `status: in_progress` or `done`, so an older reader can show it as an ordinary card. Project `config.yaml` may gain `orchestration.subagents`; 0.8.18 leaves unknown config keys in place and does not apply them. Store format is still 5. Sync protocol is still 3. Journal records are unchanged. A trigger wait (no `wait_until`) is classified as waiting in this version's sync run projection; 0.8.18 classified a session as waiting only when `wait_until` was set.
-
 # kanban4ai 0.8.18
 
 Notes are from the reviewed diff since 0.8.17. There were no `.changes/` logs.
@@ -142,7 +146,6 @@ Notes are from the reviewed diff since 0.8.17. There were no `.changes/` logs.
 - **Yolo-Auto limits.** The limits row and `kanban limits` add a `yolo` provider (1h and 24h windows) for pi's `yolo-auto` plan. Quota is read from `x-yolo-pressure-*` headers of a one-token probe, at most every 15 minutes unless a window has rolled over, or immediately on a click or `--refresh`. The key is `$YOLO_AUTO_API_KEY` or pi's `models.json`. Unticking yolo on the Global Settings Limits tab stops the probe. The 1h window uses the five-hour executor threshold.
 
 Board files stay loadable by 0.8.17. New task keys (`permission` for any preset other than readonly, `spawned`, `spawn_policy`, `spawn_helper_model`) and session `wait_for` are omitted while unset; 0.8.17 ignores them and drops them if it rewrites the file. A non-readonly preset is therefore invisible to 0.8.17, which still honors `readonly: true`. Project `config.yaml` may gain `default_permission`, backend `permissions`, and `orchestration.spawn` / `inherit.fan_out`; 0.8.17 leaves unknown config keys in place and does not apply them. Store format is still 5. Sync protocol is still 3. Journal records are unchanged.
-
 # kanban4ai 0.8.17
 
 Notes are from the reviewed diff since 0.8.16. There were no `.changes/` logs.
@@ -168,7 +171,6 @@ Board files, project `config.yaml`, journal records, and the sync protocol
 machine-local and a free-form map, so `hidden_backends` is not replicated
 and an older install ignores it. Nothing new is written that an older peer
 has to understand.
-
 # kanban4ai 0.8.16
 
 Notes are from the reviewed diff since 0.8.15. There were no `.changes/` logs.
@@ -187,7 +189,6 @@ Board files, project `config.yaml`, journal records, and the sync protocol
 machine-local and a free-form map, so `hidden_limits` is not replicated and
 an older install ignores it. Nothing new is written that an older peer has
 to understand.
-
 # kanban4ai 0.8.15
 
 Notes are from the reviewed diff since 0.8.14. There were no `.changes/` logs.
@@ -204,7 +205,6 @@ Board files, `config.yaml`, journal records, and the sync protocol (3) stay
 readable by 0.8.14. Store format is still 5. Global `tui` is machine-local
 and a free-form map, so these keys are not replicated and an older install
 ignores them. Nothing new is written that an older peer has to understand.
-
 # kanban4ai 0.8.14
 
 Notes are from the reviewed diff since 0.8.13. There were no `.changes/` logs.
@@ -222,7 +222,6 @@ readable by 0.8.13. Store format is still 5. `tui` is a free-form map, so an
 older peer ignores `follow_hyprland_theme` if 0.8.14 writes it when project
 settings are saved. Nothing new is written that an older peer has to
 understand.
-
 # kanban4ai 0.8.13
 
 Notes are from the reviewed diff since 0.8.12. There were no `.changes/` logs.
@@ -240,7 +239,6 @@ Notes are from the reviewed diff since 0.8.12. There were no `.changes/` logs.
 Board files, `config.yaml`, journal records, and the sync protocol (3) stay
 readable by 0.8.12. Store format is still 5. Nothing new is written that an
 older peer has to understand.
-
 # kanban4ai 0.8.12
 
 Notes are from the reviewed diff since 0.8.11. There were no `.changes/` logs.
@@ -276,7 +274,6 @@ Board files, `config.yaml`, journal records, and the sync protocol (3) stay
 readable by 0.8.11. Store format is still 5. Nothing new is written that an
 older peer has to understand: durability is when bytes hit disk, not a new
 record field.
-
 # kanban4ai 0.8.11
 
 Notes are from the reviewed diff since 0.8.10. There were no `.changes/` logs.
@@ -321,7 +318,6 @@ task field is optional and omitted while unset, `trash.retention_days` is
 a new machine-local store-config key, and the trash directory itself is
 node-local — an older peer ignores the unknown keys and never reads
 `<store>/trash/`.
-
 # kanban4ai 0.8.10
 
 Notes are from the reviewed diff since 0.8.9. There were no `.changes/` logs.
@@ -358,7 +354,6 @@ readable by 0.8.9. The new model entries extend the built-in kimi fallback
 list; the sync-side changes are internal (vector-vector caching, board-scoped
 reads), and the `.kanban/wip/` markers are node-local work queues that older
 peers never read.
-
 # kanban4ai 0.8.9
 
 Notes are from the reviewed diff since 0.8.8. There were no `.changes/` logs.
@@ -370,7 +365,6 @@ Notes are from the reviewed diff since 0.8.8. There were no `.changes/` logs.
 - **Interrupted journal recovery compares file content.** A torn append no longer trusts a matching size and mtime. The journal record schema is unchanged.
 
 Board files, `config.yaml`, and journal records stay readable by 0.8.8. The new session field, stats field, and config keys are optional. Sync protocol stays at 3.
-
 # kanban4ai 0.8.8
 
 First published release since 0.8.4: it also carries the unpublished 0.8.5,
@@ -407,7 +401,6 @@ format 5. Back up the store before the first start.
   numbers, days old, as if they were current. The codex row now reads
   `signed out` until `codex login` (or a codex run that works) brings fresh
   numbers back.
-
 # kanban4ai 0.8.7
 
 - **Per-project uid tables.** `sync/meta/uids.json` (5 MB on the live store:
@@ -445,7 +438,6 @@ format 5. Back up the store before the first start.
   Transfers now run unlocked; the task is re-read afterwards and only the
   reconcile-owned fields are applied, and `mark_review_seen` skips the lock
   when the task is not flagged.
-
 # kanban4ai 0.8.6
 
 - **Sync status light.** The board shows sync state as a coloured dot and a
@@ -484,7 +476,6 @@ format 5. Back up the store before the first start.
   and the sync protocol are the same as 0.8.5. A local crash-recovery intent
   may include an optional `batch` field; older binaries ignore it. 0.8.5 and
   0.8.6 peers interoperate, so either side can be updated first.
-
 # kanban4ai 0.8.5
 
 - **Star sync topology.** Pairing and replication go through a hub: only a
@@ -544,7 +535,6 @@ format 5. Back up the store before the first start.
   fails with `SYNC_STORE_MISMATCH` and a hint.
 - **Local-first stores.** A new store stays local until sync is turned on; a
   `sync/` directory is no longer created for a plain local board.
-
 # kanban4ai 0.8.4
 
 - **One-step phone pairing.** `kanban4ai join CODE@HOST:PORT [--name NAME]`
@@ -556,7 +546,6 @@ format 5. Back up the store before the first start.
   MagicDNS) and prints the `kanban4ai join` command plus its QR.
 - Net unit tests no longer pick up a system-wide `tailscale` from PATH instead
   of their stub binaries.
-
 # kanban4ai 0.8.3
 
 - **Two-level dialog navigation.** New/Edit task, Project Settings, Global
@@ -571,7 +560,6 @@ format 5. Back up the store before the first start.
   highlights identify the block being edited. The Sync page follows the same
   navigation model and closes an open input form before leaving its block.
 - Small flat dialogs retain their existing field navigation.
-
 # kanban4ai 0.8.2
 
 - **Responsive project switching.** Opening a project or returning to the
@@ -585,7 +573,6 @@ format 5. Back up the store before the first start.
   once instead of parsing the sync journal separately for every task.
 - **Complete release deployment.** The maintainer release workflow now checks
   and updates both the laptop's serve binary and the kanban-server sync node.
-
 # kanban4ai 0.8.1
 
 - **Continue work on another node.** `kanban continue TASK-N --node <name>`
@@ -603,7 +590,6 @@ format 5. Back up the store before the first start.
   launch requests even when automatic queue dispatch is disabled.
 - **Final TUI checkpoint.** Exiting a TUI also publishes WIP when a separate
   daemon owns sync, without announcing that the still-running node went offline.
-
 # kanban4ai 0.8.0
 
 Multi-node release: a laptop, a home server and a phone can now share one
@@ -726,7 +712,6 @@ in 0.7.x and existing on-disk boards are read unchanged. The full design is in
 
 - **Documentation.** New `docs/sync.md` (design, pairing and server/laptop
   setup) and `docs/android.md` (kanban4ai on a phone in proot Arch).
-
 # kanban4ai 0.7.6
 
 Task threads render Markdown, and the task description field keeps its
@@ -741,7 +726,6 @@ visible text inside the 5–20 row limit.
 - **Description field height.** New-task and edit dialogs count the description
   box borders separately from its text. The field shows 5 to 20 text rows and
   scrolls the rest, including on a short terminal.
-
 # kanban4ai 0.7.5
 
 A task can forbid questions, Analytics shows that task's share of each
@@ -769,7 +753,6 @@ provider limit, and a running card's token counts match the same panel.
   effort, agent, executor pool slots, and the other dialog selectors move
   the selection with Up/Down and step to the next field only from the first
   or last option.
-
 # kanban4ai 0.7.4
 
 Open boards do less repeated work, a project can give every task the same
@@ -810,7 +793,6 @@ instructions, and suggestion counts sit on the card border.
 - Thread save, board-note dedupe and compaction hold the board lock. A stale
   writer no longer resurrects unchanged compacted notes; a new reply still
   keeps its referenced parent.
-
 # kanban4ai 0.7.3
 
 Hand-made tasks keep the assignment they were given, and a text field draws
@@ -832,7 +814,6 @@ its cursor only while that field is focused.
   `src/tui/detail.rs`). Unfocused text areas in dialogs and the review-edits
   editor no longer draw the reversed cursor cell, including while the
   pointer is only hovering. Hover still highlights the field border.
-
 # kanban4ai 0.7.2
 
 Agent settings blocks are always rendered again: the task form and the
@@ -848,7 +829,6 @@ setup, including default ones.
   the task dialog and the settings tabs. The gating is dropped and the
   blocks always render; picking Default remains valid and explicit
   per-role assignments stay pinned.
-
 # kanban4ai 0.7.1
 
 Stuck post-landing worktree cleanups no longer spin on every pump tick or flood
@@ -865,7 +845,6 @@ task threads with repeated failure notes.
 - **Leftover worktree residue is swept.** A worktree directory without `.git`
   (a tool cache recreated after git removed the checkout) is deleted and the
   worktree list pruned, instead of failing forever with "not a working tree".
-
 # kanban4ai 0.7.0
 
 Text editing and task forms become more predictable, explicit agent assignments
@@ -902,7 +881,6 @@ survive executor-pool selection, and live transcript parsing is incremental.
 - **Queued launch accounting follows the resolved assignment.** Session IDs
   and slot accounting use the backend/model selected after the pool walk and
   the run phase being launched, rather than stale pre-claim settings.
-
 # kanban4ai 0.6.26
 
 Limits fix: the kimi provider row no longer shows a monthly `code` window.
@@ -917,7 +895,6 @@ limit.
   instead of mapping it to a `code` window, and `parse_omp_kimi_history`
   drops the "Monthly code" history row. The `5h` burst window and the
   monthly total window are unchanged.
-
 # kanban4ai 0.6.25
 
 Three TUI refinements: Alt+Up/Down walk the detail's panel stack without
@@ -948,7 +925,6 @@ values, and the agent settings block hides when no agents are configured.
 - **Tests: deflake limits row tests** (`src/tui/tests.rs`). Removed timing
   dependencies and race conditions from snapshot tests for the task limits row
   rendering.
-
 # kanban4ai 0.6.24
 
 The task detail becomes type-to-edit, and tmux attach is gone: a Review task
@@ -985,7 +961,6 @@ firing hotkeys, and every action moves to `Alt+letter`.
   agents were always watched through the board's log/telemetry; the attach
   path duplicated that with a second input thread and is no longer worth its
   complexity.
-
 # kanban4ai 0.6.23
 
 Three TUI quality-of-life fixes: thread messages show when they were written,
@@ -1021,7 +996,6 @@ can paste transcripts with Ctrl+V.
   attach a clipboard image instead when there is no text (or the text is an
   image file path). With no text field focused the keys keep their normal
   meaning.
-
 # kanban4ai 0.6.22
 
 The Kimi Code CLI becomes a first-class agent backend, and the Global
@@ -1049,7 +1023,6 @@ Settings Backends tab can reorder every project's backend pickers.
   follow in config order. Display only — launch resolution and defaults
   ignore it. Edited on the Global Settings Backends tab with Shift+↑/↓ or
   K/J moving the focused backend.
-
 # kanban4ai 0.6.21
 
 Kimi limits renew an expired omp token instead of replaying old usage, a
@@ -1080,7 +1053,6 @@ human model pick is kept, and the Projects screen can hide projects.
   task's backend, model, effort, or agent clears a materialized
   `role_profile` and resets `roster_index`, unless that edit set the
   profile itself. The next dispatch keeps the human pick.
-
 # kanban4ai 0.6.20
 
 Codex joins the live-catalog backends, and TUI text copies now respect pane
@@ -1110,7 +1082,6 @@ boundaries and paragraph wraps.
 - **Move-task dialog status list** (`src/tui/dialogs.rs`). The target-status
   list sizes itself to every status option, so boards with custom columns no
   longer bury choices behind a scroll.
-
 # kanban4ai 0.6.19
 
 Per-task analytics now expose cumulative agent runtime and token usage in the
@@ -1132,7 +1103,6 @@ after an agent exits.
   `src/core/daemon.rs`, `docs/worktrees.md`). Completion from inside an agent
   worktree no longer removes the current working directory before the agent
   exits; deferred cleanup is finalized on agent exit or by a daemon sweep.
-
 # kanban4ai 0.6.18
 
 Project settings can now inherit selected groups from the machine-wide
@@ -1158,7 +1128,6 @@ limits, task sorting, restart, designer, reviewer, and executor behavior.
   and persistence behavior.
 - TUI settings and inheritance controls, including inherited designer,
   reviewer, and executor groups.
-
 # kanban4ai 0.6.17
 
 The Kimi limits row now uses the detailed five-hour burst quota when Kimi's
@@ -1172,7 +1141,6 @@ usage response includes both a detailed `limits[]` entry and the duplicate
   duplicate aggregate is used only when no detailed five-hour row exists.
   Monthly total/code quotas and the legacy summary fallback remain available.
   Regression coverage verifies the detailed row's usage and reset time win.
-
 # kanban4ai 0.6.16
 
 The new/edit task form is regrouped: the parent dialog keeps Title,
@@ -1191,7 +1159,6 @@ popup.
   time. `SubPopup` generalizes the nested-popup machinery shared by both
   popups, and invalid launch-time validation now reopens the popup on the
   time field instead of losing the staged values.
-
 # kanban4ai 0.6.15
 
 Chain-aware board sorting, a reworked limits row with Kimi support and
@@ -1288,7 +1255,6 @@ signed in, and the spend pi logged for a Gemini API key.
 - `gemini_local_usage_tallies_pi_spend_and_the_last_429`
 - `limits_row_shows_gemini_quota_and_spend`
 - release quality gates listed below
-
 # kanban4ai 0.6.13
 
 Starting an isolated task no longer freezes the TUI, and a board that only
@@ -1335,7 +1301,6 @@ runs headless Claude agents keeps the Claude limits row current.
 - `claude_rate_limit_event_maps_unified_windows`,
   `claude_rate_limit_event_ignores_other_events`
 - release quality gates listed below
-
 # kanban4ai 0.6.12
 
 Grok Build is a first-class agent backend. Delegated tasks can run `grok`
@@ -1388,7 +1353,6 @@ Messages API path.
   `claude_gathers_every_assistant_message_and_ignores_result` (grok path)
 - `provider_for("grok", …)` and default `max_running_per_backend.grok` is 2
 - release quality gates listed below
-
 # kanban4ai 0.6.11
 
 Grok remaining no longer goes n/a on a live billing period that omits
@@ -1420,7 +1384,6 @@ Grok remaining no longer goes n/a on a live billing period that omits
   `grok_billing_reads_wrapped_and_string_percents`,
   `grok_token_needs_refresh_reads_expires_at`
 - release quality gates listed below
-
 # kanban4ai 0.6.10
 
 Two release fixes: safer Codex subscription probing and corrected
@@ -1441,7 +1404,6 @@ drag-and-drop chaining direction.
 
 - `dropping_a_card_onto_another_card_chains_the_two_tasks`
 - release quality gates listed below
-
 # kanban4ai 0.6.9
 
 Per-task readonly mode for delegated agents, and a drag&drop overhaul
@@ -1491,7 +1453,6 @@ that turns a mouse drop into a full run action instead of a bare move.
 - `cargo fmt --all -- --check`, `cargo clippy --all-targets -- -D warnings`,
   `cargo test --locked`, `cargo build --release --locked`, and
   `sh scripts/test-packaging.sh`
-
 # kanban4ai 0.6.8
 
 Six popular color themes join the built-in TUI palette.
@@ -1503,7 +1464,6 @@ Six popular color themes join the built-in TUI palette.
   also offer `catppuccin-mocha`, `tokyo-night`, `rose-pine`, `kanagawa`,
   `one-dark`, and `github-dark`. The quick-toggle cycle wraps from
   `github-dark` back to `dark`.
-
 # kanban4ai 0.6.7
 
 Project Settings now offers every built-in theme, and two agent-facing
@@ -1550,7 +1510,6 @@ in-place update.
 - `cargo fmt --all -- --check`, `cargo clippy --all-targets -- -D warnings`,
   `cargo test --locked`, `cargo build --release --locked`, and
   `sh scripts/test-packaging.sh`
-
 # kanban4ai 0.6.6
 
 Orchestrated plan nodes no longer inherit the planner's large model. A
@@ -1586,7 +1545,6 @@ instead of every child running opus/high because the planner did.
 - the orchestrator prompt lists pool contents and the unset-role default
   (`tests/graph_test.rs`:
   `the_orchestrator_prompt_lists_the_executor_pools_and_the_default_role`)
-
 # kanban4ai 0.6.5
 
 The board starts work on a provider that still has quota, and can wait until
@@ -1678,7 +1636,6 @@ executor roster is its own page.
 - full `cargo test --locked`, `cargo clippy --all-targets -- -D warnings`,
   `cargo build --release --locked`, `sh scripts/test-packaging.sh`,
   `sh scripts/token-budget.sh`
-
 # kanban4ai 0.6.4
 
 The board learns to plan in graphs: a task can wait on its dependencies (an
@@ -1767,7 +1724,6 @@ silently.
   `.agents/skills/` with `docs/releasing.md` aligned, AGENTS.md/CLAUDE.md are
   trimmed, and the tracked AUR packaging metadata catches up to the published
   0.6.3-1.
-
 # kanban4ai 0.6.3
 
 Codex CLI joins the board as a first-class agent backend — non-interactive
@@ -1835,7 +1791,6 @@ and the TUI keeps every registered board moving, not just the one on screen.
 - full `cargo test --locked`, `cargo clippy --all-targets -- -D warnings`,
   `cargo build --release --locked`, `sh scripts/test-packaging.sh`,
   `sh scripts/token-budget.sh`
-
 # kanban4ai 0.6.2
 
 The board starts counting what the agents cost — tokens and time — and the
@@ -1892,65 +1847,6 @@ to be buttons.
   `projects_screen_smart_sort_orders_tiers_by_last_opened`,
   `projects_screen_smart_name_sort_orders_tiers_by_display_name`)
 - `smart_name` survives a config round-trip (`src/core/global.rs` tests)
-- full `cargo test --locked`, `cargo clippy --all-targets -- -D warnings`,
-  `cargo build --release --locked`, `sh scripts/test-packaging.sh`,
-  `sh scripts/token-budget.sh`
-
-# kanban4ai 0.6.1
-
-Relaunches stop paying twice: automatic relaunches of pi/omp agents now reopen
-the backend's own conversation instead of re-briefing a fresh one, and the
-fixed prompt text that every delegated session carries got smaller.
-
-## Added
-
-- **Native conversation resume for pi/omp relaunches** (`agent/backends.rs`,
-  `agent/prompt.rs`, `core/operations.rs`). Crash restarts, queue resumes, and
-  wake-after-answer relaunches look up the task's most recent completed
-  session with a recorded backend conversation id (provenance manifest, same
-  backend) and reopen it — pi via `--session <id>`, omp via `--resume <id>`
-  — instead of starting a fresh conversation. The relaunch sends a small
-  follow-up prompt (`build_resume_prompt`) that carries only the new board
-  session identity, the finish command for the role, and the thread delta
-  since the previous session; the backend already holds the original task,
-  rules, and tool history. Provenance is harvested before exit
-  reconciliation, so the just-finished conversation id is available when the
-  successor launch is built. Human-started resets are never resumed.
-- **`kanban ask-form --help` documents the schema**
-  (`cli/mod.rs`). The strict YAML form schema moved into the command's help
-  text, so agents are pointed at it instead of carrying the example in every
-  prompt.
-
-## Changed
-
-- **Slimmer delegated-agent prompts** (`agent/prompt.rs`). The detach/waiting
-  guidance and the ask-form example were condensed to a couple of lines that
-  reference `--help`; every session prompt (executor, designer, reviewer)
-  shrinks accordingly.
-- **No double replay of a run's reply** (`agent/prompt.rs`). When a captured
-  whole-session reply repeats context that the same run already posted
-  explicitly, the reply is skipped and only the concise context record is
-  replayed into the next prompt.
-
-## Docs and tooling
-
-- **`AGENTS.md` cut from ~1.6k lines to a project shape**
-  (`AGENTS.md`, `docs/*`, `scripts/token-budget.sh`). Long-form reference
-  moved into `docs/` (data model, CLI, config, orchestration, worktrees, TUI,
-  limits, agent I/O, releasing, token profile), loaded on demand; the
-  auto-loaded file keeps only architecture, rules, and a doc map.
-  `scripts/token-budget.sh` keeps the auto-loaded files small.
-- **Token profiler** (`scripts/profile-tokens.py`,
-  `docs/token-profile.md`). Measures what the board and `AGENTS.md` actually
-  cost an agent from the run history in `.kanban/logs/`, per stage and
-  cross-project.
-
-## Verification coverage
-
-- relaunch reopens the native conversation with the delta prompt
-  (`tests/agent_test.rs`: `pi_family_auto_relaunch_resumes_native_conversation_with_delta_prompt`)
-- captured reply not replayed when the run posted explicit context
-  (`tests/agent_test.rs`: `full_prompt_does_not_replay_agent_reply_when_same_run_posted_context`)
 - full `cargo test --locked`, `cargo clippy --all-targets -- -D warnings`,
   `cargo build --release --locked`, `sh scripts/test-packaging.sh`,
   `sh scripts/token-budget.sh`
