@@ -4,7 +4,9 @@
 mod common;
 
 use kanban4ai::agent::{build_agent_prompt, build_resume_prompt};
+use kanban4ai::core::config::Config;
 use kanban4ai::core::context::ContextManager;
+use kanban4ai::core::global::GlobalConfig;
 use kanban4ai::core::models::{Role, SubCollected, SubState, Task};
 use kanban4ai::core::operations::Operations;
 use kanban4ai::core::storage::NewTask;
@@ -178,6 +180,64 @@ fn subagent_instructions_reach_only_subagents_and_project_ones_never_do() {
     .unwrap();
     assert!(!sub_prompt.contains("PARENT-CONTEXT-SECRET"));
     assert!(!sub_prompt.contains("PARENT-THREAD-SECRET"));
+}
+
+#[test]
+fn global_prompt_text_is_segregated_on_fresh_and_resume_prompts() {
+    let (dir, mut ops, _recorder) = common::ops_with_recorder(true);
+    let global_path = dir.path().join("global.yaml");
+    let global = GlobalConfig {
+        instructions: "GLOBAL-COMMON".into(),
+        subagent_instructions: "GLOBAL-SUBAGENT".into(),
+        ..Default::default()
+    };
+    std::fs::write(&global_path, serde_yaml_ng::to_string(&global).unwrap()).unwrap();
+    ops.config = Config::new(dir.path()).with_global_file(Some(global_path.clone()));
+
+    let parent = parent(&ops);
+    let child = load(&ops, &spawn(&ops, &parent, "Research").id);
+    let roots =
+        kanban4ai::core::project::Roots::same(dir.path()).with_global_file(Some(&global_path));
+    let sub = build_agent_prompt(
+        roots,
+        &child,
+        child.session.as_deref().unwrap(),
+        false,
+        Role::Executor,
+    )
+    .unwrap();
+    assert!(sub.contains("GLOBAL-SUBAGENT"));
+    assert!(!sub.contains("GLOBAL-COMMON"));
+    let roots =
+        kanban4ai::core::project::Roots::same(dir.path()).with_global_file(Some(&global_path));
+    let resume = build_resume_prompt(
+        roots,
+        &child,
+        "ses-sub-resume",
+        child.session.as_deref().unwrap(),
+        Role::Executor,
+    )
+    .unwrap();
+    assert!(resume.contains("GLOBAL-SUBAGENT"));
+    assert!(!resume.contains("GLOBAL-COMMON"));
+
+    let roots =
+        kanban4ai::core::project::Roots::same(dir.path()).with_global_file(Some(&global_path));
+    let fresh = build_agent_prompt(roots, &parent, "ses-parent", false, Role::Reviewer).unwrap();
+    assert!(fresh.contains("GLOBAL-COMMON"));
+    assert!(!fresh.contains("GLOBAL-SUBAGENT"));
+    let roots =
+        kanban4ai::core::project::Roots::same(dir.path()).with_global_file(Some(&global_path));
+    let resumed = build_resume_prompt(
+        roots,
+        &parent,
+        "ses-parent-resume",
+        "ses-parent",
+        Role::Designer,
+    )
+    .unwrap();
+    assert!(resumed.contains("GLOBAL-COMMON"));
+    assert!(!resumed.contains("GLOBAL-SUBAGENT"));
 }
 
 #[test]

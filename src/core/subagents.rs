@@ -5,8 +5,8 @@
 //! only through its parent (`kanban sub …`):
 //!
 //! - it starts at once, outside the board queue, under its own caps
-//!   (`orchestration.subagents`); beyond `max_parallel_per_parent` it waits
-//!   FIFO in the parent's own queue;
+//!   (`orchestration.subagents`); spawn is refused at the parent's parallel
+//!   limit, while the board-wide subagent limit queues eligible children;
 //! - `sub done` makes it terminal and keeps its branch for the parent, which
 //!   merges it into the parent's worktree (`sub merge`) or drops it
 //!   (`sub discard`); the project only changes when the parent lands;
@@ -171,26 +171,30 @@ impl Operations {
                     parent.id, effective.source
                 )));
             }
-            if let Some(existing) = self.storage.list_tasks(None)?.iter().find(|t| {
-                t.is_live_subagent()
-                    && t.parent_task.as_deref() == Some(&parent.id)
-                    && t.title == request.title
-                    && t.description.trim() == request.description.trim()
+            let tasks = self.storage.list_tasks(None)?;
+            let children = tasks.iter().filter(|task| {
+                (task.spawned || task.is_subagent())
+                    && task.parent_task.as_deref() == Some(&parent.id)
+            });
+            let live_children = children.clone().filter(|task| task.is_live_subagent());
+            if let Some(existing) = live_children.clone().find(|task| {
+                task.title == request.title && task.description.trim() == request.description.trim()
             }) {
                 return Err(KanbanError::Permission(format!(
                     "live subagent {} already has the same title and description",
                     existing.id
                 )));
             }
-            let children = self
-                .storage
-                .list_tasks(None)?
-                .iter()
-                .filter(|t| {
-                    (t.spawned || t.is_subagent()) && t.parent_task.as_deref() == Some(&parent.id)
-                })
-                .count();
-            if children >= effective.max_children {
+            let orch = self.config.get_orchestration()?;
+            let live = live_children.count();
+            let max_parallel = orch.subagents.max_parallel_per_parent;
+            if live >= max_parallel {
+                return Err(KanbanError::Permission(format!(
+                    "{} already has {live} live subagents (max_parallel_per_parent={max_parallel}); wait for previous subagents with `kanban sub wait` and retry",
+                    parent.id
+                )));
+            }
+            if children.count() >= effective.max_children {
                 return Err(KanbanError::Permission(format!(
                     "{} reached orchestration.subagents.max_children ({})",
                     parent.id, effective.max_children
@@ -198,7 +202,6 @@ impl Operations {
             }
             let explicit =
                 request.backend.is_some() || request.model.is_some() || request.effort.is_some();
-            let orch = self.config.get_orchestration()?;
             let profile = if explicit {
                 None
             } else {
@@ -228,7 +231,8 @@ impl Operations {
                 .map(str::trim)
                 .filter(|text| !text.is_empty())
                 .map(|text| cap_chars(text, orch.subagents.context_budget_chars));
-            let mut task = self.create_task(NewTask {
+            let task_id = self.storage.get_next_subagent_id(&parent.id)?;
+            let new_task = self.materialize_new_task(NewTask {
                 title: request.title,
                 description: request.description,
                 agent_backend: if profile.is_some() {
@@ -268,18 +272,21 @@ impl Operations {
                 role_profile: profile.map(str::to_owned),
                 ..NewTask::default()
             })?;
-            task.kind = Some(TaskKind::Subagent);
-            task.sub_state = Some(SubState::Queued);
-            task.status = TaskStatus::InProgress;
-            // Legacy readers (and the spawn-ancestry depth walk) still see a
-            // spawned helper.
-            task.spawned = true;
-            task.spawn_policy = Some(SpawnPolicy::Allowed);
-            task.explicit_assignment = profile.is_none();
-            task.seed_commit = seed.clone();
-            task.sub_context = context;
-            task.updated_at = timefmt::now();
-            self.storage.save_task(&task)?;
+            let task = self.storage.create_task_with_id(
+                new_task,
+                TaskStatus::InProgress,
+                task_id,
+                |task| {
+                    task.kind = Some(TaskKind::Subagent);
+                    task.sub_state = Some(SubState::Queued);
+                    // Legacy readers and the ancestry depth walk use spawned.
+                    task.spawned = true;
+                    task.spawn_policy = Some(SpawnPolicy::Allowed);
+                    task.explicit_assignment = profile.is_none();
+                    task.seed_commit = seed.clone();
+                    task.sub_context = context;
+                },
+            )?;
             let threads = self.thread_manager()?;
             threads.post_board_note(
                 &parent.id,

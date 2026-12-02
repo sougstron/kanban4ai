@@ -301,6 +301,11 @@ KANBAN_SESSION={session_id}; use \"$KANBAN_CMD\" for kanban commands.\n",
 /// The project-wide `instructions:` and the other role files never reach a
 /// subagent.
 fn append_subagent_instructions(roots: Roots<'_>, prompt: &mut String) {
+    if let Some(text) = global_prompt(roots, false) {
+        prompt.push_str("\nGlobal instructions for subagents:\n");
+        prompt.push_str(&text);
+        prompt.push('\n');
+    }
     let path = roots.data_path("instructions").join("subagent.md");
     let Ok(text) = std::fs::read_to_string(&path) else {
         return;
@@ -1035,11 +1040,31 @@ Column ownership:
 
 /// Read the current project-wide settings for fresh launches and native resumes.
 fn append_project_instructions(roots: Roots<'_>, prompt: &mut String) {
+    if let Some(text) = global_prompt(roots, true) {
+        prompt
+            .push_str("\nGlobal instructions (from Global Settings); they apply to every task:\n");
+        prompt.push_str(&text);
+        prompt.push('\n');
+    }
     if let Ok(Some(text)) = Config::new(roots.data_root).get_instructions() {
         prompt.push_str(&format!(
             "\nProject instructions (from Project Settings); they apply to every task in this project and supersede earlier Project Settings instructions:\n{text}\n"
         ));
     }
+}
+
+fn global_prompt(roots: Roots<'_>, common: bool) -> Option<String> {
+    let config = roots
+        .global_file
+        .map(|path| Config::new(roots.data_root).with_global_file(Some(path.to_path_buf())))
+        .unwrap_or_else(|| Config::new(roots.data_root));
+    let (global, _) = config.load_global();
+    let text = if common {
+        global.instructions
+    } else {
+        global.subagent_instructions
+    };
+    (!text.trim().is_empty()).then(|| text.trim().to_string())
 }
 
 /// Project instructions that belong to one role only, read from

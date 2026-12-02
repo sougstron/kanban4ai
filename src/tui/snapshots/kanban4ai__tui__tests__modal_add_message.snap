@@ -1,5 +1,6 @@
 ---
 source: src/tui/tests.rs
+assertion_line: 1247
 expression: render_snapshot(&mut app)
 ---
 ┌ To Do (1) ───────────┐┌ In Progress (0) ─────┐┌ Review (1) ──────────┐┌ Done (0) ── ▸ Kanban ┐
@@ -9,7 +10,7 @@ expression: render_snapshot(&mut app)
 ││☑ interactiv┌ Add to thread ───────────────────────────────────────────────────┐             │
 │└────────────│Add a thread message to TASK-001                                  │             │
 │             │                                                                  │             │
-│             │┌ Kind ──────────────────────────────────────────────────────────┐│             │
+│             │┌ <> Kind ───────────────────────────────────────────────────────┐│             │
 │             ││› context                                                       ││             │
 │             ││  suggestion                                                    ││             │
 │             │└────────────────────────────────────────────────────────────────┘│             │

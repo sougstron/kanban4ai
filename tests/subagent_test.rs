@@ -241,7 +241,7 @@ fn check_sessions_repairs_sessionless_running_subagent() {
 }
 
 #[test]
-fn subagents_bypass_board_caps_and_queue_fifo_per_parent() {
+fn subagents_use_parent_ids_and_enforce_parallel_cap() {
     let (_dir, ops, recorder) = common::ops_with_recorder(true);
     let mut cfg = ops.config.load_raw().unwrap();
     cfg.orchestration
@@ -255,34 +255,38 @@ fn subagents_bypass_board_caps_and_queue_fifo_per_parent() {
     );
     // The parent holds the only board slot.
     let parent = parent(&ops);
-    let subs: Vec<Task> = (0..6)
+    let subs: Vec<Task> = (0..3)
         .map(|i| spawn(&ops, &parent, &format!("Sub {i}")))
         .collect();
     let states = |ops: &Operations| -> Vec<Option<SubState>> {
         subs.iter().map(|s| load(ops, &s.id).sub_state).collect()
     };
     let running = Some(SubState::Running);
-    let queued = Some(SubState::Queued);
+    assert_eq!(states(&ops), vec![running, running, running]);
     assert_eq!(
-        states(&ops),
-        vec![running, running, running, queued, queued, queued]
+        subs.iter().map(|task| task.id.as_str()).collect::<Vec<_>>(),
+        ["TASK-001-1", "TASK-001-2", "TASK-001-3"]
     );
+    let error = ops
+        .sub_spawn(
+            SubSpawnRequest {
+                parent_id: parent.id.clone(),
+                title: "Sub 3".into(),
+                ..Default::default()
+            },
+            "ses-parent",
+        )
+        .unwrap_err()
+        .to_string();
+    assert!(error.contains("kanban sub wait") && error.contains("max_parallel_per_parent"));
     // Nothing ever enters the board queue.
     assert!(ops.dispatch_queue().unwrap().is_empty());
     finish(&ops, &subs[0].id, "first");
-    assert_eq!(
-        states(&ops),
-        vec![
-            Some(SubState::Done),
-            running,
-            running,
-            running,
-            queued,
-            queued
-        ]
-    );
-    assert_eq!(launches(&recorder, &subs[3].id), 1);
-    assert_eq!(launches(&recorder, &subs[4].id), 0);
+    let fourth = spawn(&ops, &parent, "Sub 3");
+    assert_eq!(states(&ops), vec![Some(SubState::Done), running, running]);
+    assert_eq!(load(&ops, &fourth.id).sub_state, running);
+    assert_eq!(fourth.id, "TASK-001-4");
+    assert_eq!(launches(&recorder, &fourth.id), 1);
 }
 
 #[test]

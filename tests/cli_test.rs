@@ -2319,7 +2319,10 @@ fn parent_done_refuses_live_subagents_unless_cancelled() {
         .args(["done", &parent.id, "--agent", "--cancel-subagents"])
         .assert()
         .success()
-        .stdout(predicate::str::contains("Cancelled subagent TASK-002"));
+        .stdout(predicate::str::contains(format!(
+            "Cancelled subagent {}-1",
+            parent.id
+        )));
     assert_eq!(
         ops.get_task(&parent.id).unwrap().unwrap().status,
         kanban4ai::core::models::TaskStatus::Review

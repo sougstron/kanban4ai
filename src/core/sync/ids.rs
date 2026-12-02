@@ -5,7 +5,7 @@
 //! node derives the same winner (earliest creation HLC, node id breaks ties)
 //! and renumbers the other to the next unclaimed number.
 use super::*;
-use crate::core::storage::Storage;
+use crate::core::storage::{Storage, is_subagent_id};
 
 /// Task fields that hold other tasks' ids; replicated as UIDs.
 const REFERENCES: [&str; 3] = ["parent_task", "chained_to", "depends_on"];
@@ -143,10 +143,14 @@ pub(super) fn assign(
     );
     let mut result = BTreeMap::new();
     let mut taken = BTreeSet::new();
+    let mut taken_non_numeric = BTreeSet::new();
     let mut losers = Vec::new();
     for (_, uid, display) in tasks {
         match display {
-            Some(display) if taken.insert(number(&display).expect("claimed number")) => {
+            Some(display)
+                if number(&display).is_some_and(|number| taken.insert(number))
+                    || is_subagent_id(&display) && taken_non_numeric.insert(display.clone()) =>
+            {
                 result.insert(uid, (display.clone(), Some(display)));
             }
             display => losers.push((uid, display)),
@@ -334,4 +338,40 @@ pub(crate) fn renamed(board: &Path, id: &str) -> Result<Option<String>> {
         .get(&display_key(project, id))
         .map(|uid| task_display(&state, project, uid))
         .filter(|display| display != id))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::core::sync::projection::{Claim, Lifecycle};
+
+    #[test]
+    fn child_display_ids_are_stable_in_sync_assignment() {
+        let mut state = JournalState::default();
+        state.lifecycle.insert(
+            serde_json::to_string(&("project", "task", "parent-uid")).unwrap(),
+            Lifecycle {
+                created: Some(Hlc(1, 0, "node".into())),
+                claim: Some(Claim {
+                    hlc: Hlc(1, 0, "node".into()),
+                    id: "TASK-001".into(),
+                }),
+                ..Default::default()
+            },
+        );
+        state.lifecycle.insert(
+            serde_json::to_string(&("project", "task", "child-uid")).unwrap(),
+            Lifecycle {
+                created: Some(Hlc(2, 0, "node".into())),
+                claim: Some(Claim {
+                    hlc: Hlc(2, 0, "node".into()),
+                    id: "TASK-001-1".into(),
+                }),
+                ..Default::default()
+            },
+        );
+
+        let assigned = assign(&state, "project");
+        assert_eq!(assigned["child-uid"].0, "TASK-001-1");
+    }
 }

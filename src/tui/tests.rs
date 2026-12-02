@@ -10640,15 +10640,18 @@ fn global_settings_projects_tab_hides_and_restores_a_project() {
     };
     assert_eq!(project_rows(&app), 1);
 
-    // Left from Common wraps onto Sync, then Limits, then the Projects tab,
-    // Global Settings only.
+    // Left from Common wraps onto Sync, then the consolidated Global tab.
     app.handle_key(key(KeyCode::Char('s')))
         .expect("open global settings");
     app.handle_key(key(KeyCode::Left)).expect("sync tab");
-    app.handle_key(key(KeyCode::Left)).expect("limits tab");
-    app.handle_key(key(KeyCode::Left)).expect("projects tab");
+    app.handle_key(key(KeyCode::Left)).expect("global tab");
     let modal = app.modal.as_ref().expect("global settings modal");
-    assert_eq!(modal.settings_tab, SettingsTab::Projects);
+    assert_eq!(modal.settings_tab, SettingsTab::Global);
+    app.modal
+        .as_mut()
+        .unwrap()
+        .focus_field(DialogField::ProjectVisibility);
+    let modal = app.modal.as_ref().unwrap();
     assert_eq!(modal.active_field(), DialogField::ProjectVisibility);
     assert!(modal.project_visibility[0].visible);
     app.handle_key(key(KeyCode::Enter))
@@ -10677,8 +10680,11 @@ fn global_settings_projects_tab_hides_and_restores_a_project() {
     // Ticking it again brings the row back.
     app.handle_key(key(KeyCode::Char('s'))).expect("reopen");
     app.handle_key(key(KeyCode::Left)).expect("sync tab");
-    app.handle_key(key(KeyCode::Left)).expect("limits tab");
-    app.handle_key(key(KeyCode::Left)).expect("projects tab");
+    app.handle_key(key(KeyCode::Left)).expect("global tab");
+    app.modal
+        .as_mut()
+        .unwrap()
+        .focus_field(DialogField::ProjectVisibility);
     assert!(!app.modal.as_ref().unwrap().project_visibility[0].visible);
     app.handle_key(key(KeyCode::Enter))
         .expect("step into the list");
@@ -10706,13 +10712,18 @@ fn global_settings_limits_tab_hides_and_restores_a_provider() {
     let _ = std::fs::remove_dir_all(&work);
     let (store_dir, mut app) = projects_app(&work, None);
 
-    // Left from Common wraps onto Sync, then Limits.
+    // Left from Common wraps onto Sync, then the consolidated Global tab.
     app.handle_key(key(KeyCode::Char('s')))
         .expect("open global settings");
     app.handle_key(key(KeyCode::Left)).expect("sync tab");
-    app.handle_key(key(KeyCode::Left)).expect("limits tab");
+    app.handle_key(key(KeyCode::Left)).expect("global tab");
     let modal = app.modal.as_ref().expect("global settings modal");
-    assert_eq!(modal.settings_tab, SettingsTab::Limits);
+    assert_eq!(modal.settings_tab, SettingsTab::Global);
+    app.modal
+        .as_mut()
+        .unwrap()
+        .focus_field(DialogField::LimitsVisibility);
+    let modal = app.modal.as_ref().unwrap();
     assert_eq!(modal.active_field(), DialogField::LimitsVisibility);
     let providers: Vec<&str> = modal
         .limits_visibility
@@ -10772,15 +10783,13 @@ fn global_settings_backends_tab_reorders_backend_pickers() {
     let _ = std::fs::remove_dir_all(&work);
     let (store_dir, mut app) = projects_app(&work, None);
 
-    // Left from Common wraps onto Sync, then Limits, Projects, then Backends.
+    // Left from Common wraps onto Sync, then the consolidated Global tab.
     app.handle_key(key(KeyCode::Char('s')))
         .expect("open global settings");
     app.handle_key(key(KeyCode::Left)).expect("sync tab");
-    app.handle_key(key(KeyCode::Left)).expect("limits tab");
-    app.handle_key(key(KeyCode::Left)).expect("projects tab");
-    app.handle_key(key(KeyCode::Left)).expect("backends tab");
+    app.handle_key(key(KeyCode::Left)).expect("global tab");
     let modal = app.modal.as_ref().expect("global settings modal");
-    assert_eq!(modal.settings_tab, SettingsTab::Backends);
+    assert_eq!(modal.settings_tab, SettingsTab::Global);
     assert_eq!(modal.active_field(), DialogField::BackendOrder);
     let before = modal.backend_order.clone();
     assert!(before.len() >= 2, "{before:?}");
@@ -10827,10 +10836,10 @@ fn global_settings_auto_tab_saves_auto_mode() {
     let _ = std::fs::remove_dir_all(&work);
     let (store_dir, mut app) = projects_app(&work, None);
 
-    // Left from Common wraps onto Sync, Limits, Projects, Backends, then Auto.
+    // Left from Common wraps onto Sync, Global, Prompt, then Auto.
     app.handle_key(key(KeyCode::Char('s')))
         .expect("open global settings");
-    for _ in 0..5 {
+    for _ in 0..4 {
         app.handle_key(key(KeyCode::Left)).expect("previous tab");
     }
     let modal = app.modal.as_ref().expect("global settings modal");
@@ -10945,8 +10954,7 @@ fn hidden_backends_leave_pickers_but_keep_an_existing_selection() {
 #[test]
 fn project_settings_never_show_the_projects_tab() {
     let modal = ModalState::new(Modal::Settings);
-    assert!(!modal.settings_tabs().contains(&SettingsTab::Projects));
-    assert!(!modal.settings_tabs().contains(&SettingsTab::Backends));
+    assert!(!modal.settings_tabs().contains(&SettingsTab::Global));
     assert_eq!(
         SettingsTab::Instructions.next(modal.settings_tabs()),
         SettingsTab::Common
@@ -11223,21 +11231,24 @@ fn projects_screen_global_settings_project_sort_persists_to_the_store() {
         .expect("open global settings");
     let modal = app.modal.as_ref().expect("global settings modal");
     assert_eq!(modal.active_field(), DialogField::Theme);
-    assert!(modal.fields().contains(&DialogField::ProjectSort));
     assert_eq!(modal.archive_retention_days.lines(), &["30"]);
     *app.modal.as_mut().unwrap().archive_retention_days = super::dialogs::one_line("0");
     app.modal
         .as_mut()
         .unwrap()
         .focus_field(DialogField::ProjectSort);
+    assert_eq!(
+        app.modal.as_ref().unwrap().settings_tab,
+        SettingsTab::Global
+    );
     let rendered = render_snapshot(&mut app);
     assert!(rendered.contains("Project sorting"), "{rendered}");
     assert!(rendered.contains("By name"), "{rendered}");
 
     // On the selector, pick the third option (Smart).
     app.handle_key(key(KeyCode::Enter)).expect("step inside");
-    app.handle_key(key(KeyCode::Down)).expect("newest");
-    app.handle_key(key(KeyCode::Down)).expect("smart");
+    app.handle_key(key(KeyCode::Right)).expect("newest");
+    app.handle_key(key(KeyCode::Right)).expect("smart");
     assert_eq!(
         app.modal.as_ref().expect("modal").project_sort_text(),
         Some("smart".to_string())
@@ -12811,6 +12822,32 @@ fn open_global_settings(app: &mut App) {
 }
 
 #[test]
+fn global_prompt_tab_saves_both_instruction_fields() {
+    let (dir, mut app) = global_settings_app();
+    open_global_settings(&mut app);
+    app.modal
+        .as_mut()
+        .unwrap()
+        .focus_field(DialogField::Description);
+    for code in [KeyCode::Char('A'), KeyCode::Enter, KeyCode::Char('B')] {
+        app.handle_key(key(code)).unwrap();
+    }
+    app.modal
+        .as_mut()
+        .unwrap()
+        .focus_field(DialogField::SubagentInstructions);
+    for code in [KeyCode::Char('C'), KeyCode::Enter, KeyCode::Char('D')] {
+        app.handle_key(key(code)).unwrap();
+    }
+    app.handle_key(KeyEvent::new(KeyCode::Char('s'), KeyModifiers::CONTROL))
+        .unwrap();
+    assert!(app.modal.is_none(), "{}", app.status);
+    let global = ProjectStore::at(dir.path()).load_global_config().unwrap();
+    assert_eq!(global.instructions, "A\nB");
+    assert_eq!(global.subagent_instructions, "C\nD");
+}
+
+#[test]
 fn update_banner_shows_once_persists_dismissal_and_reopens_on_newer() {
     let _cache = update_cache_guard();
     force_update_cache(Some("9.9.9"));
@@ -13121,6 +13158,42 @@ fn raw_project_config(app: &App) -> serde_yaml_ng::Value {
 }
 
 #[test]
+fn project_subagent_limit_can_override_global_and_rejects_zero() {
+    let (_store, mut app) = inherit_settings_app(true);
+    app.handle_key(key(KeyCode::Char('s'))).unwrap();
+    let modal = app.modal.as_mut().unwrap();
+    modal.focus_field(DialogField::InheritSubagents);
+    assert!(!modal.field_enabled(DialogField::SubagentMaxParallel));
+    app.handle_key(key(KeyCode::Char(' '))).unwrap();
+
+    let save = KeyEvent::new(KeyCode::Char('s'), KeyModifiers::CONTROL);
+    let modal = app.modal.as_mut().unwrap();
+    assert!(modal.field_enabled(DialogField::SubagentMaxParallel));
+    *modal.subagent_max_parallel = TextArea::new(vec!["0".into()]);
+    app.handle_key(save).unwrap();
+    let modal = app.modal.as_mut().unwrap();
+    assert_eq!(modal.active_field(), DialogField::SubagentMaxParallel);
+    assert!(modal.error.as_deref().unwrap().contains("at least 1"));
+    *modal.subagent_max_parallel = TextArea::new(vec!["2".into()]);
+    app.handle_key(save).unwrap();
+
+    assert!(app.modal.is_none(), "{}", app.status);
+    assert_eq!(
+        raw_project_config(&app)["inherit"]["subagents"].as_bool(),
+        Some(false)
+    );
+    assert_eq!(
+        app.ops
+            .config
+            .get_orchestration()
+            .unwrap()
+            .subagents
+            .max_parallel_per_parent,
+        2
+    );
+}
+
+#[test]
 fn inherited_groups_show_global_values_and_cannot_be_focused() {
     let (_store, mut app) = inherit_settings_app(true);
     assert_eq!(
@@ -13185,8 +13258,7 @@ fn unticking_a_group_saves_its_shown_values_and_leaves_inherited_groups_alone() 
         .expect("untick limits");
     {
         let modal = app.modal.as_mut().unwrap();
-        assert!(modal.field_enabled(DialogField::SpawnMaxChildren));
-        *modal.spawn_max_children = TextArea::new(vec!["0".to_string()]);
+        assert!(!modal.field_enabled(DialogField::SpawnMaxChildren));
         assert!(modal.field_enabled(DialogField::MaxRunningTotal));
         // Unticking keeps the global value as the project's starting point.
         assert_eq!(modal.max_running_total.lines()[0], "7");
@@ -13196,10 +13268,6 @@ fn unticking_a_group_saves_its_shown_values_and_leaves_inherited_groups_alone() 
     assert!(app.modal.is_none(), "{:?}", app.status);
 
     let raw = raw_project_config(&app);
-    assert_eq!(
-        raw["orchestration"]["subagents"]["max_children"].as_u64(),
-        Some(0)
-    );
     assert_eq!(raw["inherit"]["limits"].as_bool(), Some(false));
     assert_eq!(raw["inherit"]["designer"].as_bool(), Some(true));
     assert_eq!(raw["orchestration"]["max_running_total"].as_i64(), Some(7));
@@ -14782,7 +14850,7 @@ fn fanout_project_settings_snapshots() {
         .as_mut()
         .unwrap()
         .inherit
-        .set(crate::core::config::InheritGroup::FanOut, false);
+        .set(crate::core::config::InheritGroup::Subagents, false);
     app.modal
         .as_mut()
         .unwrap()
@@ -14792,11 +14860,11 @@ fn fanout_project_settings_snapshots() {
         .as_mut()
         .unwrap()
         .inherit
-        .set(crate::core::config::InheritGroup::FanOut, true);
+        .set(crate::core::config::InheritGroup::Subagents, true);
     app.modal
         .as_mut()
         .unwrap()
-        .focus_field(DialogField::InheritFanOut);
+        .focus_field(DialogField::InheritSubagents);
     insta::assert_snapshot!(
         "fanout_project_settings_inherited",
         render_at(&mut app, 100, 40)

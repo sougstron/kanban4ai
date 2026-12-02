@@ -9,7 +9,7 @@ expression: "render_at(&mut app, 100, 40)"
 │                                                                                                  │
 │                                                                                                  │
 │              ┌ Global settings ───────────────────────────────────────────────────┐              │
-│              │ Com │ Des │ Rev │ Exe │ Aut │ Bck │ Prj │ Lim │ Syn                │              │
+│              │ Com │ Des │ Rev │ Exe │ Aut │ Prm │ Dsp │ Syn                      │              │
 │              │────────────────────────────────────────────────────────────────────│              │
 │              │no cheap executor candidates configured                             │              │
 │              │┌ Executor · Week quota floor % (out of quota below) ──────────────┐│              │
@@ -18,18 +18,18 @@ expression: "render_at(&mut app, 100, 40)"
 │              │┌ Executor · 5h quota floor % (out of quota below) ────────────────┐│              │
 │              ││15                                                                ││              │
 │              │└──────────────────────────────────────────────────────────────────┘│              │
-│              │┌ Fan-out policy · Space cycles ───────────────────────────────────┐│              │
+│              │┌ <> Subagent policy · Space cycles ───────────────────────────────┐│              │
 │              ││allowed                                                           ││              │
 │              │└──────────────────────────────────────────────────────────────────┘│              │
-│              │┌ Helper model · Space cycles ─────────────────────────────────────┐│              │
+│              │┌ <> Helper model · Space cycles ──────────────────────────────────┐│              │
 │              ││same                                                              ││              │
 │              │└──────────────────────────────────────────────────────────────────┘│              │
-│              │┌ Fan-out maximum depth ───────────────────────────────────────────┐│              │
-│              ││2                                                                 ││              │
+│              │┌ Maximum subagent depth ──────────────────────────────────────────┐│              │
+│              ││1                                                                 ││              │
 │              │└──────────────────────────────────────────────────────────────────┘│              │
-│              │                                                                    │              │
-│              │                                                                    │              │
-│              │                                                                    │              │
+│              │┌ Maximum total subagents per parent ──────────────────────────────┐│              │
+│              ││4                                                                 ││              │
+│              │└──────────────────────────────────────────────────────────────────┘│              │
 │              │                                                                    │              │
 │              │┌──────────────────────────────────────────────────────────────────┐│              │
 │              ││[ Save ]  [ Cancel ]                                              ││              │
@@ -83,9 +83,7 @@ expression: "render_at(&mut app, 100, 40)"
 7:52-57 Style::new().fg(Color::Rgb(130, 133, 145)).bg(Color::Rgb(18, 18, 22)).underline_color(Color::Reset)
 7:57-58 Style::new().fg(Color::Rgb(230, 230, 235)).bg(Color::Rgb(18, 18, 22)).underline_color(Color::Reset)
 7:58-63 Style::new().fg(Color::Rgb(130, 133, 145)).bg(Color::Rgb(18, 18, 22)).underline_color(Color::Reset)
-7:63-64 Style::new().fg(Color::Rgb(230, 230, 235)).bg(Color::Rgb(18, 18, 22)).underline_color(Color::Reset)
-7:64-69 Style::new().fg(Color::Rgb(130, 133, 145)).bg(Color::Rgb(18, 18, 22)).underline_color(Color::Reset)
-7:69-84 Style::new().fg(Color::Rgb(230, 230, 235)).bg(Color::Rgb(18, 18, 22)).underline_color(Color::Reset)
+7:63-84 Style::new().fg(Color::Rgb(230, 230, 235)).bg(Color::Rgb(18, 18, 22)).underline_color(Color::Reset)
 7:84-85 Style::new().fg(Color::Rgb(106, 153, 255)).bg(Color::Rgb(18, 18, 22)).underline_color(Color::Reset)
 7:85-99 Style::new().fg(Color::Reset).bg(Color::Reset).underline_color(Color::Reset)
 7:99-100 Style::new().fg(Color::Rgb(106, 153, 255)).bg(Color::Reset).underline_color(Color::Reset)
@@ -215,21 +213,23 @@ expression: "render_at(&mut app, 100, 40)"
 25:0-1 Style::new().fg(Color::Rgb(106, 153, 255)).bg(Color::Reset).underline_color(Color::Reset)
 25:1-15 Style::new().fg(Color::Reset).bg(Color::Reset).underline_color(Color::Reset)
 25:15-16 Style::new().fg(Color::Rgb(106, 153, 255)).bg(Color::Rgb(18, 18, 22)).underline_color(Color::Reset)
-25:16-84 Style::new().fg(Color::Rgb(230, 230, 235)).bg(Color::Rgb(18, 18, 22)).underline_color(Color::Reset)
+25:16-84 Style::new().fg(Color::Rgb(72, 76, 92)).bg(Color::Rgb(18, 18, 22)).underline_color(Color::Reset)
 25:84-85 Style::new().fg(Color::Rgb(106, 153, 255)).bg(Color::Rgb(18, 18, 22)).underline_color(Color::Reset)
 25:85-99 Style::new().fg(Color::Reset).bg(Color::Reset).underline_color(Color::Reset)
 25:99-100 Style::new().fg(Color::Rgb(106, 153, 255)).bg(Color::Reset).underline_color(Color::Reset)
 26:0-1 Style::new().fg(Color::Rgb(106, 153, 255)).bg(Color::Reset).underline_color(Color::Reset)
 26:1-15 Style::new().fg(Color::Reset).bg(Color::Reset).underline_color(Color::Reset)
 26:15-16 Style::new().fg(Color::Rgb(106, 153, 255)).bg(Color::Rgb(18, 18, 22)).underline_color(Color::Reset)
-26:16-84 Style::new().fg(Color::Rgb(230, 230, 235)).bg(Color::Rgb(18, 18, 22)).underline_color(Color::Reset)
+26:16-17 Style::new().fg(Color::Rgb(72, 76, 92)).bg(Color::Rgb(18, 18, 22)).underline_color(Color::Reset)
+26:17-83 Style::new().fg(Color::Rgb(230, 230, 235)).bg(Color::Rgb(18, 18, 22)).underline_color(Color::Reset)
+26:83-84 Style::new().fg(Color::Rgb(72, 76, 92)).bg(Color::Rgb(18, 18, 22)).underline_color(Color::Reset)
 26:84-85 Style::new().fg(Color::Rgb(106, 153, 255)).bg(Color::Rgb(18, 18, 22)).underline_color(Color::Reset)
 26:85-99 Style::new().fg(Color::Reset).bg(Color::Reset).underline_color(Color::Reset)
 26:99-100 Style::new().fg(Color::Rgb(106, 153, 255)).bg(Color::Reset).underline_color(Color::Reset)
 27:0-1 Style::new().fg(Color::Rgb(106, 153, 255)).bg(Color::Reset).underline_color(Color::Reset)
 27:1-15 Style::new().fg(Color::Reset).bg(Color::Reset).underline_color(Color::Reset)
 27:15-16 Style::new().fg(Color::Rgb(106, 153, 255)).bg(Color::Rgb(18, 18, 22)).underline_color(Color::Reset)
-27:16-84 Style::new().fg(Color::Rgb(230, 230, 235)).bg(Color::Rgb(18, 18, 22)).underline_color(Color::Reset)
+27:16-84 Style::new().fg(Color::Rgb(72, 76, 92)).bg(Color::Rgb(18, 18, 22)).underline_color(Color::Reset)
 27:84-85 Style::new().fg(Color::Rgb(106, 153, 255)).bg(Color::Rgb(18, 18, 22)).underline_color(Color::Reset)
 27:85-99 Style::new().fg(Color::Reset).bg(Color::Reset).underline_color(Color::Reset)
 27:99-100 Style::new().fg(Color::Rgb(106, 153, 255)).bg(Color::Reset).underline_color(Color::Reset)

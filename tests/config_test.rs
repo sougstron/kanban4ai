@@ -7,6 +7,7 @@ use std::fs;
 use kanban4ai::core::config::{
     Config, InheritFlags, InheritGroup, IsolationCleanup, IsolationLand, IsolationMode,
     IsolationOnConflict, IsolationSeed, OnChangesRequested, OrchestrationSettings,
+    SpawnHelperModel, SpawnPolicy,
 };
 
 fn write_config(dir: &tempfile::TempDir, content: &str) -> Config {
@@ -935,7 +936,7 @@ agents:
     model: opus
 orchestration:
   max_running_total: 7
-  subagents: {max_children: 9}
+  subagents: {policy: forbidden, helper_model: executor_cheap, max_parallel_per_parent: 2, max_depth: 4, max_children: 9}
   auto_restart:
     enabled: false
   designer:
@@ -951,7 +952,7 @@ orchestration:
 fn all_inherit(value: bool) -> String {
     format!(
         "inherit:\n  agent: {value}\n  limits: {value}\n  common: {value}\n  task_sort: {value}\n  \
-         designer: {value}\n  reviewer: {value}\n  executor: {value}\n  placement: {value}\n"
+         designer: {value}\n  reviewer: {value}\n  executor: {value}\n  placement: {value}\n  subagents: {value}\n"
     )
 }
 
@@ -985,6 +986,13 @@ fn inherited_groups_take_every_value_from_the_global_config() {
     let orch = config.get_orchestration().unwrap();
     assert_eq!(orch.max_running_total, 7);
     assert_eq!(orch.subagents.max_children, Some(9));
+    assert_eq!(orch.subagents.policy, Some(SpawnPolicy::Forbidden));
+    assert_eq!(
+        orch.subagents.helper_model,
+        Some(SpawnHelperModel::ExecutorCheap)
+    );
+    assert_eq!(orch.subagents.max_parallel_per_parent, 2);
+    assert_eq!(orch.subagents.max_depth, 4);
     assert_eq!(orch.max_running_per_role.get("executor"), Some(&3));
     assert!(!orch.auto_restart_enabled);
     assert_eq!(orch.auto_restart_delays_minutes, vec![1, 30, 270]);
@@ -999,17 +1007,33 @@ fn inherited_groups_take_every_value_from_the_global_config() {
 }
 
 #[test]
-fn child_limit_inherits_independently_of_other_subagent_settings() {
+fn explicit_subagent_inheritance_overrides_legacy_child_limit_inheritance() {
     let global = "orchestration:\n  subagents: {max_children: 8, max_parallel_per_parent: 2}\n";
-    for (limits, expected) in [(true, 8), (false, 0)] {
+    for (flags, children, parallel) in [
+        ("limits: true, subagents: false", 0, 1),
+        ("limits: false, subagents: true", 8, 2),
+        ("limits: true, fan_out: false", 8, 1),
+        ("limits: false, fan_out: true", 0, 1),
+    ] {
         let project = format!(
-            "inherit: {{limits: {limits}, fan_out: true}}\norchestration:\n  spawn: {{max_children: 0}}\n  subagents: {{max_parallel_per_parent: 1}}\n"
+            "inherit: {{{flags}}}\norchestration:\n  spawn: {{max_children: 0}}\n  subagents: {{max_parallel_per_parent: 1}}\n"
         );
         let (_store, config) = store_board(&project, Some(global));
         let settings = config.get_orchestration().unwrap().subagents;
-        assert_eq!(settings.max_children, Some(expected));
-        assert_eq!(settings.max_parallel_per_parent, 1);
+        assert_eq!(settings.max_children, Some(children), "{flags}");
+        assert_eq!(settings.max_parallel_per_parent, parallel, "{flags}");
     }
+}
+
+#[test]
+fn invalid_global_subagent_section_uses_defaults() {
+    let (_store, config) = store_board(
+        "inherit: {subagents: true}\n",
+        Some("orchestration: {subagents: invalid}\n"),
+    );
+    let settings = config.get_orchestration().unwrap().subagents;
+    assert_eq!(settings.max_parallel_per_parent, 3);
+    assert_eq!(settings.max_children, Some(4));
 }
 
 #[test]

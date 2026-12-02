@@ -129,7 +129,7 @@ Sources, all read-only and best effort:
   (`YOLO_PROBE_MIN_INTERVAL_SECS`, stamped in `<store>/yolo-usage-poll`), or
   sooner (60 s floor) once a cached window has rolled over; a click or
   `kanban limits --refresh` probes at once. Between probes the cached entry
-  stands. Unticking yolo on the Global Settings Limits tab
+  stands. Unticking yolo on the Global Settings Display tab
   (`tui.hidden_limits`) stops the probe too, not only the row: the provider
   then reads `not_configured`. `yolo-auto/*` models resolve to this provider.
 

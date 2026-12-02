@@ -609,6 +609,9 @@ alias of `kanban sub spawn`.
 
 - **Storage.** A subagent is a task file with `kind: subagent`, `parent_task`
   and its own `sub_state` (`queued | running | done | failed | cancelled`).
+  New subagents use child ids (`TASK-N-1`, `TASK-N-2`, …); existing legacy
+  ids are never rewritten. These ids remain valid for storage lookup, display,
+  and sync.
   It never appears in a board column, column search or counts, `kanban list`
   (`list --all` nests them under their parent), bulk moves or the board
   queue; `status` stays `in_progress`/`done` only for older readers. Legacy
@@ -620,9 +623,11 @@ alias of `kanban sub spawn`.
   counts against `max_running_total` / `max_running_per_role` /
   `max_running_per_backend*`. Its caps are `orchestration.subagents`
   (`max_parallel_per_parent`, `max_running_total`, `max_children`,
-  `max_depth`); beyond them it waits FIFO in the parent's own queue and starts
-  as soon as a sibling ends. Executor pools still apply: an exhausted pool
-  fails the subagent with the reason. Subagents run locally; auto-launch must
+  `max_depth`); once `max_parallel_per_parent` live siblings exist, creation
+  is refused until the parent waits for a previous subagent with `sub wait`.
+  The board-wide subagent cap still queues eligible children FIFO. An
+  exhausted executor pool fails the subagent with the reason. Subagents
+  run locally; auto-launch must
   be on (otherwise the launch fails and the parent is told).
 - **Worktree.** By default (not `--readonly`, or with `--from-parent`) the
   checkout is cut from a snapshot of the parent's worktree, uncommitted edits

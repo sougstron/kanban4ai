@@ -94,6 +94,8 @@ pub struct Roots<'a> {
     /// Registered project id, exported to agents as `KANBAN_PROJECT` so their
     /// callbacks resolve unambiguously. `None` for an unregistered board.
     pub project_id: Option<&'a str>,
+    /// Resolved machine-wide config path, when the caller has one.
+    pub global_file: Option<&'a Path>,
 }
 
 impl<'a> Roots<'a> {
@@ -103,6 +105,7 @@ impl<'a> Roots<'a> {
             data_root: path,
             work_path: path,
             project_id: None,
+            global_file: None,
         }
     }
 
@@ -111,7 +114,13 @@ impl<'a> Roots<'a> {
             data_root,
             work_path,
             project_id,
+            global_file: None,
         }
+    }
+
+    pub fn with_global_file(mut self, global_file: Option<&'a Path>) -> Self {
+        self.global_file = global_file;
+        self
     }
 
     /// The board directory itself.

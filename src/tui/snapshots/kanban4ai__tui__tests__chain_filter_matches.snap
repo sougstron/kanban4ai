@@ -7,11 +7,11 @@ expression: "render_at(&mut app, 80, 24)"
 ││TASK-001 Questio│││                  │││TASK-002 Impleme│││                  │
 ││? Choose a rout…│││                  │││Dropdown work   │││                  │
 ││☑ interact┌ New task ────────────────────────────────────────────┐           │
-│└──────────│┌ Permission · Space cycles, ←/→ inside ─────────────┐│           │
+│└──────────│┌ <> Permission · Space cycles ──────────────────────┐│           │
 │           ││Project default                                     ││           │
 │           ││                                                    ││           │
 │           │└────────────────────────────────────────────────────┘│           │
-│           │┏ Chain to ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┓│           │
+│           │┏ <> Chain to ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┓│           │
 │           │┃/ task-00                                           ┃│           │
 │           │┃› TASK-001 (Question card)                          ┃│           │
 │           │┃                                                    ┃│           │

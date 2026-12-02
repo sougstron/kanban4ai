@@ -239,11 +239,12 @@ pub enum DialogField {
     InheritDesigner,
     InheritReviewer,
     InheritExecutor,
-    InheritFanOut,
+    InheritSubagents,
     SpawnPolicy,
     SpawnHelperModel,
     SpawnMaxDepth,
     SpawnMaxChildren,
+    SubagentMaxParallel,
     Confirm,
     Cancel,
     PurgeData,
@@ -286,14 +287,10 @@ pub enum SettingsTab {
     Designer,
     Reviewer,
     Executor,
-    /// Project Settings only: extra instructions injected into every task.
+    /// Common and subagent prompt instructions.
     Instructions,
-    /// Global Settings only: the order backend pickers list backends in.
-    Backends,
-    /// Global Settings only: which registered projects the list shows.
-    Projects,
-    /// Global Settings only: which providers the limits row shows.
-    Limits,
+    /// Global Settings only: backend order and visibility filters.
+    Global,
     /// Global Settings only: this node, its peers and replication state.
     Sync,
     /// Global Settings only: machine-wide auto mode.
@@ -309,17 +306,16 @@ impl SettingsTab {
         SettingsTab::Instructions,
     ];
 
-    /// The Global Settings strip: every project tab plus Backends, Projects,
-    /// Limits and Sync.
-    pub const GLOBAL: [SettingsTab; 9] = [
+    /// The Global Settings strip: project controls plus global filters,
+    /// prompts and sync.
+    pub const GLOBAL: [SettingsTab; 8] = [
         SettingsTab::Common,
         SettingsTab::Designer,
         SettingsTab::Reviewer,
         SettingsTab::Executor,
         SettingsTab::Auto,
-        SettingsTab::Backends,
-        SettingsTab::Projects,
-        SettingsTab::Limits,
+        SettingsTab::Instructions,
+        SettingsTab::Global,
         SettingsTab::Sync,
     ];
 
@@ -330,9 +326,7 @@ impl SettingsTab {
             SettingsTab::Reviewer => "Reviewer",
             SettingsTab::Executor => "Executor",
             SettingsTab::Instructions => "Prompt",
-            SettingsTab::Backends => "Backends",
-            SettingsTab::Projects => "Projects",
-            SettingsTab::Limits => "Limits",
+            SettingsTab::Global => "Display",
             SettingsTab::Sync => "Sync",
             SettingsTab::Auto => "Auto",
         }
@@ -346,9 +340,7 @@ impl SettingsTab {
             SettingsTab::Reviewer => "Rev",
             SettingsTab::Executor => "Exe",
             SettingsTab::Instructions => "Prm",
-            SettingsTab::Backends => "Bck",
-            SettingsTab::Projects => "Prj",
-            SettingsTab::Limits => "Lim",
+            SettingsTab::Global => "Dsp",
             SettingsTab::Sync => "Syn",
             SettingsTab::Auto => "Aut",
         }
@@ -370,7 +362,7 @@ impl SettingsTab {
 /// One settings tab's field page, Save/Cancel inclusive: the buttons render
 /// under every tab and save the whole dialog, not just the visible one. Each
 /// inheritable group leads with its "Inherit from global" checkbox.
-const SETTINGS_PAGE_COMMON_FIELDS: [DialogField; 27] = [
+const SETTINGS_PAGE_COMMON_FIELDS: [DialogField; 26] = [
     DialogField::Title,
     DialogField::Theme,
     DialogField::FollowHyprlandTheme,
@@ -389,7 +381,6 @@ const SETTINGS_PAGE_COMMON_FIELDS: [DialogField; 27] = [
     DialogField::InheritLimits,
     DialogField::QueueEnabled,
     DialogField::MaxRunningTotal,
-    DialogField::SpawnMaxChildren,
     DialogField::MaxRunningDesigner,
     DialogField::MaxRunningReviewer,
     DialogField::MaxRunningExecutor,
@@ -421,7 +412,7 @@ const SETTINGS_PAGE_REVIEWER_FIELDS: [DialogField; 7] = [
     DialogField::Cancel,
 ];
 
-const SETTINGS_PAGE_EXECUTOR_FIELDS: [DialogField; 15] = [
+const SETTINGS_PAGE_EXECUTOR_FIELDS: [DialogField; 17] = [
     DialogField::InheritExecutor,
     DialogField::ExecutorMiddle1,
     DialogField::ExecutorMiddle2,
@@ -431,10 +422,12 @@ const SETTINGS_PAGE_EXECUTOR_FIELDS: [DialogField; 15] = [
     DialogField::ExecutorCheap3,
     DialogField::ExecutorWeekThreshold,
     DialogField::ExecutorFiveHourThreshold,
-    DialogField::InheritFanOut,
+    DialogField::InheritSubagents,
     DialogField::SpawnPolicy,
     DialogField::SpawnHelperModel,
     DialogField::SpawnMaxDepth,
+    DialogField::SpawnMaxChildren,
+    DialogField::SubagentMaxParallel,
     DialogField::Confirm,
     DialogField::Cancel,
 ];
@@ -451,12 +444,11 @@ const SETTINGS_PAGE_INSTRUCTIONS_FIELDS: [DialogField; 4] = [
 /// The Global Settings Common page: the machine-only settings first, then
 /// the global half of every inheritable group on that tab. The other tabs
 /// are the project pages minus their inherit checkbox.
-const GLOBAL_SETTINGS_PAGE_COMMON_FIELDS: [DialogField; 23] = [
+const GLOBAL_SETTINGS_PAGE_COMMON_FIELDS: [DialogField; 21] = [
     DialogField::Theme,
     DialogField::FollowHyprlandTheme,
     DialogField::EscapeToProjects,
     DialogField::ArchiveRetentionDays,
-    DialogField::ProjectSort,
     DialogField::UpdateCheckOnOpen,
     DialogField::AgentSettings,
     DialogField::TaskSort,
@@ -467,7 +459,6 @@ const GLOBAL_SETTINGS_PAGE_COMMON_FIELDS: [DialogField; 23] = [
     DialogField::AutoRestartDelays,
     DialogField::QueueEnabled,
     DialogField::MaxRunningTotal,
-    DialogField::SpawnMaxChildren,
     DialogField::MaxRunningDesigner,
     DialogField::MaxRunningReviewer,
     DialogField::MaxRunningExecutor,
@@ -477,25 +468,18 @@ const GLOBAL_SETTINGS_PAGE_COMMON_FIELDS: [DialogField; 23] = [
     DialogField::Cancel,
 ];
 
-/// The Global Settings Backends page: one reorderable list of backends.
-const GLOBAL_SETTINGS_PAGE_BACKENDS_FIELDS: [DialogField; 3] = [
+const GLOBAL_SETTINGS_PAGE_GLOBAL_FIELDS: [DialogField; 6] = [
     DialogField::BackendOrder,
-    DialogField::Confirm,
-    DialogField::Cancel,
-];
-
-/// The Global Settings Projects page: one checklist of every registered
-/// project, ticked when the projects list shows it.
-const GLOBAL_SETTINGS_PAGE_PROJECTS_FIELDS: [DialogField; 3] = [
+    DialogField::ProjectSort,
     DialogField::ProjectVisibility,
+    DialogField::LimitsVisibility,
     DialogField::Confirm,
     DialogField::Cancel,
 ];
 
-/// The Global Settings Limits page: one checklist of every provider, ticked
-/// when the limits row above the status bar shows it.
-const GLOBAL_SETTINGS_PAGE_LIMITS_FIELDS: [DialogField; 3] = [
-    DialogField::LimitsVisibility,
+const GLOBAL_SETTINGS_PAGE_PROMPT_FIELDS: [DialogField; 4] = [
+    DialogField::Description,
+    DialogField::SubagentInstructions,
     DialogField::Confirm,
     DialogField::Cancel,
 ];
@@ -524,12 +508,9 @@ const GLOBAL_SETTINGS_PAGE_SYNC_FIELDS: [DialogField; 3] = [
 /// Global Settings never shows Instructions; it falls back to Common too.
 pub(crate) fn settings_page_fields(tab: SettingsTab) -> &'static [DialogField] {
     match tab {
-        SettingsTab::Common
-        | SettingsTab::Backends
-        | SettingsTab::Projects
-        | SettingsTab::Limits
-        | SettingsTab::Sync
-        | SettingsTab::Auto => &SETTINGS_PAGE_COMMON_FIELDS,
+        SettingsTab::Common | SettingsTab::Global | SettingsTab::Sync | SettingsTab::Auto => {
+            &SETTINGS_PAGE_COMMON_FIELDS
+        }
         SettingsTab::Designer => &SETTINGS_PAGE_DESIGNER_FIELDS,
         SettingsTab::Reviewer => &SETTINGS_PAGE_REVIEWER_FIELDS,
         SettingsTab::Executor => &SETTINGS_PAGE_EXECUTOR_FIELDS,
@@ -540,7 +521,9 @@ pub(crate) fn settings_page_fields(tab: SettingsTab) -> &'static [DialogField] {
 /// The Global Settings page of one tab, buttons included.
 pub(crate) fn global_settings_page_fields(tab: SettingsTab) -> &'static [DialogField] {
     match tab {
-        SettingsTab::Common | SettingsTab::Instructions => &GLOBAL_SETTINGS_PAGE_COMMON_FIELDS,
+        SettingsTab::Instructions => &GLOBAL_SETTINGS_PAGE_PROMPT_FIELDS,
+        SettingsTab::Global => &GLOBAL_SETTINGS_PAGE_GLOBAL_FIELDS,
+        SettingsTab::Common => &GLOBAL_SETTINGS_PAGE_COMMON_FIELDS,
         SettingsTab::Designer => &SETTINGS_PAGE_DESIGNER_FIELDS[1..],
         SettingsTab::Reviewer => &SETTINGS_PAGE_REVIEWER_FIELDS[1..],
         SettingsTab::Executor => &[
@@ -555,12 +538,11 @@ pub(crate) fn global_settings_page_fields(tab: SettingsTab) -> &'static [DialogF
             DialogField::SpawnPolicy,
             DialogField::SpawnHelperModel,
             DialogField::SpawnMaxDepth,
+            DialogField::SpawnMaxChildren,
+            DialogField::SubagentMaxParallel,
             DialogField::Confirm,
             DialogField::Cancel,
         ],
-        SettingsTab::Backends => &GLOBAL_SETTINGS_PAGE_BACKENDS_FIELDS,
-        SettingsTab::Projects => &GLOBAL_SETTINGS_PAGE_PROJECTS_FIELDS,
-        SettingsTab::Limits => &GLOBAL_SETTINGS_PAGE_LIMITS_FIELDS,
         SettingsTab::Sync => &GLOBAL_SETTINGS_PAGE_SYNC_FIELDS,
         SettingsTab::Auto => &GLOBAL_SETTINGS_PAGE_AUTO_FIELDS,
     }
@@ -589,7 +571,6 @@ pub(crate) fn tab_for_field(field: DialogField) -> Option<SettingsTab> {
         | DialogField::MaxRunningPerBackendModel
         | DialogField::AutoRestartEnabled
         | DialogField::AutoRestartDelays
-        | DialogField::SpawnMaxChildren
         | DialogField::IsolationStatus
         | DialogField::InheritAgent
         | DialogField::InheritLimits
@@ -598,7 +579,6 @@ pub(crate) fn tab_for_field(field: DialogField) -> Option<SettingsTab> {
         | DialogField::InheritDetailTab
         | DialogField::EscapeToProjects
         | DialogField::ArchiveRetentionDays
-        | DialogField::ProjectSort
         | DialogField::UpdateCheckOnOpen => Some(SettingsTab::Common),
         DialogField::InheritDesigner
         | DialogField::DesignerEnabled
@@ -611,10 +591,12 @@ pub(crate) fn tab_for_field(field: DialogField) -> Option<SettingsTab> {
         | DialogField::ReviewerAgentSettings
         | DialogField::ReviewerOnChanges
         | DialogField::ReviewerMaxRounds => Some(SettingsTab::Reviewer),
-        DialogField::InheritFanOut
+        DialogField::InheritSubagents
         | DialogField::SpawnPolicy
         | DialogField::SpawnHelperModel
         | DialogField::SpawnMaxDepth
+        | DialogField::SpawnMaxChildren
+        | DialogField::SubagentMaxParallel
         | DialogField::InheritExecutor
         | DialogField::ExecutorMiddle1
         | DialogField::ExecutorMiddle2
@@ -627,9 +609,10 @@ pub(crate) fn tab_for_field(field: DialogField) -> Option<SettingsTab> {
         DialogField::Description | DialogField::SubagentInstructions => {
             Some(SettingsTab::Instructions)
         }
-        DialogField::BackendOrder => Some(SettingsTab::Backends),
-        DialogField::ProjectVisibility => Some(SettingsTab::Projects),
-        DialogField::LimitsVisibility => Some(SettingsTab::Limits),
+        DialogField::BackendOrder
+        | DialogField::ProjectSort
+        | DialogField::ProjectVisibility
+        | DialogField::LimitsVisibility => Some(SettingsTab::Global),
         DialogField::SyncPanel => Some(SettingsTab::Sync),
         DialogField::AutoModeEnabled
         | DialogField::AutoModeArbiter
@@ -652,7 +635,7 @@ pub(crate) fn inherit_checkbox_group(field: DialogField) -> Option<InheritGroup>
         DialogField::InheritDesigner => Some(InheritGroup::Designer),
         DialogField::InheritReviewer => Some(InheritGroup::Reviewer),
         DialogField::InheritExecutor => Some(InheritGroup::Executor),
-        DialogField::InheritFanOut => Some(InheritGroup::FanOut),
+        DialogField::InheritSubagents => Some(InheritGroup::Subagents),
         _ => None,
     }
 }
@@ -661,9 +644,11 @@ pub(crate) fn inherit_checkbox_group(field: DialogField) -> Option<InheritGroup>
 /// fields (name, theme, isolation) and the checkboxes themselves.
 pub(crate) fn field_group(field: DialogField) -> Option<InheritGroup> {
     match field {
-        DialogField::SpawnPolicy | DialogField::SpawnHelperModel | DialogField::SpawnMaxDepth => {
-            Some(InheritGroup::FanOut)
-        }
+        DialogField::SpawnPolicy
+        | DialogField::SpawnHelperModel
+        | DialogField::SpawnMaxDepth
+        | DialogField::SpawnMaxChildren
+        | DialogField::SubagentMaxParallel => Some(InheritGroup::Subagents),
         DialogField::AgentSettings
         | DialogField::Backend
         | DialogField::Model
@@ -675,7 +660,6 @@ pub(crate) fn field_group(field: DialogField) -> Option<InheritGroup> {
         | DialogField::MaxRunningReviewer
         | DialogField::MaxRunningExecutor
         | DialogField::MaxRunningPerBackend
-        | DialogField::SpawnMaxChildren
         | DialogField::MaxRunningPerBackendModel => Some(InheritGroup::Limits),
         DialogField::HideKanbanMessages
         | DialogField::AutoRestartEnabled
@@ -960,6 +944,7 @@ pub struct ModalState {
     pub spawn_inherited_label: String,
     pub spawn_max_depth: Box<TextArea<'static>>,
     pub spawn_max_children: Box<TextArea<'static>>,
+    pub subagent_max_parallel: Box<TextArea<'static>>,
     pub use_orchestrator: bool,
     pub use_promptmax: bool,
     pub use_designer: bool,
@@ -1132,6 +1117,7 @@ impl ModalState {
             spawn_inherited_label: "project defaults".into(),
             spawn_max_depth: Box::new(one_line("2")),
             spawn_max_children: Box::new(one_line("4")),
+            subagent_max_parallel: Box::new(one_line("3")),
             use_orchestrator: false,
             use_promptmax: false,
             use_designer: false,
@@ -1490,6 +1476,7 @@ impl ModalState {
             DialogField::ArchiveRetentionDays => &mut self.archive_retention_days,
             DialogField::SpawnMaxDepth => &mut self.spawn_max_depth,
             DialogField::SpawnMaxChildren => &mut self.spawn_max_children,
+            DialogField::SubagentMaxParallel => &mut self.subagent_max_parallel,
             DialogField::SpawnPolicy | DialogField::SpawnHelperModel => &mut self.answer,
             DialogField::LaunchTime => &mut self.launch_time,
             DialogField::MaxRunningTotal => &mut self.max_running_total,
@@ -1616,8 +1603,9 @@ impl ModalState {
                 DialogField::Description,
             ) | (Modal::AnswerQuestion { .. }, DialogField::Answer)
                 | (
-                    Modal::Settings,
+                    Modal::Settings | Modal::GlobalSettings,
                     DialogField::Description
+                        | DialogField::SubagentInstructions
                         | DialogField::MaxRunningPerBackend
                         | DialogField::MaxRunningPerBackendModel
                 )
@@ -2008,7 +1996,7 @@ impl ModalState {
         self.editing = false;
     }
 
-    /// The tab strip this dialog shows: Projects is Global Settings only.
+    /// The tab strip for project or global settings.
     pub fn settings_tabs(&self) -> &'static [SettingsTab] {
         match self.modal {
             Modal::GlobalSettings => &SettingsTab::GLOBAL,
@@ -2399,7 +2387,7 @@ impl ModalState {
                     KeyCode::Char(' ') | KeyCode::Enter | KeyCode::Left | KeyCode::Right
                 ) {
                     let settings = matches!(self.modal, Modal::Settings | Modal::GlobalSettings);
-                    if self.active_field() == DialogField::SpawnPolicy {
+                    if field == DialogField::SpawnPolicy {
                         let values = [
                             None,
                             Some(SpawnPolicy::Allowed),
@@ -2447,6 +2435,9 @@ impl ModalState {
             }
             DialogField::SpawnMaxDepth => input_single_line(&mut self.spawn_max_depth, key),
             DialogField::SpawnMaxChildren => input_single_line(&mut self.spawn_max_children, key),
+            DialogField::SubagentMaxParallel => {
+                input_single_line(&mut self.subagent_max_parallel, key)
+            }
             DialogField::UseOrchestrator => toggle_on_space(&mut self.use_orchestrator, key),
             DialogField::UsePromptmax => toggle_on_space(&mut self.use_promptmax, key),
             DialogField::UseDesigner => toggle_on_space(&mut self.use_designer, key),
@@ -2570,7 +2561,7 @@ impl ModalState {
             | DialogField::InheritPlacement
             | DialogField::InheritDesigner
             | DialogField::InheritReviewer
-            | DialogField::InheritFanOut
+            | DialogField::InheritSubagents
             | DialogField::InheritExecutor => {
                 if key.code == ratatui::crossterm::event::KeyCode::Char(' ')
                     && let Some(group) = inherit_checkbox_group(field)
@@ -2711,6 +2702,7 @@ impl ModalState {
             DialogField::ArchiveRetentionDays => &mut self.archive_retention_days,
             DialogField::SpawnMaxDepth => &mut self.spawn_max_depth,
             DialogField::SpawnMaxChildren => &mut self.spawn_max_children,
+            DialogField::SubagentMaxParallel => &mut self.subagent_max_parallel,
             DialogField::SpawnPolicy | DialogField::SpawnHelperModel => &mut self.answer,
             DialogField::LaunchTime => &mut self.launch_time,
             DialogField::AgentSettings
@@ -2799,8 +2791,8 @@ impl ModalState {
             | DialogField::InheritPlacement
             | DialogField::InheritDesigner
             | DialogField::InheritReviewer
-            | DialogField::InheritFanOut
-            | DialogField::InheritExecutor => &mut self.answer,
+            | DialogField::InheritExecutor
+            | DialogField::InheritSubagents => &mut self.answer,
         }
     }
 
@@ -3410,6 +3402,7 @@ impl ModalState {
             format!("{:?}/{:?}", self.spawn_policy, self.spawn_helper_model),
             raw_textarea_text(&self.spawn_max_depth),
             raw_textarea_text(&self.spawn_max_children),
+            raw_textarea_text(&self.subagent_max_parallel),
             self.use_orchestrator.to_string(),
             self.use_promptmax.to_string(),
             self.use_designer.to_string(),
@@ -4620,10 +4613,8 @@ fn description_content_height(modal: &ModalState, row_width: u16) -> u16 {
     (&probe).render(area, &mut scratch);
     let rows =
         u16::try_from(probe.screen_cursor().row.saturating_add(1)).unwrap_or(DESCRIPTION_MAX_ROWS);
-    // The project instructions share their tab only with the subagent
-    // box, so they take most of the page (callers clamp to the space left)
-    // instead of a small box.
-    let min_rows = if matches!(modal.modal, Modal::Settings) {
+    // Leave room for the subagent prompt on the shared settings tab.
+    let min_rows = if modal.is_settings_form() {
         DESCRIPTION_MAX_ROWS - SUBAGENT_INSTRUCTIONS_HEIGHT
     } else {
         DESCRIPTION_MIN_ROWS
@@ -4781,6 +4772,7 @@ fn task_field_min_height(field: DialogField) -> u16 {
         | DialogField::SpawnHelperModel
         | DialogField::SpawnMaxDepth
         | DialogField::SpawnMaxChildren
+        | DialogField::SubagentMaxParallel
         | DialogField::IsolationStatus => 3,
         DialogField::InheritAgent
         | DialogField::InheritLimits
@@ -4790,7 +4782,7 @@ fn task_field_min_height(field: DialogField) -> u16 {
         | DialogField::InheritPlacement
         | DialogField::InheritDesigner
         | DialogField::InheritReviewer
-        | DialogField::InheritFanOut
+        | DialogField::InheritSubagents
         | DialogField::InheritExecutor => 1,
         DialogField::Description => DESCRIPTION_MIN_ROWS + 2,
         DialogField::SubagentInstructions => SUBAGENT_INSTRUCTIONS_HEIGHT,
@@ -5138,7 +5130,11 @@ fn render_selector_field(
             app,
             &modal.subagent_instructions,
             area,
-            "Instructions for subagents only (instructions/subagent.md)",
+            if matches!(modal.modal, Modal::GlobalSettings) {
+                "Global instructions for subagents only"
+            } else {
+                "Instructions for subagents only (instructions/subagent.md)"
+            },
             modal.active_field() == field,
             app.is_hovered(HitAction::ModalField(field)),
         ),
@@ -5248,7 +5244,7 @@ fn render_selector_field(
                 app,
                 &one_line(&value),
                 area,
-                "Permission · Space cycles, ←/→ inside",
+                "<> Permission · Space cycles",
                 modal.active_field() == field,
                 app.is_hovered(HitAction::ModalField(field)),
             );
@@ -5278,7 +5274,7 @@ fn render_selector_field(
                 app,
                 &one_line(value),
                 area,
-                &format!("{label} · Space cycles, ←/→ inside"),
+                &format!("<> {label} · Space cycles"),
                 modal.active_field() == field,
                 app.is_hovered(HitAction::ModalField(field)),
             );
@@ -5286,10 +5282,11 @@ fn render_selector_field(
         DialogField::SpawnPolicy
         | DialogField::SpawnHelperModel
         | DialogField::SpawnMaxDepth
-        | DialogField::SpawnMaxChildren => {
+        | DialogField::SpawnMaxChildren
+        | DialogField::SubagentMaxParallel => {
             let (title, value) = match field {
                 DialogField::SpawnPolicy => (
-                    "Fan-out policy · Space cycles",
+                    "<> Subagent policy · Space cycles",
                     modal
                         .spawn_policy
                         .map(|v| v.as_str().to_string())
@@ -5305,7 +5302,7 @@ fn render_selector_field(
                         }),
                 ),
                 DialogField::SpawnHelperModel => (
-                    "Helper model · Space cycles",
+                    "<> Helper model · Space cycles",
                     modal
                         .spawn_helper_model
                         .map(|v| v.as_str().to_string())
@@ -5321,12 +5318,16 @@ fn render_selector_field(
                         }),
                 ),
                 DialogField::SpawnMaxDepth => (
-                    "Fan-out maximum depth",
+                    "Maximum subagent depth",
                     textarea_text(&modal.spawn_max_depth),
                 ),
-                _ => (
-                    "Maximum subagents per parent",
+                DialogField::SpawnMaxChildren => (
+                    "Maximum total subagents per parent",
                     textarea_text(&modal.spawn_max_children),
+                ),
+                _ => (
+                    "Maximum parallel subagents per parent",
+                    textarea_text(&modal.subagent_max_parallel),
                 ),
             };
             render_textarea(
@@ -5877,7 +5878,7 @@ fn render_selector_field(
         | DialogField::InheritPlacement
         | DialogField::InheritDesigner
         | DialogField::InheritReviewer
-        | DialogField::InheritFanOut
+        | DialogField::InheritSubagents
         | DialogField::InheritExecutor => {
             let Some(group) = inherit_checkbox_group(field) else {
                 return;
@@ -5917,6 +5918,7 @@ fn render_inherit_checkbox(
         InheritGroup::Executor => "executors",
         InheritGroup::Placement => "runner",
         InheritGroup::FanOut => "fan-out",
+        InheritGroup::Subagents => "subagents",
     };
     let mark = if checked { "☑" } else { "☐" };
     let style = if active {
@@ -6362,7 +6364,7 @@ fn render_select_filtered(
     let coloured = highlight_coloured(focused);
     let block = inside_border(
         Block::default()
-            .title(format!(" {title} "))
+            .title(format!(" <> {title} "))
             .borders(Borders::ALL)
             .border_style(Style::default().fg(border)),
         focused,
@@ -6918,7 +6920,7 @@ fn render_backend_order(frame: &mut Frame<'_>, app: &App, modal: &ModalState, ar
     let focused = modal.active_field() == field;
     let block = inside_border(
         Block::default()
-            .title(" Space shows/hides · Shift+↑/↓ or K/J moves ")
+            .title(" Backends · Space toggles · Shift+↑/↓ or K/J moves ")
             .borders(Borders::ALL)
             .border_style(Style::default().fg(select_border(app, active, false))),
         focused,
@@ -7017,6 +7019,8 @@ fn render_description_textarea(
     // Project settings reuse the textarea for the board's agent instructions.
     let title = if matches!(modal.modal, Modal::Settings) {
         " Instructions for every task (Enter newline) "
+    } else if matches!(modal.modal, Modal::GlobalSettings) {
+        " Global instructions for every task (Enter newline) "
     } else {
         " Description (Ctrl+V paste, Enter newline) "
     };
@@ -7305,7 +7309,7 @@ pub(crate) fn is_flag_field(field: DialogField) -> bool {
             | DialogField::InheritPlacement
             | DialogField::InheritDesigner
             | DialogField::InheritReviewer
-            | DialogField::InheritFanOut
+            | DialogField::InheritSubagents
             | DialogField::InheritExecutor
     )
 }

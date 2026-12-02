@@ -90,7 +90,7 @@ use crate::core::reply;
 use crate::core::scheduler::{Slots, role_for_phase};
 use crate::core::session::{SessionManager, SessionState};
 use crate::core::stats;
-use crate::core::storage::{NewTask, Storage, atomic_write_text};
+use crate::core::storage::{NewTask, Storage, atomic_write_text, is_subagent_id};
 use crate::core::task_diff;
 use crate::core::thread::ThreadManager;
 use crate::core::timefmt;
@@ -464,6 +464,7 @@ impl Operations {
             self.work_path(),
             self.project_id.as_deref(),
         )
+        .with_global_file(self.config.global_file())
     }
 
     pub(crate) fn thread_manager(&self) -> Result<ThreadManager> {
@@ -727,7 +728,7 @@ impl Operations {
         materialize_task_launch_settings(&self.config.load()?, task)
     }
 
-    fn materialize_new_task(&self, new_task: NewTask) -> Result<NewTask> {
+    pub(super) fn materialize_new_task(&self, new_task: NewTask) -> Result<NewTask> {
         self.config
             .load()?
             .validate_permission(new_task.permission.as_deref())?;
@@ -789,7 +790,7 @@ impl Operations {
             return Ok(0);
         }
         let expired = |task: &Task| {
-            task_number(&task.id).is_some()
+            (task_number(&task.id).is_some() || (task.is_subagent() && is_subagent_id(&task.id)))
                 && task.status == TaskStatus::Archive
                 && (now - task.archived_at.unwrap_or(task.updated_at)).num_days() >= i64::from(days)
         };
@@ -4825,7 +4826,8 @@ impl Operations {
         // Owned so `roots` can borrow the worktree path for its lifetime.
         let worktree = self.task_worktree_path(&task);
         let roots = match &worktree {
-            Some(path) => Roots::new(self.data_root(), path, self.project_id.as_deref()),
+            Some(path) => Roots::new(self.data_root(), path, self.project_id.as_deref())
+                .with_global_file(self.config.global_file()),
             None => self.roots(),
         };
         self.log_launch_step(&roots, &task, session_id, revert);

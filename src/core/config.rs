@@ -378,6 +378,7 @@ inherit:
   executor: true
   placement: true
   fan_out: true
+  subagents: true
 "#;
 
 /// Placement preference only; availability and launch routing belong to the runner.
@@ -670,10 +671,11 @@ pub enum InheritGroup {
     Executor,
     Placement,
     FanOut,
+    Subagents,
 }
 
 impl InheritGroup {
-    pub const ALL: [InheritGroup; 10] = [
+    pub const ALL: [InheritGroup; 11] = [
         InheritGroup::Agent,
         InheritGroup::Limits,
         InheritGroup::Common,
@@ -684,6 +686,7 @@ impl InheritGroup {
         InheritGroup::Executor,
         InheritGroup::Placement,
         InheritGroup::FanOut,
+        InheritGroup::Subagents,
     ];
 
     /// The key under the project's `inherit:` section.
@@ -699,6 +702,7 @@ impl InheritGroup {
             InheritGroup::Executor => "executor",
             InheritGroup::Placement => "placement",
             InheritGroup::FanOut => "fan_out",
+            InheritGroup::Subagents => "subagents",
         }
     }
 
@@ -716,6 +720,7 @@ impl InheritGroup {
             InheritGroup::Reviewer => Some("reviewer"),
             InheritGroup::Executor => Some("executors"),
             InheritGroup::FanOut => Some("spawn"),
+            InheritGroup::Subagents => Some("subagents"),
             _ => None,
         }
     }
@@ -739,17 +744,26 @@ impl InheritGroup {
             | InheritGroup::Reviewer
             | InheritGroup::Executor
             | InheritGroup::FanOut => self.orchestration_section().is_some_and(orch_has),
+            InheritGroup::Subagents => config
+                .orchestration
+                .get("subagents")
+                .and_then(Value::as_mapping)
+                .is_some_and(|section| {
+                    section
+                        .keys()
+                        .any(|key| key.as_str() != Some("max_children"))
+                }),
         }
     }
 }
 
 /// Per-group "take this from the global config" switches (`inherit:`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct InheritFlags([bool; 10]);
+pub struct InheritFlags([bool; 11]);
 
 impl InheritFlags {
     pub fn all(inherit: bool) -> Self {
-        Self([inherit; 10])
+        Self([inherit; 11])
     }
 
     pub fn get(&self, group: InheritGroup) -> bool {
@@ -768,15 +782,22 @@ impl InheritFlags {
     pub fn from_unmerged(config: &BoardConfig) -> Self {
         let mut flags = Self::all(true);
         for group in InheritGroup::ALL {
-            let inherit = if config.inherit.is_empty() {
-                !group.defined_in(config)
-            } else {
-                config
-                    .inherit
-                    .get(group.key())
-                    .and_then(as_bool)
-                    .unwrap_or(true)
-            };
+            let inherit = config
+                .inherit
+                .get(group.key())
+                .and_then(as_bool)
+                .unwrap_or_else(|| {
+                    if group == InheritGroup::Subagents {
+                        !group.defined_in(config)
+                            && config
+                                .inherit
+                                .get("fan_out")
+                                .and_then(as_bool)
+                                .unwrap_or(true)
+                    } else {
+                        !config.inherit.is_empty() || !group.defined_in(config)
+                    }
+                });
             flags.set(group, inherit);
         }
         flags
@@ -816,9 +837,11 @@ fn child_limit(orch: &Mapping) -> Option<&Value> {
     })
 }
 
-pub(crate) fn set_child_limit(orch: &mut Mapping, limit: Value) {
+fn set_child_limit(orch: &mut Mapping, limit: Value) {
     let section = orch.entry(Value::from("subagents")).or_insert(Value::Null);
-    section["max_children"] = limit;
+    if section.is_null() || section.is_mapping() {
+        section["max_children"] = limit;
+    }
 }
 
 /// Replace every key `group` owns in `dst` with the one in `src`. Keys `src`
@@ -854,6 +877,13 @@ pub fn copy_group(dst: &mut BoardConfig, src: &BoardConfig, group: InheritGroup)
                 copy_key(&mut dst.orchestration, &src.orchestration, section);
             }
         }
+        InheritGroup::Subagents => {
+            let limit = child_limit(&src.orchestration)
+                .cloned()
+                .unwrap_or_else(|| Value::from(SpawnSettings::default().max_children));
+            copy_key(&mut dst.orchestration, &src.orchestration, "subagents");
+            set_child_limit(&mut dst.orchestration, limit);
+        }
     }
 }
 
@@ -869,14 +899,29 @@ pub fn resolve_inherited(
     warnings: &mut Vec<String>,
 ) -> BoardConfig {
     let source = global.board_sections();
+    let explicit_subagent_inherit = raw.inherit.contains_key("subagents");
     let mut effective = raw.clone();
     let mut problems = Vec::new();
     for group in InheritGroup::ALL {
         if !flags.get(group) {
             continue;
         }
+        let copy_inherited = |target: &mut BoardConfig, source: &BoardConfig| {
+            let preserve_child_limit = if explicit_subagent_inherit {
+                group == InheritGroup::Limits
+            } else {
+                group == InheritGroup::Subagents
+            };
+            let limit = preserve_child_limit
+                .then(|| child_limit(&target.orchestration).cloned())
+                .flatten();
+            copy_group(target, source, group);
+            if let Some(limit) = limit {
+                set_child_limit(&mut target.orchestration, limit);
+            }
+        };
         let mut candidate = effective.clone();
-        copy_group(&mut candidate, &source, group);
+        copy_inherited(&mut candidate, &source);
         let err = match Config::validate(&mut candidate, &mut Vec::new()) {
             Ok(()) => {
                 effective = candidate;
@@ -885,7 +930,7 @@ pub fn resolve_inherited(
             Err(err) => err,
         };
         let mut fallback = effective.clone();
-        copy_group(&mut fallback, &BoardConfig::default(), group);
+        copy_inherited(&mut fallback, &BoardConfig::default());
         if Config::validate(&mut fallback, &mut Vec::new()).is_ok() {
             problems.push(format!(
                 "global {} settings are invalid ({err}); using built-in defaults",
@@ -1085,8 +1130,11 @@ impl Default for SpawnSettings {
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct SubagentSettings {
-    /// Subagents of one parent running at once; the rest wait FIFO in the
-    /// parent's own queue.
+    /// Default child-run policy; absent keeps the legacy `spawn.policy` value.
+    pub policy: Option<SpawnPolicy>,
+    /// Default child-run helper model; absent keeps the legacy `spawn.helper_model` value.
+    pub helper_model: Option<SpawnHelperModel>,
+    /// Maximum live subagents a parent may have before spawn is refused.
     pub max_parallel_per_parent: usize,
     /// Subagents running at once on the whole board (machine guard).
     pub max_running_total: usize,
@@ -1105,6 +1153,8 @@ pub struct SubagentSettings {
 impl Default for SubagentSettings {
     fn default() -> Self {
         Self {
+            policy: None,
+            helper_model: None,
             max_parallel_per_parent: 3,
             max_running_total: 6,
             max_children: None,
@@ -3025,28 +3075,40 @@ impl Config {
 
     pub fn effective_spawn(&self, task: &Task, depth: u32) -> Result<EffectiveSpawn> {
         let orch = self.get_orchestration()?;
-        let settings = orch.spawn;
-        let max_children = orch.subagents.max_children.unwrap_or(settings.max_children);
-        let max_depth = orch.subagents.max_depth;
-        let source =
-            if self.global_file.is_some() && self.inherit_flags()?.get(InheritGroup::FanOut) {
+        let legacy = orch.spawn;
+        let settings = &orch.subagents;
+        let max_children = settings.max_children.unwrap_or(legacy.max_children);
+        let max_depth = settings.max_depth;
+        let inherit = self.inherit_flags()?;
+        let source = |dedicated| {
+            let group = if dedicated {
+                InheritGroup::Subagents
+            } else {
+                InheritGroup::FanOut
+            };
+            if self.global_file.is_some() && inherit.get(group) {
                 "global"
             } else {
                 "project"
-            };
+            }
+        };
         let mut result = EffectiveSpawn {
             requires_helper: false,
-            policy: task.spawn_policy.unwrap_or(settings.policy),
+            policy: task
+                .spawn_policy
+                .unwrap_or(settings.policy.unwrap_or(legacy.policy)),
             source: if task.spawn_policy.is_some() {
                 "task"
             } else {
-                source
+                source(settings.policy.is_some())
             },
-            helper_model: task.spawn_helper_model.unwrap_or(settings.helper_model),
+            helper_model: task
+                .spawn_helper_model
+                .unwrap_or(settings.helper_model.unwrap_or(legacy.helper_model)),
             helper_source: if task.spawn_helper_model.is_some() {
                 "task"
             } else {
-                source
+                source(settings.helper_model.is_some())
             },
             depth,
             max_depth,
