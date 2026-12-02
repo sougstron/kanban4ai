@@ -1038,14 +1038,14 @@ pub struct ModalState {
     pub auto_restart_delays: TextArea<'static>,
     pub designer_enabled: bool,
     pub promptmax_enabled: bool,
-    pub(crate) designer: AgentPicker,
+    pub(crate) designer: Box<AgentPicker>,
     pub promptmax_mega: bool,
     /// Boxed: `ModalState` is moved through deep TUI call chains, and an
     /// inline fourth picker pushes debug-build stack frames past the 2 MiB
     /// test-thread stack.
     pub(crate) promptmax: Box<AgentPicker>,
     pub reviewer_enabled: bool,
-    pub(crate) reviewer: AgentPicker,
+    pub(crate) reviewer: Box<AgentPicker>,
     pub reviewer_on_changes: TextArea<'static>,
     pub reviewer_on_changes_options: Vec<SelectOption>,
     /// Executor-pool slot selectors share one backend/model option list;
@@ -1060,7 +1060,7 @@ pub struct ModalState {
     pub executor_five_hour_threshold: TextArea<'static>,
     pub reviewer_on_changes_selected: usize,
     pub reviewer_max_rounds: TextArea<'static>,
-    pub(crate) arbiter: AgentPicker,
+    pub(crate) arbiter: Box<AgentPicker>,
     pub auto_mode_enabled: bool,
     pub auto_mode_arbiter: bool,
     pub auto_mode_arbiter_timeout: TextArea<'static>,
@@ -1194,16 +1194,16 @@ impl ModalState {
             auto_restart_delays: one_line("1, 30, 270"),
             designer_enabled: false,
             promptmax_enabled: false,
-            designer: AgentPicker::new(),
+            designer: Box::new(AgentPicker::new()),
             promptmax_mega: false,
             promptmax: Box::new(AgentPicker::new()),
             reviewer_enabled: false,
-            reviewer: AgentPicker::new(),
+            reviewer: Box::new(AgentPicker::new()),
             reviewer_on_changes: one_line("in_progress"),
             reviewer_on_changes_options: Vec::new(),
             reviewer_on_changes_selected: 0,
             reviewer_max_rounds: one_line("3"),
-            arbiter: AgentPicker::new(),
+            arbiter: Box::new(AgentPicker::new()),
             auto_mode_enabled: false,
             auto_mode_arbiter: false,
             auto_mode_arbiter_timeout: one_line("900"),
@@ -1765,10 +1765,10 @@ impl ModalState {
                 backend_filter: self.backend_filter.clone(),
                 model_filter: self.model_filter.clone(),
             },
-            AgentSlot::Designer => self.designer.clone(),
+            AgentSlot::Designer => (*self.designer).clone(),
             AgentSlot::Promptmax => (*self.promptmax).clone(),
-            AgentSlot::Reviewer => self.reviewer.clone(),
-            AgentSlot::Arbiter => self.arbiter.clone(),
+            AgentSlot::Reviewer => (*self.reviewer).clone(),
+            AgentSlot::Arbiter => (*self.arbiter).clone(),
         }
     }
 
@@ -1790,30 +1790,30 @@ impl ModalState {
                 self.backend_filter = picker.backend_filter;
                 self.model_filter = picker.model_filter;
             }
-            AgentSlot::Designer => self.designer = picker,
+            AgentSlot::Designer => *self.designer = picker,
             AgentSlot::Promptmax => *self.promptmax = picker,
-            AgentSlot::Reviewer => self.reviewer = picker,
-            AgentSlot::Arbiter => self.arbiter = picker,
+            AgentSlot::Reviewer => *self.reviewer = picker,
+            AgentSlot::Arbiter => *self.arbiter = picker,
         }
     }
 
     fn picker(&self, slot: AgentSlot) -> Option<&AgentPicker> {
         match slot {
             AgentSlot::Primary => None,
-            AgentSlot::Designer => Some(&self.designer),
+            AgentSlot::Designer => Some(&*self.designer),
             AgentSlot::Promptmax => Some(&*self.promptmax),
-            AgentSlot::Reviewer => Some(&self.reviewer),
-            AgentSlot::Arbiter => Some(&self.arbiter),
+            AgentSlot::Reviewer => Some(&*self.reviewer),
+            AgentSlot::Arbiter => Some(&*self.arbiter),
         }
     }
 
     fn picker_mut(&mut self, slot: AgentSlot) -> Option<&mut AgentPicker> {
         match slot {
             AgentSlot::Primary => None,
-            AgentSlot::Designer => Some(&mut self.designer),
+            AgentSlot::Designer => Some(&mut *self.designer),
             AgentSlot::Promptmax => Some(&mut *self.promptmax),
-            AgentSlot::Reviewer => Some(&mut self.reviewer),
-            AgentSlot::Arbiter => Some(&mut self.arbiter),
+            AgentSlot::Reviewer => Some(&mut *self.reviewer),
+            AgentSlot::Arbiter => Some(&mut *self.arbiter),
         }
     }
 
