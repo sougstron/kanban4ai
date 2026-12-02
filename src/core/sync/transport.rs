@@ -1207,7 +1207,7 @@ mod tests {
             &task,
             text.replacen(
                 "---\n",
-                "---\nsession: ses-local\nworktree: /local/worktree\n",
+                "---\nsession: ses-local\nworktree: /local/worktree\nviewed_files: {local---file.rs: local-fingerprint}\n",
                 1,
             )
             .as_bytes(),
@@ -1235,6 +1235,17 @@ mod tests {
         fs::create_dir_all(artifact.parent().unwrap()).unwrap();
         fs::write(&artifact, "local context").unwrap();
         fs::remove_file(&image).unwrap();
+        let journal = Journal::open(source.path()).unwrap();
+        let before = journal.vector().unwrap();
+        {
+            let original = Storage::new(&project.data_root);
+            let _board = original.lock().unwrap();
+            let mut task = original.load_task(&id).unwrap().unwrap();
+            task.viewed_files
+                .insert("source---file.rs".into(), "source-fingerprint".into());
+            original.save_task(&task).unwrap();
+        }
+        assert_eq!(journal.vector().unwrap(), before);
         {
             let original = Storage::new(&project.data_root);
             let _board = original.lock().unwrap();
@@ -1249,7 +1260,9 @@ mod tests {
         assert!(
             text.contains("new server title")
                 && text.contains("ses-local")
-                && text.contains("/local/worktree"),
+                && text.contains("/local/worktree")
+                && text.contains("local-fingerprint")
+                && !text.contains("source-fingerprint"),
             "{text}"
         );
         assert!(

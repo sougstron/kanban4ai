@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use super::error::{KanbanError, Result};
-use super::storage::{atomic_write_text_raw, lock_file_reentrant};
+use super::storage::{atomic_write_text_raw, lock_file_reentrant, split_task_file};
 
 mod apply;
 pub(crate) mod control;
@@ -696,20 +696,13 @@ fn target(path: &Path) -> Option<Target> {
 
 fn parse(text: &str, entity: &str) -> Result<Value> {
     if entity == "task" {
-        let mut parts = text.splitn(3, "---");
-        parts.next();
-        let mut value: Value = serde_yaml_ng::from_str(
-            parts
-                .next()
-                .ok_or_else(|| invalid("missing task frontmatter"))?,
-        )?;
+        let (frontmatter, body) =
+            split_task_file(text).ok_or_else(|| invalid("missing task frontmatter"))?;
+        let mut value: Value = serde_yaml_ng::from_str(frontmatter)?;
         value
             .as_object_mut()
             .ok_or_else(|| invalid("task is not a mapping"))?
-            .insert(
-                "description".into(),
-                Value::String(parts.next().unwrap_or("").trim().into()),
-            );
+            .insert("description".into(), Value::String(body.trim().into()));
         Ok(value)
     } else {
         Ok(serde_yaml_ng::from_str(text)?)
@@ -761,6 +754,8 @@ fn local_fields(entity: &str, global: bool) -> &'static [&'static str] {
             "queued_at",
             "conflict_held",
             "resolver_runs",
+            // These refer to locally stored review patches and tracked files.
+            "viewed_files",
         ],
         "project" => &["work_path", "migrated_from", "last_opened_at"],
         "config" if global => &[

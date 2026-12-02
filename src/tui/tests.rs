@@ -15114,6 +15114,115 @@ fn alt_arrows_switch_the_diff_tab_and_arrows_move_between_its_panes() {
     assert!(back.contains("MSG-001"), "{back}");
 }
 
+pub(super) fn review_diff_app() -> (tempfile::TempDir, App, String) {
+    let (dir, mut app) = app_with_board();
+    let task = app
+        .ops
+        .create_task(NewTask::titled("Review patch"))
+        .unwrap();
+    app.ops.move_task(&task.id, "review", false).unwrap();
+    let diffs = dir.path().join(".kanban/diffs");
+    std::fs::create_dir_all(&diffs).unwrap();
+    std::fs::write(
+        diffs.join(format!("{}-{}.patch", task.id, task.created_at.and_utc().timestamp_micros())),
+        concat!(
+            "diff --git a/notes.md b/notes.md\n",
+            "--- a/notes.md\n+++ b/notes.md\n@@ -1 +1 @@\n-old\n+new\n",
+            "diff --git a/src/old.rs b/src/new.rs\n",
+            "similarity index 100%\nrename from src/old.rs\nrename to src/new.rs\n",
+            "index 0123456789012345678901234567890123456789..0123456789012345678901234567890123456789\n",
+        ),
+    ).unwrap();
+    app.board = super::app::BoardSnapshot::load(&app.ops).unwrap();
+    app.focused_column = review_column(&app);
+    app.handle_key(key(KeyCode::Enter)).unwrap();
+    app.tick().unwrap();
+    app.handle_key(KeyEvent::new(KeyCode::Right, KeyModifiers::ALT))
+        .unwrap();
+    (dir, app, task.id)
+}
+
+#[test]
+fn review_diff_shows_rename_viewed_progress_and_shortcuts() {
+    let (_dir, mut app, _) = review_diff_app();
+    app.handle_key(key(KeyCode::End)).unwrap();
+    let mark = KeyEvent::new(KeyCode::Char('g'), KeyModifiers::ALT);
+    app.handle_key(mark).unwrap();
+    app.tick().unwrap();
+    let rendered = render_snapshot(&mut app);
+    assert!(
+        rendered.contains("Viewed 1/2 · M-g mark · M-i comment"),
+        "{rendered}"
+    );
+    assert!(rendered.contains("src/old.rs → src/new.rs"), "{rendered}");
+    assert!(rendered.contains("R ✓ src/new.rs"), "{rendered}");
+    assert!(rendered.contains("M ○ notes.md"), "{rendered}");
+    insta::assert_snapshot!("review_diff", rendered);
+
+    app.handle_key(key(KeyCode::Right)).unwrap();
+    app.handle_key(mark).unwrap();
+    app.tick().unwrap();
+    assert!(render_snapshot(&mut app).contains("Viewed 0/2"));
+}
+
+#[test]
+fn review_diff_comment_shortcut_appends_to_the_unsaved_draft() {
+    let (dir, mut app, task_id) = review_diff_app();
+    let comment = KeyEvent::new(KeyCode::Char('i'), KeyModifiers::ALT);
+    let save = KeyEvent::new(KeyCode::Char('s'), KeyModifiers::CONTROL);
+    app.handle_key(key(KeyCode::Char('i'))).unwrap();
+    assert_eq!(app.detail.as_ref().unwrap().focus, DetailFocus::Edits);
+    app.handle_paste("nline feedback").unwrap();
+    app.handle_key(comment).unwrap();
+    assert!(
+        app.modal.is_none(),
+        "comment chord belongs to the Diff panes"
+    );
+    app.handle_key(KeyEvent::new(KeyCode::Right, KeyModifiers::ALT))
+        .unwrap();
+    app.handle_key(key(KeyCode::End)).unwrap();
+    app.handle_key(key(KeyCode::Right)).unwrap();
+    app.handle_key(comment).unwrap();
+    assert!(matches!(
+        app.modal.as_ref().map(|modal| &modal.modal),
+        Some(Modal::ReviewFileComment { path, .. }) if path == "src/new.rs"
+    ));
+    app.handle_key(save).unwrap();
+    assert!(app.modal.as_ref().unwrap().error.is_some());
+    app.handle_paste("Explain the change").unwrap();
+    app.handle_key(key(KeyCode::Enter)).unwrap();
+    app.handle_paste("Add a regression test").unwrap();
+    app.handle_key(key(KeyCode::Tab)).unwrap();
+    app.handle_paste("2").unwrap();
+    app.handle_key(save).unwrap();
+    assert!(app.modal.is_none());
+    let body = "Explain the change\nAdd a regression test";
+    let formatted =
+        crate::core::operations::format_file_review_edit("src/new.rs", Some(2), body).unwrap();
+    let draft = format!("inline feedback\n{formatted}");
+    assert_eq!(
+        app.detail.as_ref().unwrap().review_edits.lines().join("\n"),
+        draft
+    );
+    assert!(
+        app.ops
+            .get_task(&task_id)
+            .unwrap()
+            .unwrap()
+            .review_edits
+            .is_empty()
+    );
+
+    app.handle_key(KeyEvent::new(KeyCode::Char('r'), KeyModifiers::CONTROL))
+        .unwrap();
+    let edits = ThreadManager::new(dir.path())
+        .unwrap()
+        .messages_of_kind(&task_id, crate::core::models::MessageKind::ReviewEdit)
+        .unwrap();
+    assert_eq!(edits.len(), 1);
+    assert_eq!(edits[0].body, draft);
+}
+
 /// `Ctrl+O` on the Diff tab hands the selected file's folder to the file
 /// manager; a deleted file falls back to its nearest existing folder.
 #[test]

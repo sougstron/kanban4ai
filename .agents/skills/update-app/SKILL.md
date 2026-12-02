@@ -163,6 +163,13 @@ proving that its immutable commit contains `Cargo.toml` version `VERSION` and
 the matching top release notes; never recreate or retarget it. Skip only
 outcomes already verified.
 
+v0.8.31 is a finished release. Its GitHub body is the first 124999 UTF-16
+code units of the tagged `RELEASE_NOTES.md` because
+`softprops/action-gh-release@3bb12739` runs `substring(0, 125000 - 1)`.
+That historical mismatch is not an unverified outcome and is not a resume:
+do not retag, overwrite, or republish v0.8.31. The next release is the patch
+bump, with notes that fit the limit in phase 2.
+
 ## 2. Prepare the source
 
 Skip this phase on a resume whose tag already exists.
@@ -173,6 +180,17 @@ Skip this phase on a resume whose tag already exists.
    `RELEASE_NOTES.md`; keep older sections. On a rerun, replace an existing
    `VERSION` section instead of adding a second one. Do not invent claims from
    a log.
+   The published file must be at most 124999 UTF-16 code units (JavaScript
+   `String.length`, not bytes or Unicode scalar values). The pinned release
+   action truncates a longer body, and phase 5.4 then fails equality. Do not
+   change that action and do not publish a truncated body. If the new section
+   would make the file longer than 124999, move the oldest `# kanban4ai X.Y.Z`
+   sections, verbatim and in their existing order, into
+   `docs/release-history.md` (create it with a one-line header if missing;
+   append moved sections after any existing archive content). Leave
+   `Older notes: docs/release-history.md` as the last line of
+   `RELEASE_NOTES.md`. That pointer counts toward the limit. Move whole
+   sections only, until the file length is <= 124999.
 2. Change only `[package].version` in `Cargo.toml`, then let Cargo refresh the
    root package entry in `Cargo.lock`. Confirm both contain exactly `VERSION`.
    AUR files change later, once the tag's checksums exist.
@@ -193,6 +211,7 @@ cargo +1.88.0 build --release --locked
 sh -n scripts/install.sh scripts/test-packaging.sh
 sh scripts/test-packaging.sh
 sh scripts/token-budget.sh
+node -e 'const n=require("fs").readFileSync("RELEASE_NOTES.md","utf8").length; if(n>124999){console.error("RELEASE_NOTES.md is "+n+" UTF-16 code units; max 124999"); process.exit(1)}'
 ./target/release/kanban4ai --version
 ```
 
@@ -241,7 +260,10 @@ Skip this phase on a resume whose tag already exists.
    must cross sessions.
 4. Require a successful, non-draft GitHub release at `v$VERSION`. Verify its
    body equals `RELEASE_NOTES.md` at `RELEASE_COMMIT`, because the workflow uses
-   that complete file as `body_path`. Its asset set must contain both Linux
+   that complete file as `body_path`. Equality holds only when that file is at
+   most 124999 UTF-16 code units; the workflow rejects a longer file before
+   creating the release. A body that is a prefix of the file is a failed
+   publish, not a success. Its asset set must contain both Linux
    archives and both checksum siblings:
 
    - `kanban4ai-vVERSION-x86_64-unknown-linux-gnu.tar.gz`

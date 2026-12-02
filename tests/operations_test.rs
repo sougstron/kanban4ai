@@ -12,7 +12,7 @@ use kanban4ai::core::models::{
 };
 use kanban4ai::core::operations::{
     AgentExitOutcome, AgentLauncher, NoopLauncher, Operations, QuestionRef, TaskPatch, Verdict,
-    WaitWake, sort_tasks,
+    WaitWake, format_file_review_edit, sort_tasks,
 };
 use kanban4ai::core::project::{ProjectStore, Roots};
 use kanban4ai::core::session::{SessionManager, SessionState};
@@ -60,6 +60,9 @@ fn copy_task_creates_an_independent_task_and_thread() {
         )
         .unwrap();
     source.designed = true;
+    source
+        .viewed_files
+        .insert("src/main.rs".into(), "fingerprint".into());
     ops.storage.save_task(&source).unwrap();
     let threads = ThreadManager::new(dir.path()).unwrap();
     threads
@@ -86,6 +89,7 @@ fn copy_task_creates_an_independent_task_and_thread() {
     assert!(!copied.designed);
     assert!(copied.session.is_none());
     assert!(copied.worktree.is_none());
+    assert!(copied.viewed_files.is_empty());
     assert_eq!(
         threads
             .messages_of_kind(&copied.id, MessageKind::Context)
@@ -548,6 +552,108 @@ fn review_diff_freezes_the_submitted_patch_and_legacy_tasks_stay_live() {
     assert_eq!(diff.source, DiffSource::Snapshot);
     assert!(diff.files[0].lines.iter().any(|line| line == "+submitted"));
     assert!(!diff.files[0].lines.iter().any(|line| line == "+later task"));
+
+    // A peer resubmission updates the task, but never transfers its local patch.
+    let mut resubmitted = submitted;
+    resubmitted.completed_at = resubmitted
+        .completed_at
+        .map(|time| time + chrono::Duration::seconds(1));
+    let diff = ops.task_diff(&resubmitted).unwrap();
+    assert_eq!(diff.source, DiffSource::Backups);
+    assert!(diff.files[0].lines.iter().any(|line| line == "+later task"));
+}
+
+#[test]
+fn viewed_marks_persist_for_unchanged_files_and_reset_on_resubmission() {
+    let (dir, ops, _) = ops_with_recorder(false);
+    let task = ops
+        .create_task(NewTask::titled("Review two files"))
+        .unwrap();
+    let backups = ops.backup_dir(&task.id);
+    fs::create_dir_all(&backups).unwrap();
+    for path in ["stable---file", "revised"] {
+        fs::write(backups.join(path), "original\n").unwrap();
+        fs::write(ops.work_path().join(path), "initial\n").unwrap();
+    }
+    let submit = |session| {
+        ContextManager::new(dir.path())
+            .append_context(&task.id, "finished", "agent", &ops.storage)
+            .unwrap();
+        ops.complete_task(&task.id, session, true).unwrap().unwrap()
+    };
+
+    ops.take_task(&task.id, "ses-first", true).unwrap();
+    let first = submit("ses-first");
+    let task_file = ops
+        .storage
+        .tasks_dir
+        .join("review")
+        .join(format!("{}.md", task.id));
+    assert!(
+        !fs::read_to_string(&task_file)
+            .unwrap()
+            .contains("viewed_files:")
+    );
+    let diff = ops.task_diff(&first).unwrap();
+    let old = diff
+        .files
+        .iter()
+        .find(|f| f.path == "revised")
+        .unwrap()
+        .fingerprint
+        .as_deref()
+        .unwrap();
+    for file in &diff.files {
+        ops.set_file_viewed(
+            &task.id,
+            &file.path,
+            file.fingerprint.as_deref().unwrap(),
+            true,
+        )
+        .unwrap()
+        .unwrap();
+    }
+    let loaded = ops.get_task(&task.id).unwrap().unwrap();
+    assert_eq!(loaded.updated_at, first.updated_at);
+    assert_eq!(ops.task_diff(&loaded).unwrap().viewed_count(), 2);
+
+    ops.rerun_review_task(&task.id, Some("ses-second"), RunMode::Immediate)
+        .unwrap();
+    assert!(matches!(
+        ops.set_file_viewed(&task.id, "revised", old, false),
+        Err(KanbanError::Permission(_))
+    ));
+    fs::write(ops.work_path().join("revised"), "second\n").unwrap();
+    let second = submit("ses-second");
+    let diff = ops.task_diff(&second).unwrap();
+    assert_eq!(diff.viewed_count(), 1);
+    assert!(!second.viewed_files.contains_key("revised"));
+    let revised = diff.files.iter().find(|f| f.path == "revised").unwrap();
+    let new = revised.fingerprint.as_deref().unwrap();
+    assert_ne!(old, new);
+    assert!(ops.set_file_viewed(&task.id, "revised", old, true).is_err());
+    assert!(ops.set_file_viewed(&task.id, "absent", new, true).is_err());
+    ops.set_file_viewed(&task.id, "revised", new, true).unwrap();
+    let fresh = ops
+        .set_file_viewed(&task.id, "revised", old, false)
+        .unwrap()
+        .unwrap();
+    assert_eq!(ops.task_diff(&fresh).unwrap().viewed_count(), 2);
+
+    for file in diff.files {
+        ops.set_file_viewed(
+            &task.id,
+            &file.path,
+            file.fingerprint.as_deref().unwrap(),
+            false,
+        )
+        .unwrap();
+    }
+    assert!(
+        !fs::read_to_string(task_file)
+            .unwrap()
+            .contains("viewed_files:")
+    );
 }
 
 #[test]
@@ -1505,11 +1611,25 @@ fn review_edits_fold_into_thread_on_rerun() {
     let task = ops.create_task(NewTask::titled("Review me")).unwrap();
     ops.move_task(&task.id, "review", false).unwrap();
 
-    ops.set_review_edits(&task.id, "Please handle expired tokens too")
-        .unwrap()
-        .unwrap();
+    let file_note = format_file_review_edit(
+        "src/auth---token.rs",
+        Some(42),
+        "Please handle expired tokens too",
+    )
+    .unwrap();
+    assert_eq!(
+        file_note,
+        "src/auth---token.rs:42: Please handle expired tokens too"
+    );
+    assert_eq!(
+        format_file_review_edit("two words", None, "  Clarify\nthis. ").unwrap(),
+        "two words: Clarify\nthis."
+    );
+    assert!(format_file_review_edit("file", Some(0), "invalid").is_err());
+    assert!(format_file_review_edit("file", None, " \n ").is_err());
+    ops.set_review_edits(&task.id, &file_note).unwrap().unwrap();
     let stored = ops.get_task(&task.id).unwrap().unwrap();
-    assert_eq!(stored.review_edits, "Please handle expired tokens too");
+    assert_eq!(stored.review_edits, file_note);
 
     let rerun = ops
         .rerun_review_task(&task.id, None, RunMode::Immediate)
@@ -1532,7 +1652,7 @@ fn review_edits_fold_into_thread_on_rerun() {
         .messages_of_kind(&task.id, MessageKind::ReviewEdit)
         .unwrap();
     assert_eq!(edits.len(), 1);
-    assert_eq!(edits[0].body, "Please handle expired tokens too");
+    assert_eq!(edits[0].body, file_note);
 }
 
 #[test]
@@ -4027,6 +4147,10 @@ fn verdict_approve_moves_to_review_and_fires_chains() {
     assert_eq!(approved.run_phase, None);
     assert!(approved.completed_at.is_some());
     assert!(approved.review_unseen);
+    assert_eq!(
+        ops.task_diff(&approved).unwrap().source,
+        kanban4ai::core::task_diff::DiffSource::Snapshot
+    );
 
     let chained_now = ops.get_task(&chained.id).unwrap().unwrap();
     assert_eq!(chained_now.status, TaskStatus::InProgress);
