@@ -2298,6 +2298,7 @@ fn dispatch(cli: Cli) -> Result<ExitCode> {
                     let _ = ops.schedule_crash_restart(&session.task_id, "heartbeat timeout");
                 }
             }
+            let _ = ops.pump_subagents()?;
             let restarted = ops.due_restarts()?;
             for task_id in &restarted {
                 println!("Crash-restart due: {task_id} handed to the queue");

@@ -1017,9 +1017,10 @@ impl Operations {
                     }
                 }
                 None => {
-                    if let Some(session_id) = task.session.as_deref() {
-                        self.fail_subagent_for_session(&task.id, session_id, "no agent session")?;
-                    }
+                    // Legacy rows may be Running without a session id. They
+                    // cannot be replaced in-place, so fail the still-running
+                    // row and wake its parent instead of leaving it wedged.
+                    self.fail_subagent(&task.id, "no agent session")?;
                 }
             }
         }

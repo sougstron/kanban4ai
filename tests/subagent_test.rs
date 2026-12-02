@@ -161,11 +161,13 @@ fn trigger_wait_ignores_time_and_wakes_exactly_once() {
 }
 
 #[test]
-fn simultaneous_sibling_exits_each_resume_only_its_own_run() {
-    let (dir, ops, _) = common::ops_with_recorder(true);
+fn simultaneous_sibling_exits_fail_both_and_wake_parent_once() {
+    let (dir, ops, _recorder) = common::ops_with_recorder(true);
     let parent = parent(&ops);
     let a = spawn(&ops, &parent, "A");
     let b = spawn(&ops, &parent, "B");
+    parent_waits(&ops, &parent);
+    let parent_session = load(&ops, &parent.id).session.unwrap();
     let root = dir.path().to_path_buf();
     let ids = [
         (a.id.clone(), a.session.clone().unwrap()),
@@ -190,13 +192,52 @@ fn simultaneous_sibling_exits_each_resume_only_its_own_run() {
     assert!(
         outcomes
             .iter()
-            .all(|outcome| matches!(outcome, AgentExitOutcome::Resumed(_)))
+            .all(|outcome| matches!(outcome, AgentExitOutcome::ResumeExhausted))
     );
-    for task in [load(&ops, &a.id), load(&ops, &b.id)] {
-        assert_eq!(task.sub_state, Some(SubState::Running));
-        assert_ne!(task.session.as_deref(), Some(a.session.as_deref().unwrap()));
-        assert_ne!(task.session.as_deref(), Some(b.session.as_deref().unwrap()));
-    }
+    assert_eq!(load(&ops, &a.id).sub_state, Some(SubState::Failed));
+    assert_eq!(load(&ops, &b.id).sub_state, Some(SubState::Failed));
+    let woken = load(&ops, &parent.id).session.unwrap();
+    assert_ne!(woken, parent_session);
+    ops.wake_subagent_waits().unwrap();
+    assert_eq!(
+        load(&ops, &parent.id).session.as_deref(),
+        Some(woken.as_str())
+    );
+}
+
+#[test]
+fn check_sessions_repairs_preclosed_running_subagent() {
+    let (dir, ops, recorder) = common::ops_with_recorder(true);
+    let parent = parent(&ops);
+    let child = spawn(&ops, &parent, "Already closed");
+    parent_waits(&ops, &parent);
+    let session_id = child.session.clone().unwrap();
+    let sessions = SessionManager::new(dir.path());
+    sessions.close_session(&session_id).unwrap();
+    let mut row = sessions.load_session(&session_id).unwrap();
+    row.ended_at = Some(kanban4ai::core::timefmt::now() - chrono::Duration::seconds(120));
+    sessions.save_session(&row).unwrap();
+
+    ops.pump_subagents().unwrap();
+
+    assert_eq!(load(&ops, &child.id).sub_state, Some(SubState::Failed));
+    assert_eq!(launches(&recorder, &parent.id), 2);
+}
+
+#[test]
+fn check_sessions_repairs_sessionless_running_subagent() {
+    let (_dir, ops, recorder) = common::ops_with_recorder(true);
+    let parent = parent(&ops);
+    let child = spawn(&ops, &parent, "Legacy sessionless");
+    parent_waits(&ops, &parent);
+    let mut stored = load(&ops, &child.id);
+    stored.session = None;
+    ops.storage.save_task(&stored).unwrap();
+
+    ops.pump_subagents().unwrap();
+
+    assert_eq!(load(&ops, &child.id).sub_state, Some(SubState::Failed));
+    assert_eq!(launches(&recorder, &parent.id), 2);
 }
 
 #[test]

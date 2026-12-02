@@ -6006,11 +6006,10 @@ impl Operations {
 
     /// Reconcile an exited agent process (called by the launch wrapper).
     ///
-    /// A clean exit that leaves the task In Progress with no `done`, no open
-    /// question, and no declared wait is an unfinished run — typically an
-    /// agent that ended its reply expecting a background notification that
-    /// can never arrive. Such tasks are auto-resumed on a fresh session,
-    /// bounded by the `max_auto_resumes` threshold.
+    /// A clean exit that leaves a board task In Progress with no `done`, no
+    /// open question, and no declared wait is auto-resumed. Subagents take a
+    /// terminal failure path instead: their parent must be told promptly that
+    /// the child ended without `sub done`.
     ///
     /// Wraps [`Self::reconcile_agent_exit_inner`] with a single `AgentStep`
     /// audit post, skipped only when `session_id` never belonged to
@@ -6517,6 +6516,16 @@ impl Operations {
             // Waiting for a human answer, not stranded.
             session_mgr.close_session(session_id)?;
             return Ok(AgentExitOutcome::Closed);
+        }
+        if task.is_subagent() {
+            let failed = self
+                .fail_subagent_for_session(&task.id, session_id, "agent exited without sub done")?
+                .is_some();
+            return Ok(if failed {
+                AgentExitOutcome::ResumeExhausted
+            } else {
+                AgentExitOutcome::Closed
+            });
         }
         if !self.auto_launch_enabled()? {
             session_mgr.close_session(session_id)?;
