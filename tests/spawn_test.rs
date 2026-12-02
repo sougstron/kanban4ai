@@ -149,8 +149,10 @@ fn spawn_depth_children_and_dependency_deadlocks_are_bounded() {
     invalid.depends_on = vec![parent.id.clone()];
     assert!(ops.spawn_task(invalid, "ses-parent").is_err());
     let child = ops.spawn_task(request(&parent), "ses-parent").unwrap();
+    let mut second = request(&parent);
+    second.title = "Second helper".into();
     assert!(
-        ops.spawn_task(request(&parent), "ses-parent")
+        ops.spawn_task(second, "ses-parent")
             .unwrap_err()
             .to_string()
             .contains("max_children")
@@ -225,6 +227,7 @@ fn helper_pool_and_explicit_override() {
         assert_eq!(child.role_profile.as_deref(), Some(profile));
         assert!(!child.explicit_assignment);
         let mut explicit = request(&parent);
+        explicit.title = "Explicit helper".into();
         explicit.backend = Some("codex".into());
         explicit.model = Some("gpt-5".into());
         let child = ops.spawn_task(explicit, "ses-parent").unwrap();
@@ -353,6 +356,31 @@ fn concurrent_spawns_cannot_exceed_child_cap() {
             .sum::<usize>(),
         1
     );
+}
+
+#[test]
+fn concurrent_duplicate_spawns_keep_one_live_sibling() {
+    let (dir, ops, _) = common::ops_with_recorder(false);
+    sub_config(&ops, "max_children: 2");
+    let parent = parent(&ops);
+    let handles: Vec<_> = (0..2)
+        .map(|_| {
+            let root = dir.path().to_path_buf();
+            let req = request(&parent);
+            std::thread::spawn(move || Operations::new(root).spawn_task(req, "ses-parent"))
+        })
+        .collect();
+    let results: Vec<_> = handles.into_iter().map(|h| h.join().unwrap()).collect();
+    assert_eq!(results.iter().filter(|result| result.is_ok()).count(), 1);
+    let child = results
+        .into_iter()
+        .find_map(Result::ok)
+        .expect("one spawn succeeds");
+    let error = Operations::new(dir.path())
+        .spawn_task(request(&parent), "ses-parent")
+        .unwrap_err()
+        .to_string();
+    assert!(error.contains(&child.id));
 }
 
 #[test]
