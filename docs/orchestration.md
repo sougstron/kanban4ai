@@ -524,6 +524,17 @@ collecting the children. The configured subagent model applies to those child
 runs. This role block is placed before the user task and Global Settings in
 fresh and resumed prompts so generic instructions cannot silently override it.
 
+The selected primary role overrides generic delegation advice. The coordinator
+does not edit project files directly: it uses `"$KANBAN_CMD" sub spawn --parent
+<task> <title> --description <instructions> --readonly --from-parent` for the
+investigation, waits with `"$KANBAN_CMD" sub wait`, reads it with
+`"$KANBAN_CMD" sub output <id>`, delegates implementation when needed with
+`"$KANBAN_CMD" sub spawn --parent <task> <title> --description <instructions>
+--from-parent`, and sends the independent review with the readonly/from-parent
+form. It collects all prior children even if its current selection changes,
+then performs its own final checks. This primary role is distinct from the DAG
+`orchestrate` phase below.
+
 A per-task opt-in (`use_orchestrator`, the **Orchestrator** checkbox in the
 task form, `kanban create --orchestrator`). There is deliberately **no**
 board-wide switch: an orchestrated run spends a whole graph of sessions, so it

@@ -246,11 +246,13 @@ keys exist. Other presets serialize as `permission`, omitting `readonly`.
 ### Dynamic helpers
 
 Optional task frontmatter `spawn_policy` (`allowed`, `forbidden`, `forced`) and
-`spawn_helper_model` (`same`, `executor_middle`, `executor_cheap`) override the
-project/global fan-out settings. Absent fields preserve inheritance. `spawned:
-true` marks a dynamic helper whose `parent_task` identifies its parent; plan
-children omit this flag. These fields are omitted when unset/false, preserving
-legacy task serialization. Copying a task clears its helper identity.
+`spawn_helper_model` (`same`, `executor_middle`, `executor_cheap`) remain legacy
+runtime overrides for dynamic helpers. Fresh role prompts use the configured
+`orchestration.subagents` caps and helper model; the runtime still enforces
+these task overrides for compatibility. Absent fields preserve inheritance.
+`spawned: true` marks a dynamic helper whose `parent_task` identifies its parent;
+plan children omit this flag. These fields are omitted when unset/false,
+preserving legacy task serialization. Copying a task clears its helper identity.
 
 Sessions may carry `wait_for: [TASK-N, ...]` alongside the existing waiting
 deadline. The board can wake a departed session early when every target has a
