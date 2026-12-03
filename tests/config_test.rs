@@ -1109,6 +1109,19 @@ fn subagent_crash_restart_keys_default_and_validate() {
          restart_delay_secs: -1\n",
     );
     assert!(config.load().is_err());
+
+    // Bounded, so a huge delay cannot overflow the restart timestamp.
+    for (delay, ok) in [(1800, true), (1801, false), (i64::MAX, false)] {
+        let dir = tempfile::tempdir().unwrap();
+        let config = write_config(
+            &dir,
+            &format!(
+                "columns:\n- name: Only\n  id: only\norchestration:\n  subagents:\n    \
+                 restart_delay_secs: {delay}\n"
+            ),
+        );
+        assert_eq!(config.load().is_ok(), ok, "restart_delay_secs: {delay}");
+    }
 }
 
 #[test]

@@ -676,7 +676,7 @@ subagents:
   stall_timeout: 7200          # seconds without real transcript progress → failed
   context_budget_chars: 4000   # cap of `sub spawn --context` excerpts in the prompt
   crash_restarts: 1            # relaunches of a crashed subagent before it fails; 0 = none
-  restart_delay_secs: 10       # seconds from a crash to its relaunch (>= 0)
+  restart_delay_secs: 10       # seconds from a crash to its relaunch (0..=1800)
 ```
 
 Subagents ignore the board queue caps (`max_running_total`,

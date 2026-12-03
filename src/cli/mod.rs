@@ -945,6 +945,7 @@ fn sub_wait(
         KanbanError::Permission("sub wait runs in the parent session (KANBAN_TASK_ID)".into())
     })?;
     let session_id = env_session(session);
+    pump_subagents_with_monitors(ops);
     let (states, waiting) = match ops.sub_wait(&parent, &session_id, &ids)? {
         crate::core::subagents::SubWait::Finished(states) => (states, false),
         crate::core::subagents::SubWait::Waiting(states) => (states, true),
@@ -1092,7 +1093,7 @@ fn run_sub(ops: &Operations, command: SubCommand) -> Result<ExitCode> {
         }
         SubCommand::List { parent, json } => {
             // Reap crashed subagents first: no daemon may be pumping.
-            let _ = ops.pump_subagents();
+            pump_subagents_with_monitors(ops);
             let parent = parent.or_else(|| std::env::var("KANBAN_TASK_ID").ok());
             let subs = ops.list_subagents(parent.as_deref())?;
             if json {
@@ -2505,6 +2506,18 @@ fn dispatch(cli: Cli) -> Result<ExitCode> {
                 "Session {session} for {task_id} ended without done/ask/waiting; \
                  auto-resumed as {new_session}"
             ),
+            AgentExitOutcome::ResumeExhausted
+                if ops
+                    .storage
+                    .load_task(&task_id)?
+                    .is_some_and(|task| task.is_subagent()) =>
+            {
+                eprintln!(
+                    "Session {session} for subagent {task_id} ended without sub done; \
+                     subagent failed (see its thread); session marked crashed"
+                );
+                return Ok(ExitCode::FAILURE);
+            }
             AgentExitOutcome::ResumeExhausted => {
                 eprintln!(
                     "Session {session} for {task_id} ended without done/ask/waiting and the \
@@ -2609,6 +2622,27 @@ fn spawn_subagent_restart_monitor(ops: &Operations, task_id: &str, session_id: &
     Ok(())
 }
 
+/// One-off subagent pump for commands that may run with no daemon (`sub
+/// list`, `sub wait`): a crash it detects gets a `wait-resume` monitor, so
+/// the scheduled relaunch actually happens.
+fn pump_subagents_with_monitors(ops: &Operations) {
+    let pending = |ops: &Operations| -> Vec<(String, String)> {
+        ops.list_subagents(None)
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|task| task.is_live_subagent() && task.restart_at.is_some())
+            .filter_map(|task| Some((task.id, task.session?)))
+            .collect()
+    };
+    let before = pending(ops);
+    let _ = ops.pump_subagents();
+    for (task_id, session_id) in pending(ops) {
+        if !before.iter().any(|(id, _)| *id == task_id) {
+            let _ = spawn_subagent_restart_monitor(ops, &task_id, &session_id);
+        }
+    }
+}
+
 fn wait_resume_monitor(ops: &Operations, task_id: &str, session_id: &str) -> Result<()> {
     let session_mgr = SessionManager::new(ops.data_root());
     loop {
@@ -2619,7 +2653,11 @@ fn wait_resume_monitor(ops: &Operations, task_id: &str, session_id: &str) -> Res
                     std::thread::sleep(wait.min(std::time::Duration::from_secs(60)));
                 }
                 _ => {
-                    ops.pump_subagents()?;
+                    // A failed pump (a busy lock, a transient I/O error)
+                    // must not end the monitor that owns the relaunch.
+                    if let Err(err) = ops.pump_subagents() {
+                        eprintln!("wait-resume {task_id}: subagent pump failed: {err}");
+                    }
                     std::thread::sleep(std::time::Duration::from_secs(5));
                 }
             }

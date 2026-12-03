@@ -697,10 +697,11 @@ alias of `kanban sub spawn`.
   the subagents still to collect — not merged/discarded, or failed. The wake
   note carries the same table for all of them.
 - **Failure.** A crash — nonzero exit, exit without `sub done`, an ended
-  session, `session_heartbeat_timeout`, or two missed wrapper heartbeat
-  intervals seen by the subagent pump — relaunches it inside the parent's
-  queue after `subagents.restart_delay_secs`, up to `subagents.crash_restarts`
-  times (it shows as `restarting` meanwhile); then, or on a non-retryable
+  session, `session_heartbeat_timeout`, or three missed wrapper heartbeat
+  intervals plus 60 s seen by the subagent pump — relaunches it inside the
+  parent's queue after `subagents.restart_delay_secs`, up to
+  `subagents.crash_restarts` times (it shows as `restarting` meanwhile); the
+  crashed session's process is stopped first. Then, or on a non-retryable
   error, a declared `kanban fail`, or a provider reset over 30 minutes away,
   it is marked `failed` and the parent wakes. With no daemon, `sub wait`,
   `sub list`, `check-sessions` and the detached `wait-resume` monitor (started

@@ -6636,10 +6636,24 @@ impl Operations {
                 None,
                 "agent exited without sub done",
             )?;
-            return Ok(if restarting {
-                AgentExitOutcome::Crashed
-            } else {
-                AgentExitOutcome::ResumeExhausted
+            if restarting {
+                return Ok(AgentExitOutcome::Crashed);
+            }
+            // Not scheduled here: another path may already own the restart
+            // (still pending) or have settled the subagent; only a failure
+            // is an exhausted budget.
+            let current = self.storage.load_task(&task.id)?;
+            return Ok(match current {
+                Some(current) if current.sub_state == Some(SubState::Failed) => {
+                    AgentExitOutcome::ResumeExhausted
+                }
+                Some(current)
+                    if current.sub_state == Some(SubState::Running)
+                        && current.restart_at.is_some() =>
+                {
+                    AgentExitOutcome::Crashed
+                }
+                _ => AgentExitOutcome::Closed,
             });
         }
         if !self.auto_launch_enabled()? {

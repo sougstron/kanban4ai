@@ -62,9 +62,13 @@ pub enum SubWait {
 const ORPHAN_GRACE_SECS: i64 = 60;
 
 /// Missed wrapper heartbeat intervals after which a running subagent counts
-/// as crashed. Earlier than `session_heartbeat_timeout` (three intervals),
-/// which board tasks keep.
-const STALE_HEARTBEAT_INTERVALS: i64 = 2;
+/// as crashed. The wrapper beats every interval plus the heartbeat command's
+/// own run time, so fewer than three intervals reads slow beats as a crash.
+const STALE_HEARTBEAT_INTERVALS: i64 = 3;
+
+/// Extra seconds on top of [`STALE_HEARTBEAT_INTERVALS`] that absorb a slow
+/// heartbeat command or a busy host.
+const STALE_HEARTBEAT_MARGIN_SECS: i64 = 60;
 
 /// Longest provider-limit reset a crashed subagent waits for; a later reset
 /// fails it so the parent is not blocked for hours.
@@ -625,6 +629,52 @@ impl Operations {
         Ok(Some(task))
     }
 
+    /// Stop the process of a crashed subagent session that is about to be
+    /// replaced. A process that already exited is fine; one that cannot be
+    /// confirmed stopped is noted on the subagent's thread.
+    fn stop_crashed_session(&self, task_id: &str, session_id: &str) {
+        let sessions = self.session_manager();
+        if sessions.is_session_active(session_id) {
+            let _ = sessions.crash_session(session_id);
+        }
+        if crate::agent::session_exists(session_id) {
+            if let Err(err) = crate::agent::kill_session(session_id) {
+                self.post_queue_note(
+                    task_id,
+                    &format!("⚠ stop of crashed session {session_id} failed: {err}"),
+                );
+            }
+            return;
+        }
+        if !self.background_process_alive(session_id) {
+            return;
+        }
+        if let Err(err) =
+            crate::agent::stop_for_handoff(&self.storage.project_path, session_id, || Ok(()))
+        {
+            self.post_queue_note(
+                task_id,
+                &format!("⚠ stop of crashed session {session_id} failed: {err}"),
+            );
+        }
+    }
+
+    /// Whether the background process group recorded for `session_id` still
+    /// runs. No (or an unreadable) PID record reads as gone.
+    fn background_process_alive(&self, session_id: &str) -> bool {
+        let pid = fs::read_to_string(self.storage.logs_dir.join(format!("{session_id}.pid")))
+            .ok()
+            .and_then(|record| record.split_whitespace().next()?.parse::<i32>().ok())
+            .filter(|pid| *pid > 1);
+        #[cfg(unix)]
+        if let Some(pid) = pid {
+            return unsafe { libc::kill(-pid, 0) } == 0
+                || std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM);
+        }
+        let _ = pid;
+        false
+    }
+
     /// Make `task` terminal under the board lock held by the caller. The
     /// board column becomes `done` only for older readers.
     fn finish_subagent(
@@ -1057,7 +1107,8 @@ impl Operations {
         let session_mgr = self.session_manager();
         let stale_after = crate::core::session::heartbeat_interval_secs(
             self.config.get_threshold("session_heartbeat_timeout")?,
-        ) * STALE_HEARTBEAT_INTERVALS;
+        ) * STALE_HEARTBEAT_INTERVALS
+            + STALE_HEARTBEAT_MARGIN_SECS;
         let now = timefmt::now();
         for task in self.list_subagents(None)? {
             if task.sub_state != Some(SubState::Running) {
@@ -1070,6 +1121,12 @@ impl Operations {
                         && current.sub_state == Some(SubState::Running)
                         && current.restart_at.is_some()
                     {
+                        // A crash verdict (lost heartbeat, orphan) does not
+                        // prove the process is gone: stop it before the
+                        // relaunch so two agents never share the worktree.
+                        if let Some(old) = current.session.as_deref() {
+                            self.stop_crashed_session(&current.id, old);
+                        }
                         current.crash_restarts = current.crash_restarts.saturating_add(1);
                         current.restart_at = None;
                         current.sub_state = Some(SubState::Queued);
@@ -1242,7 +1299,11 @@ impl Operations {
                 ))
             } else {
                 let at = deadline.unwrap_or_else(|| {
-                    now + chrono::Duration::seconds(settings.restart_delay_secs)
+                    now + chrono::Duration::seconds(
+                        settings
+                            .restart_delay_secs
+                            .clamp(0, crate::core::config::MAX_SUBAGENT_RESTART_DELAY_SECS),
+                    )
                 });
                 task.restart_at = Some(at);
                 task.updated_at = now;

@@ -314,7 +314,7 @@ fn heartbeat_timeout_relaunches_once_then_fails() {
 }
 
 #[test]
-fn stale_heartbeat_is_detected_before_the_session_timeout() {
+fn stale_heartbeat_needs_three_missed_beats_plus_margin() {
     let (dir, ops, _recorder) = common::ops_with_recorder(true);
     let parent = parent(&ops);
     let child = spawn(&ops, &parent, "Silent");
@@ -324,11 +324,21 @@ fn stale_heartbeat_is_detected_before_the_session_timeout() {
         .unwrap();
     let interval = kanban4ai::core::session::heartbeat_interval_secs(timeout);
     let session_id = child.session.clone().unwrap();
-    // Two missed wrapper beats, still inside session_heartbeat_timeout.
-    let silent = 2 * interval + 30;
-    assert!(silent < timeout);
-    age_heartbeat(dir.path(), &session_id, silent);
+    // The wrapper beats every interval plus the heartbeat command's own
+    // time: two late beats are still a live process.
+    age_heartbeat(dir.path(), &session_id, 2 * interval + 30);
+    ops.pump_subagents().unwrap();
+    let live = load(&ops, &child.id);
+    assert!(live.restart_at.is_none());
+    assert_eq!(
+        SessionManager::new(dir.path())
+            .load_session(&session_id)
+            .unwrap()
+            .status,
+        SessionStatus::Active
+    );
 
+    age_heartbeat(dir.path(), &session_id, interval + 60);
     ops.pump_subagents().unwrap();
 
     let crashed = load(&ops, &child.id);
@@ -344,6 +354,109 @@ fn stale_heartbeat_is_detected_before_the_session_timeout() {
             .unwrap()
             .status,
         SessionStatus::Crashed
+    );
+}
+
+/// Start a live background process group recorded for `session_id` the way
+/// the launcher records one, so the relaunch has something to stop.
+#[cfg(target_os = "linux")]
+fn record_background_process(ops: &Operations, session_id: &str) -> std::process::Child {
+    use std::os::unix::process::CommandExt;
+    let child = Command::new("sleep")
+        .arg("300")
+        .process_group(0)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let stat = fs::read_to_string(format!("/proc/{}/stat", child.id())).unwrap();
+    let ticks = stat
+        .rsplit_once(')')
+        .unwrap()
+        .1
+        .split_whitespace()
+        .nth(19)
+        .unwrap()
+        .to_owned();
+    fs::create_dir_all(&ops.storage.logs_dir).unwrap();
+    fs::write(
+        ops.storage.logs_dir.join(format!("{session_id}.pid")),
+        format!("{} {ticks}", child.id()),
+    )
+    .unwrap();
+    child
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn relaunch_stops_the_crashed_process_first() {
+    let (dir, ops, recorder) = common::ops_with_recorder(true);
+    let parent = parent(&ops);
+    let child = spawn(&ops, &parent, "Hung");
+    let first = child.session.clone().unwrap();
+    // A hung host: the heartbeat went silent but the process still runs.
+    let mut process = record_background_process(&ops, &first);
+    let timeout = ops
+        .config
+        .get_threshold("session_heartbeat_timeout")
+        .unwrap();
+    age_heartbeat(dir.path(), &first, 2 * timeout);
+    ops.pump_subagents().unwrap();
+    assert!(load(&ops, &child.id).restart_at.is_some());
+
+    restart_now(&ops, &child.id);
+    ops.pump_subagents().unwrap();
+
+    assert_eq!(launches(&recorder, &child.id), 2);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    let status = loop {
+        if let Some(status) = process.try_wait().unwrap() {
+            break Some(status);
+        }
+        if std::time::Instant::now() > deadline {
+            let _ = process.kill();
+            break None;
+        }
+        thread::sleep(std::time::Duration::from_millis(20));
+    };
+    assert!(
+        status.is_some(),
+        "the crashed process must be stopped before the relaunch"
+    );
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn final_crash_failure_stops_the_process() {
+    let (dir, ops, _recorder) = common::ops_with_recorder(true);
+    orchestration(&ops, "subagents", "crash_restarts: 0");
+    let parent = parent(&ops);
+    let child = spawn(&ops, &parent, "Hung");
+    let first = child.session.clone().unwrap();
+    let mut process = record_background_process(&ops, &first);
+    let timeout = ops
+        .config
+        .get_threshold("session_heartbeat_timeout")
+        .unwrap();
+    age_heartbeat(dir.path(), &first, 2 * timeout);
+    ops.pump_subagents().unwrap();
+    assert_eq!(load(&ops, &child.id).sub_state, Some(SubState::Failed));
+
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    let status = loop {
+        if let Some(status) = process.try_wait().unwrap() {
+            break Some(status);
+        }
+        if std::time::Instant::now() > deadline {
+            let _ = process.kill();
+            break None;
+        }
+        thread::sleep(std::time::Duration::from_millis(20));
+    };
+    assert!(
+        status.is_some(),
+        "a failed subagent's process must be stopped"
     );
 }
 
