@@ -1085,6 +1085,46 @@ fn explicit_subagent_inheritance_overrides_legacy_child_limit_inheritance() {
 }
 
 #[test]
+fn subagent_crash_restart_keys_default_and_validate() {
+    let dir = tempfile::tempdir().unwrap();
+    let config = write_config(&dir, "columns:\n- name: Only\n  id: only\n");
+    let settings = config.get_orchestration().unwrap().subagents;
+    assert_eq!(settings.crash_restarts, 1);
+    assert_eq!(settings.restart_delay_secs, 10);
+
+    let dir = tempfile::tempdir().unwrap();
+    let config = write_config(
+        &dir,
+        "columns:\n- name: Only\n  id: only\norchestration:\n  subagents:\n    \
+         crash_restarts: 0\n    restart_delay_secs: 0\n",
+    );
+    let settings = config.get_orchestration().unwrap().subagents;
+    assert_eq!(settings.crash_restarts, 0);
+    assert_eq!(settings.restart_delay_secs, 0);
+
+    let dir = tempfile::tempdir().unwrap();
+    let config = write_config(
+        &dir,
+        "columns:\n- name: Only\n  id: only\norchestration:\n  subagents:\n    \
+         restart_delay_secs: -1\n",
+    );
+    assert!(config.load().is_err());
+
+    // Bounded, so a huge delay cannot overflow the restart timestamp.
+    for (delay, ok) in [(1800, true), (1801, false), (i64::MAX, false)] {
+        let dir = tempfile::tempdir().unwrap();
+        let config = write_config(
+            &dir,
+            &format!(
+                "columns:\n- name: Only\n  id: only\norchestration:\n  subagents:\n    \
+                 restart_delay_secs: {delay}\n"
+            ),
+        );
+        assert_eq!(config.load().is_ok(), ok, "restart_delay_secs: {delay}");
+    }
+}
+
+#[test]
 fn invalid_global_subagent_section_uses_defaults() {
     let (_store, config) = store_board(
         "inherit: {subagents: true}\n",

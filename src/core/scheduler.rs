@@ -293,9 +293,10 @@ impl Operations {
                 .load_task(&session.task_id)?
                 .is_some_and(|task| task.is_subagent())
             {
-                let _ = self.fail_subagent_for_session(
+                let _ = self.schedule_subagent_restart_for_session(
                     &session.task_id,
-                    &session.id,
+                    Some(&session.id),
+                    None,
                     "session heartbeat timed out",
                 );
                 continue;

@@ -417,13 +417,14 @@ fn pump_project(
             .load_task(&session.task_id)?
             .is_some_and(|task| task.is_subagent())
         {
-            let _ = ops.fail_subagent_for_session(
+            let _ = ops.schedule_subagent_restart_for_session(
                 &session.task_id,
-                &session.id,
+                Some(&session.id),
+                None,
                 "session heartbeat timed out",
             );
             lines.push(format!(
-                "{ts} {} failed subagent {} (task: {})",
+                "{ts} {} crashed subagent {} (task: {})",
                 project.id, session.id, session.task_id
             ));
             continue;

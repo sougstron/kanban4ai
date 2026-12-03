@@ -57,9 +57,22 @@ pub enum SubWait {
 }
 
 /// Grace before a running subagent whose session ended without `sub done`
-/// and without a scheduled restart is failed: covers the moment between a
-/// crash and its restart being scheduled.
+/// and without a scheduled restart is treated as crashed: covers the moment
+/// between a crash and its restart being scheduled.
 const ORPHAN_GRACE_SECS: i64 = 60;
+
+/// Missed wrapper heartbeat intervals after which a running subagent counts
+/// as crashed. The wrapper beats every interval plus the heartbeat command's
+/// own run time, so fewer than three intervals reads slow beats as a crash.
+const STALE_HEARTBEAT_INTERVALS: i64 = 3;
+
+/// Extra seconds on top of [`STALE_HEARTBEAT_INTERVALS`] that absorb a slow
+/// heartbeat command or a busy host.
+const STALE_HEARTBEAT_MARGIN_SECS: i64 = 60;
+
+/// Longest provider-limit reset a crashed subagent waits for; a later reset
+/// fails it so the parent is not blocked for hours.
+const MAX_SUBAGENT_RESTART_WAIT_SECS: i64 = 30 * 60;
 
 /// `text` cut to `budget` characters, saying so when it was cut.
 fn cap_chars(text: &str, budget: usize) -> String {
@@ -122,10 +135,20 @@ pub fn summary_line(task: &Task, max: usize) -> String {
 /// A subagent's state label: its sub-state, with what the parent did with
 /// the result once collected.
 pub fn state_label(task: &Task) -> String {
-    let state = task.sub_state.map_or("queued", |s| s.as_str());
+    let state = sub_state_name(task);
     match task.sub_collected {
         Some(collected) => format!("{state}/{collected}"),
         None => state.to_owned(),
+    }
+}
+
+/// A subagent's live state name: a running one whose crash restart is
+/// pending reads `restarting`, never `running`.
+pub fn sub_state_name(task: &Task) -> &'static str {
+    match task.sub_state {
+        Some(SubState::Running) if task.restart_at.is_some() => "restarting",
+        Some(state) => state.as_str(),
+        None => "queued",
     }
 }
 
@@ -606,6 +629,52 @@ impl Operations {
         Ok(Some(task))
     }
 
+    /// Stop the process of a crashed subagent session that is about to be
+    /// replaced. A process that already exited is fine; one that cannot be
+    /// confirmed stopped is noted on the subagent's thread.
+    fn stop_crashed_session(&self, task_id: &str, session_id: &str) {
+        let sessions = self.session_manager();
+        if sessions.is_session_active(session_id) {
+            let _ = sessions.crash_session(session_id);
+        }
+        if crate::agent::session_exists(session_id) {
+            if let Err(err) = crate::agent::kill_session(session_id) {
+                self.post_queue_note(
+                    task_id,
+                    &format!("⚠ stop of crashed session {session_id} failed: {err}"),
+                );
+            }
+            return;
+        }
+        if !self.background_process_alive(session_id) {
+            return;
+        }
+        if let Err(err) =
+            crate::agent::stop_for_handoff(&self.storage.project_path, session_id, || Ok(()))
+        {
+            self.post_queue_note(
+                task_id,
+                &format!("⚠ stop of crashed session {session_id} failed: {err}"),
+            );
+        }
+    }
+
+    /// Whether the background process group recorded for `session_id` still
+    /// runs. No (or an unreadable) PID record reads as gone.
+    fn background_process_alive(&self, session_id: &str) -> bool {
+        let pid = fs::read_to_string(self.storage.logs_dir.join(format!("{session_id}.pid")))
+            .ok()
+            .and_then(|record| record.split_whitespace().next()?.parse::<i32>().ok())
+            .filter(|pid| *pid > 1);
+        #[cfg(unix)]
+        if let Some(pid) = pid {
+            return unsafe { libc::kill(-pid, 0) } == 0
+                || std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM);
+        }
+        let _ = pid;
+        false
+    }
+
     /// Make `task` terminal under the board lock held by the caller. The
     /// board column becomes `done` only for older readers.
     fn finish_subagent(
@@ -897,6 +966,9 @@ impl Operations {
             .load_task(parent_id)?
             .ok_or_else(|| KanbanError::Invalid(format!("task {parent_id} not found")))?;
         self.require_current_agent_session(&parent, session_id)?;
+        // Reap crashed subagents before deciding to wait: no daemon may be
+        // pumping, and a dead child must not read as live.
+        let _ = self.pump_subagents();
         let subs = self.subagents_of(parent_id)?;
         let targets: Vec<String> = if ids.is_empty() {
             subs.iter()
@@ -1033,6 +1105,10 @@ impl Operations {
     pub fn pump_subagents(&self) -> Result<Vec<String>> {
         let settings = self.config.get_orchestration()?.subagents;
         let session_mgr = self.session_manager();
+        let stale_after = crate::core::session::heartbeat_interval_secs(
+            self.config.get_threshold("session_heartbeat_timeout")?,
+        ) * STALE_HEARTBEAT_INTERVALS
+            + STALE_HEARTBEAT_MARGIN_SECS;
         let now = timefmt::now();
         for task in self.list_subagents(None)? {
             if task.sub_state != Some(SubState::Running) {
@@ -1045,6 +1121,12 @@ impl Operations {
                         && current.sub_state == Some(SubState::Running)
                         && current.restart_at.is_some()
                     {
+                        // A crash verdict (lost heartbeat, orphan) does not
+                        // prove the process is gone: stop it before the
+                        // relaunch so two agents never share the worktree.
+                        if let Some(old) = current.session.as_deref() {
+                            self.stop_crashed_session(&current.id, old);
+                        }
                         current.crash_restarts = current.crash_restarts.saturating_add(1);
                         current.restart_at = None;
                         current.sub_state = Some(SubState::Queued);
@@ -1065,6 +1147,19 @@ impl Operations {
             match session {
                 Some(session) if session.status == SessionStatus::Active => {
                     if session.is_waiting() {
+                        continue;
+                    }
+                    let silent = (now - session.last_seen).num_seconds();
+                    if silent > stale_after {
+                        // The wrapper heartbeats while the process lives, so
+                        // missed beats mean the process (or its host) died.
+                        session_mgr.crash_session(&session.id)?;
+                        self.schedule_subagent_restart_for_session(
+                            &task.id,
+                            Some(&session.id),
+                            None,
+                            &format!("no heartbeat for {silent}s"),
+                        )?;
                         continue;
                     }
                     let transcript = self
@@ -1119,9 +1214,10 @@ impl Operations {
                 Some(session) => {
                     let ended = session.ended_at.unwrap_or(session.last_seen);
                     if (now - ended).num_seconds() > ORPHAN_GRACE_SECS {
-                        self.fail_subagent_for_session(
+                        self.schedule_subagent_restart_for_session(
                             &task.id,
-                            &session.id,
+                            Some(&session.id),
+                            None,
                             &format!("session {} ended without sub done", session.id),
                         )?;
                     }
@@ -1155,10 +1251,11 @@ impl Operations {
             .unwrap_or(chrono::NaiveDateTime::MIN)
     }
 
-    /// Crash restart of a subagent: the same backoff ladder as board tasks,
-    /// but the restart re-enters the parent's queue, never the board queue.
-    /// A spent (or disabled) ladder fails the subagent, which wakes the
-    /// parent.
+    /// Crash restart of a subagent: after `subagents.restart_delay_secs`
+    /// (or a provider-limit reset at most [`MAX_SUBAGENT_RESTART_WAIT_SECS`]
+    /// away) it re-enters the parent's queue, never the board queue. Once
+    /// `subagents.crash_restarts` is spent the subagent fails, which wakes
+    /// the parent.
     pub(crate) fn schedule_subagent_restart(
         &self,
         task_id: &str,
@@ -1177,7 +1274,7 @@ impl Operations {
         deadline: Option<chrono::NaiveDateTime>,
         cause: &str,
     ) -> Result<bool> {
-        let orch = self.config.get_orchestration()?;
+        let settings = self.config.get_orchestration()?.subagents;
         let spent = {
             let _guard = self.storage.lock()?;
             let Some(mut task) = self.storage.load_task(task_id)? else {
@@ -1189,15 +1286,25 @@ impl Operations {
             {
                 return Ok(false);
             }
-            let delays = &orch.auto_restart_delays_minutes;
-            let idx = task.crash_restarts as usize;
-            if !orch.auto_restart_enabled || idx >= delays.len() {
-                true
+            let now = timefmt::now();
+            let deadline = deadline.filter(|at| *at > now);
+            if task.crash_restarts >= settings.crash_restarts {
+                Some(format!("{cause}; crash-restart budget spent"))
+            } else if let Some(at) =
+                deadline.filter(|at| (*at - now).num_seconds() > MAX_SUBAGENT_RESTART_WAIT_SECS)
+            {
+                Some(format!(
+                    "{cause}; provider limit resets at {}, too late to wait",
+                    timefmt::format(&at)
+                ))
             } else {
-                let now = timefmt::now();
-                let at = deadline
-                    .filter(|at| *at > now)
-                    .unwrap_or_else(|| now + chrono::Duration::minutes(delays[idx]));
+                let at = deadline.unwrap_or_else(|| {
+                    now + chrono::Duration::seconds(
+                        settings
+                            .restart_delay_secs
+                            .clamp(0, crate::core::config::MAX_SUBAGENT_RESTART_DELAY_SECS),
+                    )
+                });
                 task.restart_at = Some(at);
                 task.updated_at = now;
                 self.storage.save_task(&task)?;
@@ -1206,22 +1313,18 @@ impl Operations {
                     &format!(
                         "↻ subagent crash ({cause}); restart at {} (attempt {}/{})",
                         timefmt::format(&at),
-                        idx + 1,
-                        delays.len()
+                        task.crash_restarts + 1,
+                        settings.crash_restarts
                     ),
                 );
-                false
+                None
             }
         };
-        if spent {
+        if let Some(reason) = spent {
             if let Some(session_id) = session_id {
-                self.fail_subagent_for_session(
-                    task_id,
-                    session_id,
-                    &format!("{cause}; crash-restart budget spent"),
-                )?;
+                self.fail_subagent_for_session(task_id, session_id, &reason)?;
             } else {
-                self.fail_subagent(task_id, &format!("{cause}; crash-restart budget spent"))?;
+                self.fail_subagent(task_id, &reason)?;
             }
             return Ok(false);
         }
