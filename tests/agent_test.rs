@@ -1861,7 +1861,9 @@ fn primary_orchestrator_launch_checks_delegation_caps() {
     ] {
         write_agent_config(
             dir.path(),
-            &format!("auto_launch: {{role: orchestrator}}\norchestration:\n{caps}\n"),
+            &format!(
+                "auto_launch: {{role: orchestrator, auto_complete_on_exit: true}}\norchestration:\n{caps}\n"
+            ),
         );
         for phase in [None, Some(RunPhase::Execute)] {
             let mut primary = task.clone();
@@ -1871,7 +1873,9 @@ fn primary_orchestrator_launch_checks_delegation_caps() {
         }
     }
     assert!(!dir.path().join(".kanban/logs/ses-caps.prompt.txt").exists());
-    assert!(build(&task, true).unwrap().prompt.contains("revert agent"));
+    let revert = build(&task, true).unwrap();
+    assert!(revert.prompt.contains("revert agent"));
+    assert!(revert.auto_complete_on_exit);
     for phase in [
         RunPhase::Orchestrate,
         RunPhase::Promptmax,
@@ -1880,32 +1884,34 @@ fn primary_orchestrator_launch_checks_delegation_caps() {
     ] {
         let mut special = task.clone();
         special.run_phase = Some(phase);
-        assert!(build(&special, false).is_ok(), "{phase:?}");
+        assert!(
+            build(&special, false).unwrap().auto_complete_on_exit,
+            "{phase:?}"
+        );
     }
     let mut sub = task.clone();
     sub.kind = Some(TaskKind::Subagent);
-    assert!(
-        build(&sub, false)
-            .unwrap()
-            .prompt
-            .contains("Role: subagent")
-    );
+    let subagent = build(&sub, false).unwrap();
+    assert!(subagent.prompt.contains("Role: subagent"));
+    assert!(subagent.auto_complete_on_exit);
     write_agent_config(
         dir.path(),
-        "auto_launch: {role: executor}\norchestration:\n  subagents: {max_children: 0, max_depth: 0}\n",
+        "auto_launch: {role: executor, auto_complete_on_exit: true}\norchestration:\n  subagents: {max_children: 0, max_depth: 0}\n",
     );
-    assert!(
-        build(&task, false)
-            .unwrap()
-            .prompt
-            .contains("solo primary agent")
-    );
+    let executor = build(&task, false).unwrap();
+    assert!(executor.prompt.contains("solo primary agent"));
+    assert!(executor.auto_complete_on_exit);
 
     write_agent_config(
         dir.path(),
-        "auto_launch: {role: orchestrator}\norchestration:\n  subagents: {max_children: 2}\n",
+        "auto_launch: {role: orchestrator, auto_complete_on_exit: true}\norchestration:\n  subagents: {max_children: 2}\n",
     );
-    let prompt = build(&task, false).unwrap().prompt;
+    let orchestrator = build(&task, false).unwrap();
+    assert!(!orchestrator.auto_complete_on_exit);
+    let mut execute = task;
+    execute.run_phase = Some(RunPhase::Execute);
+    assert!(!build(&execute, false).unwrap().auto_complete_on_exit);
+    let prompt = orchestrator.prompt;
     assert!(prompt.contains("Two slots cover research-only work"));
     assert!(prompt.contains("Reserve a slot for independent review"));
     assert!(prompt.contains("Raise orchestration.subagents.max_children to <required total>"));
