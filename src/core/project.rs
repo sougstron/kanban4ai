@@ -589,10 +589,10 @@ fn read_project_file(path: &Path) -> Result<Option<ProjectFile>> {
 ///
 /// Unit tests never see the host store: an agent session exports its live
 /// `KANBAN_HOME`, and the default path may be a retired-store marker, so
-/// `cargo test` resolves a per-process scratch path instead.
+/// `cargo test` resolves a per-process scratch store instead.
 pub fn store_root() -> Result<PathBuf> {
     #[cfg(test)]
-    let root = std::env::temp_dir().join(format!("kanban4ai-test-store-{}", std::process::id()));
+    let root = test_store_root();
     #[cfg(not(test))]
     let root = resolve_store_root(
         std::env::var_os(STORE_ROOT_ENV),
@@ -601,6 +601,34 @@ pub fn store_root() -> Result<PathBuf> {
     )?;
     check_store_marker(&root)?;
     Ok(root)
+}
+
+/// Per-process scratch store for unit tests, removed when the test binary
+/// exits. Statics never drop, so an `atexit` hook deletes the directory.
+#[cfg(test)]
+fn test_store_root() -> PathBuf {
+    use std::sync::OnceLock;
+
+    static STORE: OnceLock<tempfile::TempDir> = OnceLock::new();
+
+    extern "C" fn remove_store() {
+        if let Some(dir) = STORE.get() {
+            let _ = fs::remove_dir_all(dir.path());
+        }
+    }
+
+    STORE
+        .get_or_init(|| {
+            let dir = tempfile::Builder::new()
+                .prefix("kanban4ai-test-store-")
+                .tempdir()
+                .expect("create unit-test store");
+            // SAFETY: registers a plain `extern "C" fn` with no captured state.
+            unsafe { libc::atexit(remove_store) };
+            dir
+        })
+        .path()
+        .to_path_buf()
 }
 
 fn check_store_marker(root: &Path) -> Result<()> {
