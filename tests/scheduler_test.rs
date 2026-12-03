@@ -652,6 +652,53 @@ fn usage_limit_error_waits_for_the_quota_reset() {
 }
 
 #[test]
+fn quota_restarts_are_bounded_with_and_without_a_reset() {
+    for known_reset in [false, true] {
+        let (dir, ops, _) = restart_board("[1]", true);
+        let id = take_running(&ops, "Quota loop", "ses-quota-0");
+        let free = if known_reset { 3 } else { 0 };
+        for attempt in 0..=free + 1 {
+            let session = format!("ses-quota-{attempt}");
+            if attempt > 0 {
+                let mut task = ops.get_task(&id).unwrap().unwrap();
+                task.session = Some(session.clone());
+                task.run_phase = Some(RunPhase::Execute);
+                ops.storage.save_task(&task).unwrap();
+                SessionManager::new(dir.path())
+                    .link_session(&id, &session)
+                    .unwrap();
+            }
+            let message = if known_reset {
+                "usage limit reached; retry-after-ms: 600000"
+            } else {
+                "usage limit reached"
+            };
+            fs::write(
+                dir.path().join(".kanban/logs").join(format!("{session}.transcript.jsonl")),
+                format!(r#"{{"type":"error","error":{{"name":"APIError","data":{{"message":"{message}","statusCode":429,"isRetryable":true}}}}}}"#),
+            ).unwrap();
+            ops.reconcile_agent_exit(&id, &session, 1).unwrap();
+            let stored = ops.get_task(&id).unwrap().unwrap();
+            if attempt == free + 1 {
+                assert!(
+                    stored.restart_at.is_none(),
+                    "quota loop must exhaust its budget"
+                );
+                assert_eq!(stored.crash_restarts, 1);
+                break;
+            }
+            assert!(stored.restart_at.is_some());
+            assert_eq!(stored.quota_restarts, (attempt + 1).min(free));
+            force_restart_due(&ops, &id);
+            ops.due_restarts().unwrap();
+        }
+        let mut task = ops.get_task(&id).unwrap().unwrap();
+        task.reset_auto_restart();
+        assert_eq!(task.quota_restarts, 0);
+    }
+}
+
+#[test]
 fn non_retryable_backend_error_skips_crash_restart() {
     let (dir, ops, recorder) = restart_board("[1, 30, 270]", true);
     let id = take_running(&ops, "Credits", "ses-credits");

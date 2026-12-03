@@ -497,6 +497,9 @@ pub struct Task {
     /// false.
     #[serde(default, skip_serializing_if = "is_false")]
     pub quota_restart: bool,
+    /// Consecutive quota restarts with a known reset.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub quota_restarts: u32,
     /// One-shot scheduled launch time (naive local, hour/minute resolution).
     /// While the task sits in To Do past this moment the timer pump hands it
     /// to the queue and clears the field; re-scheduling means editing it
@@ -717,6 +720,7 @@ impl Task {
             crash_restarts: 0,
             restart_at: None,
             quota_restart: false,
+            quota_restarts: 0,
             launch_at: None,
             review_rounds: 0,
             designed: false,
@@ -776,6 +780,7 @@ impl Task {
         self.crash_restarts = 0;
         self.restart_at = None;
         self.quota_restart = false;
+        self.quota_restarts = 0;
     }
 
     /// Clear every automatic-relaunch counter after a human restarts the work

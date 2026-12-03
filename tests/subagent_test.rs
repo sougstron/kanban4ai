@@ -745,17 +745,14 @@ fn unconfirmed_stop_never_relaunches_and_fails_after_the_cap() {
     ops.pump_subagents().unwrap();
     assert!(load(&ops, &child.id).restart_at.is_some());
 
-    // Two stops are retried with `restart_at` kept; the third attempt is the cap.
-    for _ in 0..2 {
-        restart_now(&ops, &child.id);
-        ops.pump_subagents().unwrap();
-        let retrying = load(&ops, &child.id);
-        assert_eq!(retrying.sub_state, Some(SubState::Running));
-        assert!(retrying.restart_at.is_some());
-        assert_eq!(launches(&recorder, &child.id), 1);
-    }
-
     restart_now(&ops, &child.id);
+    ops.pump_subagents().unwrap();
+    let mut retrying = load(&ops, &child.id);
+    assert_eq!(retrying.sub_state, Some(SubState::Running));
+    assert_eq!(launches(&recorder, &child.id), 1);
+
+    retrying.restart_at = Some(kanban4ai::core::timefmt::now() - chrono::Duration::seconds(61));
+    ops.storage.save_task(&retrying).unwrap();
     ops.pump_subagents().unwrap();
     let failed = load(&ops, &child.id);
     assert_eq!(failed.sub_state, Some(SubState::Failed));

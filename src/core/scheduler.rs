@@ -649,9 +649,7 @@ impl Operations {
 
     /// Schedule a restart after the provider's plan quota or rate limit was
     /// spent. Restart at `deadline` (the reset the error named), or after the
-    /// first backoff step when the reset is unknown. Unlike a crash, this costs
-    /// no crash-restart attempt, so a quota that stays spent is retried without
-    /// exhausting the budget meant for agent faults.
+    /// crash backoff when the reset is unknown or free quota retries are spent.
     pub(crate) fn schedule_quota_restart(
         &self,
         task_id: &str,
@@ -717,11 +715,14 @@ impl Operations {
         if task.restart_at.is_some() {
             return Ok(false);
         }
+        const MAX_FREE_QUOTA_RESTARTS: u32 = 3;
+        let now = timefmt::now();
+        let deadline = deadline.and_then(|at| usable_deadline(at, now));
+        let free_quota =
+            quota && deadline.is_some() && task.quota_restarts < MAX_FREE_QUOTA_RESTARTS;
         let delays = &orch.auto_restart_delays_minutes;
         let idx = task.crash_restarts as usize;
-        // A quota restart with an unknown reset waits the first backoff step
-        // and charges nothing, so it never reaches the spent-budget exit below.
-        if !quota && idx >= delays.len() {
+        if !free_quota && idx >= delays.len() {
             if let Ok(notifier) = self.notifier() {
                 notifier.stranded(
                     &task.id,
@@ -735,25 +736,24 @@ impl Operations {
             }
             return Ok(false);
         }
-        // Fallback step for a quota restart whose reset is unknown; the first
-        // configured backoff step, or one minute when the ladder is empty.
-        let minutes = if quota {
-            delays.first().copied().unwrap_or(1)
+        let (restart_at, reason) = if free_quota {
+            (
+                deadline.expect("free quota requires a deadline"),
+                "provider quota resets then".to_string(),
+            )
         } else {
-            delays[idx]
+            let minutes = delays[idx];
+            let Some(backoff_at) = now.checked_add_signed(chrono::Duration::minutes(minutes))
+            else {
+                return Ok(false);
+            };
+            // A known reset still gates a charged retry, avoiding a premature launch.
+            (
+                deadline.map_or(backoff_at, |at| at.max(backoff_at)),
+                format!("backoff {minutes} min"),
+            )
         };
-        let now = timefmt::now();
-        let Some(backoff_at) = now.checked_add_signed(chrono::Duration::minutes(minutes)) else {
-            return Ok(false);
-        };
-        let (restart_at, reason) = match deadline.and_then(|at| usable_deadline(at, now)) {
-            Some(at) => (at, "provider quota resets then".to_string()),
-            None if quota => (backoff_at, format!("quota backoff {minutes} min")),
-            None => (backoff_at, format!("backoff {minutes} min")),
-        };
-        // Quota restarts are not counted against the budget, so say so instead
-        // of a misleading "attempt n/m".
-        let attempt = if quota {
+        let attempt = if free_quota {
             "quota, no attempt used".to_string()
         } else {
             format!("attempt {}/{}", idx + 1, delays.len())
@@ -765,7 +765,10 @@ impl Operations {
             &stats::Tags::default(),
         );
         task.restart_at = Some(restart_at);
-        task.quota_restart = quota;
+        task.quota_restart = free_quota;
+        if free_quota {
+            task.quota_restarts += 1;
+        }
         task.run_phase = Some(RunPhase::Queued);
         task.updated_at = timefmt::now();
         self.storage.save_task(&task)?;

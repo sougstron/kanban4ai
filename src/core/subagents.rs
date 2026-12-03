@@ -74,31 +74,8 @@ const STALE_HEARTBEAT_MARGIN_SECS: i64 = 60;
 /// fails it so the parent is not blocked for hours.
 const MAX_SUBAGENT_RESTART_WAIT_SECS: i64 = 30 * 60;
 
-/// Pump passes that may find a crashed process unconfirmed-stopped before its
-/// subagent fails instead of relaunching beside it.
-const MAX_UNCONFIRMED_STOPS: u32 = 3;
-
-/// Failed stop attempts per crashed session, counted in this process.
-static UNCONFIRMED_STOPS: std::sync::Mutex<std::collections::BTreeMap<String, u32>> =
-    std::sync::Mutex::new(std::collections::BTreeMap::new());
-
-/// Record one more unconfirmed stop of `session_id` and return the count.
-fn unconfirmed_stop_attempt(session_id: &str) -> u32 {
-    let mut stops = UNCONFIRMED_STOPS
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
-    let attempts = stops.entry(session_id.to_owned()).or_insert(0);
-    *attempts += 1;
-    *attempts
-}
-
-/// Forget the unconfirmed stops of `session_id` once its process is gone.
-fn clear_unconfirmed_stops(session_id: &str) {
-    UNCONFIRMED_STOPS
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
-        .remove(session_id);
-}
+/// Maximum time after a restart is due to confirm the old process stopped.
+const UNCONFIRMED_STOP_TIMEOUT_SECS: i64 = 60;
 
 /// `text` cut to `budget` characters, saying so when it was cut.
 fn cap_chars(text: &str, budget: usize) -> String {
@@ -1170,7 +1147,10 @@ impl Operations {
                                 // Keep `restart_at`: the next pump retries the
                                 // stop. Past the cap, fail rather than relaunch
                                 // beside a process that may still be alive.
-                                if unconfirmed_stop_attempt(old) < MAX_UNCONFIRMED_STOPS {
+                                if current.restart_at.is_some_and(|due| {
+                                    now - due
+                                        < chrono::Duration::seconds(UNCONFIRMED_STOP_TIMEOUT_SECS)
+                                }) {
                                     continue;
                                 }
                                 drop(_guard);
@@ -1181,7 +1161,6 @@ impl Operations {
                                 )?;
                                 continue;
                             }
-                            clear_unconfirmed_stops(old);
                         }
                         current.crash_restarts = current.crash_restarts.saturating_add(1);
                         current.restart_at = None;

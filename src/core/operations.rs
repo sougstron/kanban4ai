@@ -587,6 +587,8 @@ impl Operations {
         copied.viewed_files.clear();
         copied.run_phase = None;
         copied.run_failure = None;
+        copied.quota_restarts = 0;
+        copied.quota_restart = false;
         copied.crash_restarts = 0;
         copied.restart_at = None;
         copied.spawned = false;

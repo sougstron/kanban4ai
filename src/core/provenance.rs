@@ -612,8 +612,10 @@ fn try_again_at(message: &str, now: NaiveDateTime) -> Option<NaiveDateTime> {
     }
     let time = chrono::NaiveTime::from_hms_opt(hour, minute, 0)?;
     let today = now.date().and_time(time);
-    Some(if today < now {
+    Some(if today < now - chrono::Duration::minutes(5) {
         today + chrono::Duration::days(1)
+    } else if today < now {
+        now
     } else {
         today
     })
@@ -2025,6 +2027,19 @@ To resume this session: kimi -r 8aea524a-1ebe-48ea-9a41-e872f227e249
                     .and_hms_opt(12, 30, 0)
                     .unwrap()
             )
+        );
+    }
+
+    #[test]
+    fn try_again_at_recent_past_is_now() {
+        let now = at_clock(21, 16) + chrono::Duration::seconds(30);
+        assert_eq!(
+            quota_reset_from_text("try again at 9:16 PM", now),
+            Some(now)
+        );
+        assert_eq!(
+            quota_reset_from_text("try again at 9:12 PM", now),
+            Some(now)
         );
     }
 
