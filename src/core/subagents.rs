@@ -169,10 +169,18 @@ impl Operations {
                 .ok_or_else(|| KanbanError::Invalid("parent task not found".into()))?;
             self.require_current_agent_session(&parent, session_id)?;
             let board = self.config.load()?;
-            require_orchestrator_role(board.agent_role())?;
-            if !matches!(parent.run_phase, None | Some(RunPhase::Execute)) {
+            require_orchestrator_role(board.task_role(&parent))?;
+            // An orchestrator-role planner investigates through readonly
+            // children before it submits the graph.
+            let planning = parent.run_phase == Some(RunPhase::Orchestrate);
+            if planning && !request.readonly {
                 return Err(KanbanError::Permission(
-                    "only the parent's executor session may spawn subagents".into(),
+                    "the planner may only spawn readonly investigation subagents".into(),
+                ));
+            }
+            if !planning && !matches!(parent.run_phase, None | Some(RunPhase::Execute)) {
+                return Err(KanbanError::Permission(
+                    "only the parent's executor or planner session may spawn subagents".into(),
                 ));
             }
             let orch = OrchestrationSettings::from_mapping(&board.orchestration);
@@ -224,7 +232,7 @@ impl Operations {
             let profile = if explicit {
                 None
             } else {
-                match board.subagent_model() {
+                match board.task_subagent_model(&parent) {
                     SpawnHelperModel::Same => None,
                     SpawnHelperModel::ExecutorMiddle => Some("middle"),
                     SpawnHelperModel::ExecutorCheap => Some("cheap"),
@@ -834,8 +842,15 @@ impl Operations {
     pub fn sub_send(&self, task_id: &str, message: &str) -> Result<Task> {
         {
             let _guard = self.storage.lock()?;
-            require_orchestrator_role(self.config.load()?.agent_role())?;
             let mut sub = self.load_subagent(task_id)?;
+            let board = self.config.load()?;
+            let parent_task = match sub.parent_task.as_deref() {
+                Some(parent) => self.storage.load_task(parent)?,
+                None => None,
+            };
+            require_orchestrator_role(
+                parent_task.map_or_else(|| board.agent_role(), |parent| board.task_role(&parent)),
+            )?;
             if !sub.sub_state.is_some_and(SubState::is_terminal) {
                 return Err(KanbanError::Invalid(format!(
                     "subagent {task_id} is still running; wait for it first"

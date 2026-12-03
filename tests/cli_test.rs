@@ -352,6 +352,48 @@ fn create_can_opt_one_task_into_designer_and_reviewer() {
 }
 
 #[test]
+fn create_and_edit_set_the_task_role_and_subagent_model() {
+    let dir = board();
+    kanban(&dir)
+        .args([
+            "create",
+            "Lead",
+            "--role",
+            "orchestrator",
+            "--subagent-model",
+            "executor_cheap",
+            "--planner",
+        ])
+        .assert()
+        .success();
+    let ops = Operations::new(dir.data_root());
+    let task = ops.get_task("TASK-001").unwrap().unwrap();
+    assert_eq!(task.agent_role.as_deref(), Some("orchestrator"));
+    assert_eq!(task.subagent_model.as_deref(), Some("executor_cheap"));
+    assert!(task.use_orchestrator);
+    kanban(&dir)
+        .args(["show", "TASK-001"])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("Role: orchestrator"))
+        .stdout(predicate::str::contains("Planner: on"));
+
+    kanban(&dir)
+        .args(["edit", "TASK-001", "--role", "", "--subagent-model", ""])
+        .assert()
+        .success();
+    let task = ops.get_task("TASK-001").unwrap().unwrap();
+    assert_eq!(task.agent_role, None);
+    assert_eq!(task.subagent_model, None);
+
+    kanban(&dir)
+        .args(["edit", "TASK-001", "--role", "designer"])
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("unknown role"));
+}
+
+#[test]
 fn create_can_mark_a_task_silent() {
     let dir = board();
     kanban(&dir)

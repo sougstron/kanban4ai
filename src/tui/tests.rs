@@ -1483,6 +1483,49 @@ fn settings_agent_cancel_restores_staged_values_after_backend_change() {
 }
 
 #[test]
+fn task_form_agent_settings_edit_role_and_subagent_model() {
+    // Given a new task form with its agent popup open.
+    let (_dir, mut app) = populated_app();
+    app.handle_key(key(KeyCode::Char('n'))).expect("new task");
+    let modal = app.modal.as_mut().expect("modal");
+    *modal.title = TextArea::new(vec!["Role task".into()]);
+    modal.focus_field(DialogField::AgentSettings);
+    app.handle_key(key(KeyCode::Enter)).expect("open popup");
+    let fields = app.modal.as_ref().expect("popup").fields();
+    assert!(fields.contains(&DialogField::AgentRole));
+    assert!(fields.contains(&DialogField::SubagentModel));
+    assert!(render_at(&mut app, 120, 50).contains("executor"));
+
+    // When the role and subagent model are switched and the task is saved.
+    let modal = app.modal.as_mut().expect("popup");
+    modal.focus_field(DialogField::AgentRole);
+    app.handle_key(key(KeyCode::Enter)).expect("edit role");
+    app.handle_key(key(KeyCode::Char(' '))).expect("cycle role");
+    app.handle_key(key(KeyCode::Tab)).expect("next field");
+    app.handle_key(key(KeyCode::Enter)).expect("edit model");
+    app.handle_key(key(KeyCode::Char(' ')))
+        .expect("cycle model");
+    app.handle_key(ctrl_key(KeyCode::Char('s')))
+        .expect("save popup");
+    app.modal
+        .as_mut()
+        .expect("modal")
+        .focus_field(DialogField::Confirm);
+    app.handle_key(key(KeyCode::Enter)).expect("create task");
+
+    // Then the task stores both.
+    let task = app
+        .ops
+        .list_tasks(None, Some("Role task"), "id", "asc")
+        .expect("tasks")
+        .into_iter()
+        .find(|task| task.title == "Role task")
+        .expect("created");
+    assert_eq!(task.agent_role.as_deref(), Some("orchestrator"));
+    assert_eq!(task.subagent_model.as_deref(), Some("executor_middle"));
+}
+
+#[test]
 fn agent_settings_save_clears_visit_filter() {
     // Given a popup with a backend filter typed during this visit.
     let (_dir, mut app) = populated_app();

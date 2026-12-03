@@ -574,6 +574,27 @@ impl BoardConfig {
             .unwrap_or_default()
     }
 
+    /// The role `task` runs under: its own `agent_role`, else the board
+    /// default. A planned task's join run is solo: once the graph exists
+    /// both the planner and the orchestrator step down.
+    pub fn task_role(&self, task: &crate::core::models::Task) -> AgentRole {
+        if task.use_orchestrator && task.orchestrated {
+            return AgentRole::Executor;
+        }
+        task.agent_role
+            .as_deref()
+            .and_then(AgentRole::parse)
+            .unwrap_or_else(|| self.agent_role())
+    }
+
+    /// The subagent model roster for `task`: its own setting, else the board's.
+    pub fn task_subagent_model(&self, task: &crate::core::models::Task) -> SpawnHelperModel {
+        task.subagent_model
+            .as_deref()
+            .and_then(SpawnHelperModel::parse)
+            .unwrap_or_else(|| self.subagent_model())
+    }
+
     /// Project override; the auto_launch spelling also participates in Agent inheritance.
     pub fn default_permission(&self) -> Option<String> {
         self.extras

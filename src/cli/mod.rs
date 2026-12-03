@@ -108,9 +108,15 @@ enum Command {
         /// Run the project reviewer bot for this task even if it is off board-wide
         #[arg(long)]
         reviewer: bool,
-        /// Plan this task as a graph of subtasks first (orchestrator mode)
-        #[arg(long)]
+        /// Plan this task as a graph of subtasks first (planner mode)
+        #[arg(long, visible_alias = "planner")]
         orchestrator: bool,
+        /// Primary agent role: executor (solo) or orchestrator (works through subagents)
+        #[arg(long)]
+        role: Option<String>,
+        /// Model roster for subagents: same, executor_middle or executor_cheap
+        #[arg(long = "subagent-model")]
+        subagent_model: Option<String>,
         /// Auto-run this task when target task (e.g. TASK-029) reaches Review
         #[arg(long = "chain-to")]
         chained_to: Option<String>,
@@ -127,7 +133,7 @@ enum Command {
         ArgGroup::new("change")
             .required(true)
             .multiple(true)
-            .args(["permission", "designer", "promptmax", "reviewer"])
+            .args(["permission", "designer", "promptmax", "reviewer", "role", "subagent_model"])
     ))]
     Edit {
         task_id: String,
@@ -143,6 +149,12 @@ enum Command {
         /// Opt this task into the reviewer (off follows the board setting)
         #[arg(long, value_enum)]
         reviewer: Option<Toggle>,
+        /// Primary agent role: executor or orchestrator (empty follows the board setting)
+        #[arg(long)]
+        role: Option<String>,
+        /// Subagent model roster: same, executor_middle or executor_cheap (empty follows the board)
+        #[arg(long = "subagent-model")]
+        subagent_model: Option<String>,
     },
     /// Register a project in the store (migrating a local .kanban if present).
     Init {
@@ -1442,6 +1454,8 @@ fn dispatch(cli: Cli) -> Result<ExitCode> {
             promptmax,
             reviewer,
             orchestrator,
+            role,
+            subagent_model,
             chained_to,
             launch_at,
             depends_on,
@@ -1486,6 +1500,8 @@ fn dispatch(cli: Cli) -> Result<ExitCode> {
                 needs: None,
                 parent_task: None,
                 role_profile: None,
+                agent_role: role.filter(|r| !r.trim().is_empty()),
+                subagent_model: subagent_model.filter(|m| !m.trim().is_empty()),
                 runner: None,
             })?;
             println!("Created task {}: {}", task.id, task.title);
@@ -1611,9 +1627,8 @@ fn dispatch(cli: Cli) -> Result<ExitCode> {
                 Err(err) => eprintln!("Error: {err}"),
             }
             if agent
-                && ops.config.load().is_ok_and(|config| {
-                    config.agent_role() == crate::core::config::AgentRole::Orchestrator
-                })
+                && let (Ok(config), Ok(Some(task))) = (ops.config.load(), ops.get_task(&task_id))
+                && config.task_role(&task) == crate::core::config::AgentRole::Orchestrator
             {
                 return Ok(ExitCode::FAILURE);
             }
@@ -1844,6 +1859,8 @@ fn dispatch(cli: Cli) -> Result<ExitCode> {
             designer,
             promptmax,
             reviewer,
+            role,
+            subagent_model,
         } => {
             let updated = ops.update_task(
                 &task_id,
@@ -1853,6 +1870,9 @@ fn dispatch(cli: Cli) -> Result<ExitCode> {
                     use_designer: designer.map(Toggle::is_on),
                     use_promptmax: promptmax.map(Toggle::is_on),
                     use_reviewer: reviewer.map(Toggle::is_on),
+                    agent_role: role.map(|role| (!role.trim().is_empty()).then_some(role)),
+                    subagent_model: subagent_model
+                        .map(|model| (!model.trim().is_empty()).then_some(model)),
                     ..Default::default()
                 },
             )?;
@@ -2022,9 +2042,15 @@ fn dispatch(cli: Cli) -> Result<ExitCode> {
                     }
                 );
             }
+            if let Some(role) = &task.agent_role {
+                println!("Role: {role}");
+            }
+            if let Some(model) = &task.subagent_model {
+                println!("Subagent model: {model}");
+            }
             if task.use_orchestrator {
                 println!(
-                    "Orchestrator: on ({})",
+                    "Planner: on ({})",
                     if task.orchestrated {
                         "graph planned"
                     } else {
@@ -2796,6 +2822,8 @@ fn task_to_json_base(task: &Task) -> serde_json::Value {
         "parent_task": task.parent_task,
         "spawned": task.spawned,
         "role_profile": task.role_profile,
+        "agent_role": task.agent_role,
+        "subagent_model": task.subagent_model,
         "review_edits": task.review_edits,
     })
 }

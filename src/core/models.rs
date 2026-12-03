@@ -430,6 +430,14 @@ pub struct Task {
     /// while unset.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub role_profile: Option<String>,
+    /// Primary agent role for this task (`executor` or `orchestrator`).
+    /// `None` inherits the board's `auto_launch.role`. Omitted while unset.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent_role: Option<String>,
+    /// Model roster for this task's subagents (`same`, `executor_middle`,
+    /// `executor_cheap`). `None` inherits `auto_launch.subagent_model`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub subagent_model: Option<String>,
     /// Candidate currently taken from the [`Task::role_profile`] roster.
     /// Advanced (never reset automatically) when a run fails on a provider
     /// limit, so the next model in the row takes over instead of waiting for
@@ -691,6 +699,8 @@ impl Task {
             parent_task: None,
             spawned: false,
             role_profile: None,
+            agent_role: None,
+            subagent_model: None,
             roster_index: 0,
             orchestrated: false,
             review_edits: String::new(),

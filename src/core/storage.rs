@@ -390,6 +390,8 @@ impl Storage {
         task.needs = new_task.needs;
         task.parent_task = new_task.parent_task;
         task.role_profile = new_task.role_profile;
+        task.agent_role = new_task.agent_role;
+        task.subagent_model = new_task.subagent_model;
         task.set_status(status, task.created_at);
         if matches!(status, TaskStatus::Review | TaskStatus::Done) {
             task.completed_at = Some(task.created_at);
@@ -805,6 +807,8 @@ pub struct NewTask {
     pub needs: Option<String>,
     pub parent_task: Option<String>,
     pub role_profile: Option<String>,
+    pub agent_role: Option<String>,
+    pub subagent_model: Option<String>,
     pub runner: Option<crate::core::config::Runner>,
 }
 

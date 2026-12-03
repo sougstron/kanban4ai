@@ -461,7 +461,7 @@ pub fn build_launch_plan<'a>(
     let coordinating_orchestrator = !revert
         && !task.is_subagent()
         && matches!(task.run_phase, None | Some(RunPhase::Execute))
-        && config.agent_role() == AgentRole::Orchestrator;
+        && config.task_role(task) == AgentRole::Orchestrator;
     if coordinating_orchestrator {
         let orch = OrchestrationSettings::from_mapping(&config.orchestration);
         if orch.subagents.max_depth == 0 {

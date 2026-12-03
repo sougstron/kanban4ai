@@ -137,6 +137,25 @@ impl AgentLauncher for NoopLauncher {
     }
 }
 
+/// Reject a per-task role or subagent model the board cannot resolve.
+fn validate_role_fields(role: Option<&str>, subagent_model: Option<&str>) -> Result<()> {
+    if let Some(role) = role
+        && AgentRole::parse(role).is_none()
+    {
+        return Err(KanbanError::Invalid(format!(
+            "unknown role {role:?}; use executor or orchestrator"
+        )));
+    }
+    if let Some(model) = subagent_model
+        && crate::core::config::SpawnHelperModel::parse(model).is_none()
+    {
+        return Err(KanbanError::Invalid(format!(
+            "unknown subagent model {model:?}; use same, executor_middle or executor_cheap"
+        )));
+    }
+    Ok(())
+}
+
 /// Field-wise task update; `Some(new_value)` applies, `None` leaves untouched.
 /// Option-valued task fields use `Some(None)` to clear.
 #[derive(Debug, Default, Clone)]
@@ -165,6 +184,8 @@ pub struct TaskPatch {
     pub depends_on: Option<Vec<String>>,
     pub needs: Option<Option<String>>,
     pub role_profile: Option<Option<String>>,
+    pub agent_role: Option<Option<String>>,
+    pub subagent_model: Option<Option<String>>,
     pub session: Option<Option<String>>,
     pub runner: Option<Option<crate::core::config::Runner>>,
 }
@@ -606,6 +627,10 @@ impl Operations {
             return Ok(None);
         };
         let assignment_before = launch_assignment(&task);
+        validate_role_fields(
+            patch.agent_role.as_ref().and_then(Option::as_deref),
+            patch.subagent_model.as_ref().and_then(Option::as_deref),
+        )?;
         if let Some(runner) = patch.runner {
             task.runner = runner;
         }
@@ -671,6 +696,12 @@ impl Operations {
         if let Some(use_orchestrator) = patch.use_orchestrator {
             task.use_orchestrator = use_orchestrator;
         }
+        if let Some(agent_role) = patch.agent_role {
+            task.agent_role = agent_role;
+        }
+        if let Some(subagent_model) = patch.subagent_model {
+            task.subagent_model = subagent_model;
+        }
         if let Some(chained_to) = patch.chained_to {
             task.chained_to = chained_to;
         }
@@ -722,6 +753,10 @@ impl Operations {
 
     pub(super) fn materialize_new_task(board: &BoardConfig, new_task: NewTask) -> Result<NewTask> {
         board.validate_permission(new_task.permission.as_deref())?;
+        validate_role_fields(
+            new_task.agent_role.as_deref(),
+            new_task.subagent_model.as_deref(),
+        )?;
         let mut task = Task::new(String::new(), String::new());
         task.ai_model = new_task.ai_model;
         task.ai_effort = new_task.ai_effort;
@@ -753,6 +788,8 @@ impl Operations {
             needs: new_task.needs,
             parent_task: new_task.parent_task,
             role_profile: new_task.role_profile,
+            agent_role: new_task.agent_role,
+            subagent_model: new_task.subagent_model,
             runner: new_task.runner,
         })
     }
@@ -1097,7 +1134,7 @@ impl Operations {
                     Role::Executor => {}
                 }
                 if target_status == TaskStatus::Review.as_str()
-                    && config.agent_role() == AgentRole::Orchestrator
+                    && config.task_role(&task) == AgentRole::Orchestrator
                 {
                     return Err(KanbanError::Permission(
                         "orchestrator cannot move a task to Review; finish with kanban done"
@@ -1809,7 +1846,7 @@ impl Operations {
 
             if is_agent {
                 let board = self.config.load()?;
-                if board.agent_role() == AgentRole::Orchestrator
+                if board.task_role(&task) == AgentRole::Orchestrator
                     && !self.is_current_revert_session(&task, session_id)
                 {
                     // A human Review rerun keeps the last submission timestamp.
@@ -3222,6 +3259,9 @@ impl Operations {
                     .map(str::to_owned),
                 parent_task: Some(parent_id.to_string()),
                 role_profile: profile,
+                // The graph is the planning result: its nodes run solo.
+                agent_role: Some(AgentRole::Executor.as_str().into()),
+                subagent_model: None,
             };
             let task = self.create_task(new_task)?;
             by_key.insert(key, task.id.clone());

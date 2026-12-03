@@ -52,6 +52,26 @@ fn agent_role_and_subagent_model_prefer_new_keys_and_migrate_legacy_values() {
     assert_eq!(effective.subagent_model(), SpawnHelperModel::ExecutorCheap);
 }
 
+#[test]
+fn task_role_overrides_the_board_and_steps_down_after_planning() {
+    let (_store, config) = store_board("auto_launch: {role: executor}\n", None);
+    let board = config.load().unwrap();
+    let mut task = kanban4ai::core::models::Task::new("TASK-001", "t");
+    assert_eq!(board.task_role(&task), AgentRole::Executor);
+    task.agent_role = Some("orchestrator".into());
+    task.subagent_model = Some("executor_cheap".into());
+    assert_eq!(board.task_role(&task), AgentRole::Orchestrator);
+    assert_eq!(
+        board.task_subagent_model(&task),
+        SpawnHelperModel::ExecutorCheap
+    );
+    // A planner still heads the planning pass; its join run is solo.
+    task.use_orchestrator = true;
+    assert_eq!(board.task_role(&task), AgentRole::Orchestrator);
+    task.orchestrated = true;
+    assert_eq!(board.task_role(&task), AgentRole::Executor);
+}
+
 fn write_config(dir: &tempfile::TempDir, content: &str) -> Config {
     let kanban = dir.path().join(".kanban");
     fs::create_dir_all(&kanban).unwrap();
