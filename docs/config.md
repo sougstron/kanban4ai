@@ -314,7 +314,7 @@ Controls how delegating a task spawns a background agent job (shared across all 
 - `auto_complete_on_exit`: false - whether agent exit auto-completes the task
 - `default_agent`: opencode - backend used when a task has no `agent_backend`. Creating or saving a task with Default selected writes this (and that backend's model/effort/agent) onto the task
 - `model` / `models` / `agent`: opencode back-compat mirrors of `agents.opencode.*`
-- `role`: `executor` (default, solo) or `orchestrator` (may delegate)
+- `role`: `executor` (default, solo) or `orchestrator` (delegates to subagents)
 - `subagent_model`: `same`, `executor_middle`, or `executor_cheap`; this is the
   primary child-model choice
 
@@ -659,17 +659,16 @@ preset arguments are appended (including Codex sandbox/approval config
 assignments). Unrelated arguments remain. Explicit `full` chooses the built-in
 full-access behavior, even if legacy bypass flags were previously removed.
 Designer/reviewer launches use the task permission with their selected backend;
-the arbiter uses the project default. Orchestrator children inherit an explicit
-preset, except readonly, which falls back to the project default.
+the arbiter uses the project default. Subagents inherit the parent's task
+preset or use the project default. The spawn flag `--readonly` selects
+readonly explicitly.
 
-## Agent fan-out
+## Subagents
 
-`orchestration.subagents` (TASK-594) caps the child runs of `kanban sub`:
+`orchestration.subagents` controls the limits for child runs created by `kanban sub`.
 
 ```yaml
 subagents:
-  policy: allowed            # allowed | forbidden | forced
-  helper_model: same         # same | executor_middle | executor_cheap
   max_parallel_per_parent: 3   # reject new children at this live per-parent limit
   max_running_total: 6         # every subagent on the board (machine guard)
   max_children: 4              # lifetime cap per parent; absent → spawn.max_children
@@ -679,21 +678,17 @@ subagents:
 ```
 
 Subagents ignore the board queue caps (`max_running_total`,
-`max_running_per_*`) entirely; these are their only limits. Caps and
-`stall_timeout` must be positive. Heartbeats and backend compaction events do
-not count as progress; an empty Omo assistant reply is treated as a completed
-run and failed immediately when it did not call `sub done`.
+`max_running_per_*`). The two live caps and `stall_timeout` must be
+positive. Zero `max_depth` or `max_children` disables spawning. Heartbeats
+and backend compaction events do not count as progress. An empty Omo
+assistant reply ends the run as failed if it did not call `sub done`.
 
-`orchestration.spawn` is **deprecated** but still read: `policy` and
-`helper_model` decide whether and on which model subagents run,
-`max_children` is the fallback above, and `max_depth` is ignored (`wait_*`
-only drive the legacy `kanban wait`). Defaults:
+`orchestration.spawn` is deprecated. Its `max_children` is the fallback
+for the child cap, and its positive `wait_*` durations drive the legacy
+`kanban wait` command.
 
 ```yaml
 spawn:
-  policy: allowed              # allowed | forbidden | forced
-  helper_model: same           # same | executor_middle | executor_cheap
-  max_depth: 2
   max_children: 4
   wait_poll_secs: 5
   wait_timeout_secs: 600
@@ -705,24 +700,32 @@ settings tab exposes the dedicated `subagents` group, which can inherit from
 global settings independently of executor pools. Existing `inherit.fan_out`
 and `spawn.*` keys remain supported. Projects without an explicit
 `inherit.subagents` retain their existing dedicated subagent values and use
-`inherit.limits` for the total child cap. Dedicated policy and helper model values take precedence over legacy values. Effective policy/model resolve
-task override → project → global.
-The new `auto_launch.role` and `auto_launch.subagent_model` keys win over
-legacy fan-out settings. On older boards, `spawn.policy: forced` migrates to
-the orchestrator role and the legacy helper model is read as the child-model
-fallback.
-The shared `Config::effective_spawn` resolver also enforces depth. Zero depth or
-zero children disables further spawning. Wait durations must be positive.
+`inherit.limits` for the total child cap.
 
-`forbidden` rejects spawn and omits helper instructions from the prompt.
-`forced` requires at least one spawned helper before an agent can finish its
-executor phase. Helpers default explicitly to `allowed`, so forced policy does
-not cause an endless chain. Depth remains a hard limit. Explicit task policy
-changes can still force a helper within that depth limit.
+`auto_launch.role` and `auto_launch.subagent_model` follow Agent settings
+inheritance. If these keys are absent, effective legacy `policy: forced`
+selects Orchestrator, and the legacy `helper_model` supplies the child
+model. For migration, values in `subagents` take precedence over values
+in `spawn`. Old task-level `spawn_policy` and `spawn_helper_model` fields
+are ignored when loading task files.
 
-`same` copies backend/model/effort. Middle/cheap use existing executor pools and
-quota selection; explicit spawn flags take precedence. Subagents bypass the
-board queue and its caps; see `orchestration.subagents` above.
+An Orchestrator can complete its execution phase only after its live
+children have settled and at least one direct subagent has finished
+successfully. Failed children, cancelled children, and ordinary board tasks
+do not satisfy the gate, including when a cap prevents spawning.
+Agents submit Orchestrator work with `kanban done`. A session explicitly
+launched to restore task backups can finish without delegation.
+
+When Git detects project changes on an isolated task branch, a successful
+writable child must have applied project changes through `kanban sub merge`.
+The check compares commits with the task's recorded base and includes
+staged, unstaged, and untracked files in its worktree. It excludes `.kanban`.
+A successful readonly child can satisfy the gate for research without
+attributable changes. Shared checkouts have no task-specific baseline, so
+their changes are outside this check. Older collections lack merge evidence.
+
+`same` copies backend, model, and effort. Middle and cheap use the executor
+pools and their quota selection. Explicit spawn flags take precedence.
 
 Global settings → Common → **Archive retention, days (0 = off)** controls
 `archive_retention_days` in the store config. The default is 30 full days.

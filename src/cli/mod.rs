@@ -1948,14 +1948,6 @@ fn dispatch(cli: Cli) -> Result<ExitCode> {
             println!("ID: {}", task.id);
             println!("Title: {}", task.title);
             println!("Status: {}", task.status);
-            let spawn = ops.effective_spawn(&task)?;
-            println!("Spawn policy: {} ({})", spawn.policy.as_str(), spawn.source);
-            println!(
-                "Spawn helper model: {} ({})",
-                spawn.helper_model.as_str(),
-                spawn.helper_source
-            );
-
             if let Some(agent_backend) = &task.agent_backend {
                 println!("Agent: {agent_backend}");
             }
@@ -2790,8 +2782,6 @@ fn task_to_json_base(task: &Task) -> serde_json::Value {
         "needs": task.needs,
         "parent_task": task.parent_task,
         "spawned": task.spawned,
-        "spawn_policy": task.spawn_policy,
-        "spawn_helper_model": task.spawn_helper_model,
         "role_profile": task.role_profile,
         "review_edits": task.review_edits,
     })

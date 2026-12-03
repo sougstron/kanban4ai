@@ -85,11 +85,7 @@ impl SessionManager {
     }
 
     pub fn link_session(&self, task_id: &str, session_id: &str) -> Result<Session> {
-        Self::validate_session_id(session_id)?;
-        let session = Session::new(session_id, task_id);
-        self.save_session(&session)?;
-        self.record_stats_running_start(task_id, session_id);
-        Ok(session)
+        self.link(Session::new(session_id, task_id))
     }
 
     pub fn link_named_session(
@@ -98,10 +94,24 @@ impl SessionManager {
         session_id: &str,
         name: &str,
     ) -> Result<Session> {
-        Self::validate_session_id(session_id)?;
-        let session = Session::named(session_id, task_id, name);
+        self.link(Session::named(session_id, task_id, name))
+    }
+
+    pub(crate) fn link_revert_session(
+        &self,
+        task_id: &str,
+        session_id: &str,
+        name: &str,
+    ) -> Result<Session> {
+        let mut session = Session::named(session_id, task_id, name);
+        session.revert = true;
+        self.link(session)
+    }
+
+    fn link(&self, session: Session) -> Result<Session> {
+        Self::validate_session_id(&session.id)?;
         self.save_session(&session)?;
-        self.record_stats_running_start(task_id, session_id);
+        self.record_stats_running_start(&session.task_id, &session.id);
         Ok(session)
     }
 
