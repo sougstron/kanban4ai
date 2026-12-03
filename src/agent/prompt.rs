@@ -207,7 +207,7 @@ context or suggest instead of applying it.\n",
         }
     }
     append_interactive_wait(&mut prompt, task, session_id);
-    let primary_role = board.agent_role();
+    let primary_role = board.task_role(task);
     append_primary_agent_contract(roots, task, session_id, &board, &mut prompt)?;
     prompt.push_str(if primary_role == AgentRole::Orchestrator {
         "\nPrimary orchestrator column ownership:\n- Keep this task In Progress while coordinating children.\n- Finish only after investigation, implementation when needed, independent review, collection, and your own final checks.\n"
@@ -409,9 +409,15 @@ creating or editing tasks and finishing this task; usual role and column rules s
 record each dispute with \"$KANBAN_CMD\" suggest.",
         );
     }
+    if role == Role::Orchestrator {
+        let board = Config::new(roots.data_root).load()?;
+        if board.task_role(task) == AgentRole::Orchestrator {
+            append_planner_investigation(roots, task, session_id, &board, &mut prompt)?;
+        }
+    }
     let prompt_role = if role == Role::Executor {
         let board = Config::new(roots.data_root).load()?;
-        let primary_role = board.agent_role();
+        let primary_role = board.task_role(task);
         append_primary_agent_contract(roots, task, session_id, &board, &mut prompt)?;
         if primary_role == AgentRole::Orchestrator {
             Role::Orchestrator
@@ -656,13 +662,13 @@ fn append_promptmax_run_facts(
             .map(|e| format!(", effort {e}"))
             .unwrap_or_default(),
     );
-    match board.agent_role() {
+    match board.task_role(task) {
         AgentRole::Executor => facts.push_str(
             "- Primary agent role: Executor (solo). The executor owns implementation, verification, and the final result; do not plan subagent delegation.\n",
         ),
         AgentRole::Orchestrator => facts.push_str(&format!(
             "- Primary agent role: Orchestrator (execution workflow, not the separate DAG `orchestrate` phase). It must investigate first, delegate implementation and an independent review to children, then run its own final checks. Helper model: {}.\n",
-            board.subagent_model().as_str()
+            board.task_subagent_model(task).as_str()
         )),
     }
     if orch.designer_enabled_for(task) && !task.designed {
@@ -691,7 +697,7 @@ records the implementation plan. Still give the full breakdown: the designer ref
         .subagents
         .max_children
         .unwrap_or(orch.spawn.max_children);
-    if board.agent_role() == AgentRole::Executor {
+    if board.task_role(task) == AgentRole::Executor {
         facts.push_str("- Subagents: not used; the selected Executor role is solo.\n");
     } else if max_children == 0 {
         facts.push_str("- Subagents: forbidden for this task. Plan the work for a single agent and say so in the brief.\n");
@@ -946,6 +952,10 @@ inherit this task's own backend and model.\n\n",
 {ask_form_tail}",
         task.id, task.id, task.id, task.id
     ));
+    let board = Config::new(roots.data_root).load()?;
+    if board.task_role(task) == AgentRole::Orchestrator {
+        append_planner_investigation(roots, task, session_id, &board, &mut prompt)?;
+    }
     prompt.push_str(role_column_block(Role::Orchestrator));
     append_context_economy(&mut prompt);
     append_role_instructions(roots, Role::Orchestrator, &mut prompt);
@@ -1022,6 +1032,35 @@ monitors, and \"notifications\" die with it, so nothing you launch can re-invoke
     Ok(prompt)
 }
 
+/// Orchestrator role on a planning pass: investigate through readonly
+/// children first, then write the graph. Both roles end with the plan.
+fn append_planner_investigation(
+    roots: Roots<'_>,
+    task: &Task,
+    session_id: &str,
+    board: &BoardConfig,
+    prompt: &mut String,
+) -> Result<()> {
+    let id = &task.id;
+    prompt.push_str(
+        "\nRole: orchestrator heading this planning pass. Investigate through subagents before \
+you write the plan; do not read the codebase widely yourself.\n",
+    );
+    append_subagent_table(roots, task, prompt, false)?;
+    prompt.push_str(&format!(
+        "- Spawn readonly investigators with `\"$KANBAN_CMD\" sub spawn --parent {id} <title> \
+--description <instructions> --readonly`. Split independent questions across children; use helper \
+model `{}`.\n\
+- Wait with `\"$KANBAN_CMD\" sub wait --session {session_id}`. On exit 3, end your reply \
+immediately; the board relaunches you when all finish. On exit 0 or 4, continue.\n\
+- Read each result with `\"$KANBAN_CMD\" sub output <id>`, then `\"$KANBAN_CMD\" sub discard <id>`.\n\
+- Turn the findings into node descriptions and submit the plan. Once the graph exists this \
+planning role ends and every node runs as a solo executor.\n",
+        board.task_subagent_model(task).as_str()
+    ));
+    Ok(())
+}
+
 /// The selected primary workflow, shared by fresh and resumed execution.
 fn append_primary_agent_contract(
     roots: Roots<'_>,
@@ -1031,7 +1070,7 @@ fn append_primary_agent_contract(
     prompt: &mut String,
 ) -> Result<()> {
     let id = &task.id;
-    match board.agent_role() {
+    match board.task_role(task) {
         AgentRole::Executor => prompt.push_str(
             "\nRole: executor (solo primary agent)\n\
 Workflow: inspect, implement, verify, and finish the task yourself. Do not delegate subagents; the subagent commands are not part of this role.\n",
@@ -1058,7 +1097,7 @@ Use kanban plan for a static graph of visible tasks.\n\
 - If implementation is still needed, run `\"$KANBAN_CMD\" sub spawn --parent {id} <title> --description <instructions> --from-parent` and merge its result before review. All implementation goes through children.\n\
 - If independent review is still needed, run `\"$KANBAN_CMD\" sub spawn --parent {id} <title> --description <instructions> --readonly --from-parent` with a separate child to review the merged work or the research findings. Once collected, run your own final checks. Use helper model `{}`.\n\
 Never put waiting --eta on subagents, never redo their work, never run done for them. Your own done is refused while they are live.\n",
-                board.subagent_model().as_str()
+                board.task_subagent_model(task).as_str()
             ));
             let orch = OrchestrationSettings::from_mapping(&board.orchestration);
             let max_children = orch.subagents.max_children.unwrap_or(orch.spawn.max_children);
@@ -1387,7 +1426,7 @@ fn append_spawn_helpers(roots: Roots<'_>, task: &Task, prompt: &mut String) -> R
     if Role::from_phase(task.run_phase) != Role::Executor {
         return Ok(());
     }
-    if Config::new(roots.data_root).load()?.agent_role() == AgentRole::Executor {
+    if Config::new(roots.data_root).load()?.task_role(task) == AgentRole::Executor {
         append_subagent_table(roots, task, prompt, true)?;
     }
     append_legacy_helpers(roots, task, prompt)

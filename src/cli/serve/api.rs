@@ -564,6 +564,8 @@ fn patch(value: Value) -> Result<TaskPatch> {
             "chained_to" => patch.chained_to = Some(decode(value)?),
             "needs" => patch.needs = Some(decode(value)?),
             "role_profile" => patch.role_profile = Some(decode(value)?),
+            "agent_role" => patch.agent_role = Some(decode(value)?),
+            "subagent_model" => patch.subagent_model = Some(decode(value)?),
             "runner" => patch.runner = Some(decode(value)?),
             // Column changes have side effects and role checks; never use update_task.status.
             _ => return Err(invalid(format!("Unsupported field: {key}"))),
@@ -610,6 +612,8 @@ async fn create(
                     chained_to: patch.chained_to.flatten(),
                     needs: patch.needs.flatten(),
                     role_profile: patch.role_profile.flatten(),
+                    agent_role: patch.agent_role.flatten(),
+                    subagent_model: patch.subagent_model.flatten(),
                     runner: patch.runner.flatten(),
                     ..Default::default()
                 };

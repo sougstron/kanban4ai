@@ -6472,6 +6472,13 @@ impl App {
             modal.permission_choices.push(modal.permission.clone());
         }
         modal.permission_default = config.default_permission();
+        if edited_task_id.is_none() || textarea_text(&modal.role).is_empty() {
+            *modal.role = TextArea::new(vec![config.agent_role().as_str().to_string()]);
+        }
+        if edited_task_id.is_none() || textarea_text(&modal.subagent_model).is_empty() {
+            *modal.subagent_model =
+                TextArea::new(vec![config.subagent_model().as_str().to_string()]);
+        }
         // Task forms lead with a "Default backend" entry (value None) so a
         // task can follow the project's `auto_launch.default_agent` instead
         // of pinning a concrete backend at creation time.
@@ -8479,6 +8486,8 @@ impl App {
                     needs: None,
                     parent_task: None,
                     role_profile: None,
+                    agent_role: nonblank_text(&modal.role),
+                    subagent_model: nonblank_text(&modal.subagent_model),
                     runner: modal.runner.clone(),
                 };
                 let target = target_status
@@ -8528,6 +8537,8 @@ impl App {
                         use_promptmax: Some(modal.use_promptmax),
                         use_reviewer: Some(modal.use_reviewer),
                         use_orchestrator: Some(modal.use_orchestrator),
+                        agent_role: Some(nonblank_text(&modal.role)),
+                        subagent_model: Some(nonblank_text(&modal.subagent_model)),
                         chained_to: Some(modal.chain_text()),
                         launch_at,
                         depends_on: modal.depends_on_cleared.then(Vec::new),
@@ -9416,6 +9427,11 @@ fn lines_or_empty(text: &str) -> Vec<String> {
 
 fn textarea_text(textarea: &TextArea<'_>) -> String {
     textarea.lines().join("\n")
+}
+
+/// A one-line selector's value, `None` while blank (follow the board).
+fn nonblank_text(textarea: &TextArea<'_>) -> Option<String> {
+    Some(textarea_text(textarea).trim().to_string()).filter(|text| !text.is_empty())
 }
 
 /// Bytes of `.kanban/logs/<session>.log` kept by the log-view pager. Enough

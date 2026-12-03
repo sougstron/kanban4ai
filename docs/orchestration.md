@@ -535,8 +535,23 @@ form. It collects all prior children even if its current selection changes,
 then performs its own final checks. This primary role is distinct from the DAG
 `orchestrate` phase below.
 
-A per-task opt-in (`use_orchestrator`, the **Orchestrator** checkbox in the
-task form, `kanban create --orchestrator`). There is deliberately **no**
+Each task may override the board role and subagent model (`agent_role`,
+`subagent_model`; task form Agent settings, `kanban create|edit --role
+--subagent-model`, an empty value follows the board).
+
+### Planner and orchestrator together
+
+With both the **Planner** option and the orchestrator role, the orchestrator
+heads the planning pass: it spawns readonly investigation subagents (the only
+kind allowed in the `orchestrate` phase), waits for and reads them, then writes
+and submits the graph. Once the graph exists both step down: plan nodes are
+created with `agent_role: executor`, and the task's join run is solo
+regardless of its stored role.
+
+### Planner (`orchestrate` phase)
+
+A per-task opt-in (`use_orchestrator`, the **Planner** checkbox in the
+task form, `kanban create --planner`, alias `--orchestrator`). There is deliberately **no**
 board-wide switch: an orchestrated run spends a whole graph of sessions, so it
 is always a per-task decision. The orchestrator runs on the **task's own**
 backend/model — the model is chosen on the task, not in `orchestration.*`.

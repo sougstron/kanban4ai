@@ -698,5 +698,11 @@ Global Settings with the other agent settings; changing the inheritance toggle,
 saving, and reopening preserves the effective values. These settings are stored
 under `auto_launch.role` and `auto_launch.subagent_model`.
 
+The task form's **Agent settings** popup (new and edit task) shows the same
+two rows right after Backend/Model/Effort/Agent. A new task starts from the
+board values; saving stores them on the task (`agent_role`,
+`subagent_model`), and the launcher row names `orchestrator` when selected.
+In task **Options** the DAG planning switch is labeled **Planner**.
+
 Task Options no longer contains the old Spawn Policy or Helper Model controls;
 subagent limits remain on the Executor settings page.

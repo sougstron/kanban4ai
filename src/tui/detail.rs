@@ -1249,9 +1249,9 @@ fn render_meta(
         }
         if task.use_orchestrator {
             line.push_str(if task.orchestrated {
-                " │ Orchestrator: planned"
+                " │ Planner: planned"
             } else {
-                " │ Orchestrator: on"
+                " │ Planner: on"
             });
         }
         meta.push(Line::from(line));

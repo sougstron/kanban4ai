@@ -851,13 +851,7 @@ impl SubPopup {
 
     fn fields(&self) -> &'static [DialogField] {
         match self {
-            SubPopup::Agent(popup) => {
-                if popup.settings_fields {
-                    &agent_fields(popup.slot)[..6]
-                } else {
-                    &agent_fields(popup.slot)[..4]
-                }
-            }
+            SubPopup::Agent(popup) => agent_popup_fields(popup.slot, popup.settings_fields),
             SubPopup::Options(_) => &TASK_OPTIONS_FIELDS,
         }
     }
@@ -1238,6 +1232,9 @@ impl ModalState {
         state.use_designer = task.use_designer;
         state.use_promptmax = task.use_promptmax;
         state.use_reviewer = task.use_reviewer;
+        // Blank means "board default"; the form fills it in from the config.
+        *state.role = one_line(task.agent_role.as_deref().unwrap_or(""));
+        *state.subagent_model = one_line(task.subagent_model.as_deref().unwrap_or(""));
         state
     }
 
@@ -3481,6 +3478,16 @@ pub(crate) fn executor_slot_index(field: DialogField) -> usize {
     }
 }
 
+/// The editable rows of an agent popup. The primary agent always shows its
+/// role and subagent model, in a task form as in settings.
+fn agent_popup_fields(slot: AgentSlot, settings_fields: bool) -> &'static [DialogField] {
+    if settings_fields || slot == AgentSlot::Primary {
+        &agent_fields(slot)[..6]
+    } else {
+        &agent_fields(slot)[..4]
+    }
+}
+
 fn agent_fields(slot: AgentSlot) -> &'static [DialogField] {
     match slot {
         AgentSlot::Primary => &PRIMARY_AGENT_FIELDS,
@@ -4027,11 +4034,7 @@ fn render_agent_popup(
             SubPopup::Options(_) => None,
         })
         .unwrap_or(false);
-    let fields = if settings_fields {
-        &agent_fields(slot)[..6]
-    } else {
-        &agent_fields(slot)[..4]
-    };
+    let fields = agent_popup_fields(slot, settings_fields);
     let view = SubPopupView {
         title: format!(" {} agent settings ", agent_slot_name(slot)),
         fields,
@@ -5282,7 +5285,7 @@ fn render_selector_field(
             frame,
             app,
             area,
-            "Orchestrator",
+            "Planner",
             "plan a subtask graph first",
             modal.use_orchestrator,
             modal.active_field() == field || app.is_hovered(HitAction::ModalField(field)),
@@ -5937,11 +5940,15 @@ fn render_agent_launcher(
         AgentSlot::Reviewer => DialogField::ReviewerAgentSettings,
         AgentSlot::Arbiter => DialogField::ArbiterAgentSettings,
     };
+    let role = (slot == AgentSlot::Primary)
+        .then(|| raw_textarea_text(&modal.role))
+        .filter(|role| role.trim() == "orchestrator");
     let values = [
         modal.backend_text_for(slot),
         modal.model_text_for(slot),
         modal.effort_text_for(slot),
         modal.agent_text_for(slot),
+        role,
     ];
     let summary = values
         .into_iter()
@@ -5963,7 +5970,7 @@ fn render_options_launcher(frame: &mut Frame<'_>, app: &App, modal: &ModalState,
         parts.push("silence".to_string());
     }
     if modal.use_orchestrator {
-        parts.push("orchestrator".to_string());
+        parts.push("planner".to_string());
     }
     if modal.use_promptmax {
         parts.push("promptmax".to_string());
