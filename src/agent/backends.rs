@@ -1,9 +1,11 @@
 use std::collections::{HashMap, HashSet};
 use std::fs;
+use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::thread;
+use std::time::{Duration, Instant};
 
 use serde_yaml_ng::{Mapping, Value};
 
@@ -786,7 +788,11 @@ pub(crate) fn backend_args(
     args.extend(config.extra_args.clone());
     if let Some(model) = model.filter(|value| !value.trim().is_empty()) {
         args.push("--model".to_string());
-        args.push(model.to_string());
+        args.push(if backend == "omo" {
+            omo_launch_model(model)
+        } else {
+            model.to_string()
+        });
     }
     if let Some(effort) = effort.filter(|value| !value.trim().is_empty()) {
         // claude exposes reasoning effort as --effort; opencode maps it onto
@@ -995,7 +1001,7 @@ fn fetch_backend_catalog(backend: &str, command: &str) -> Option<BackendCatalog>
         // omo (oh-my-opencode on the senpi/pi engine) keeps the same
         // models-store.json / models.json / auth.json layout in its own agent
         // dir; its bundled catalogs are compiled into the binary.
-        "omo" => Some(load_pi_catalog(&omo_agent_dir(), None)),
+        "omo" => Some(omo_catalog(command)),
         // `grok models` is the scan (it also refreshes models_cache.json).
         // The text listing is the set of launchable ids; the cache supplies
         // each model's reasoning-effort menu. A failed CLI still falls back
@@ -1029,6 +1035,111 @@ fn run_capture(command: &str, args: &[&str]) -> Option<String> {
         .ok()
         .filter(|output| output.status.success())
         .and_then(|output| String::from_utf8(output.stdout).ok())
+}
+
+/// Deadline for CLI catalog listings; a CLI that hangs is killed and treated
+/// as unavailable so the dialog falls back to on-disk data.
+const CATALOG_CLI_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// [`run_capture`] with a deadline. Returns `None` on spawn failure, non-zero
+/// exit, non-UTF-8 output, or timeout (the child is killed on timeout).
+fn run_capture_timeout(command: &str, args: &[&str], timeout: Duration) -> Option<String> {
+    let mut child = Command::new(command)
+        .args(args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .ok()?;
+    // Drain stdout on a thread so a listing larger than the pipe buffer
+    // cannot block the child while we poll for its exit.
+    let mut stdout = child.stdout.take()?;
+    let reader = thread::spawn(move || {
+        let mut text = String::new();
+        stdout.read_to_string(&mut text).ok().map(|_| text)
+    });
+    let deadline = Instant::now() + timeout;
+    loop {
+        match child.try_wait().ok()? {
+            Some(status) => {
+                let text = reader.join().ok().flatten();
+                return status.success().then_some(text).flatten();
+            }
+            None if Instant::now() >= deadline => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return None;
+            }
+            None => thread::sleep(Duration::from_millis(20)),
+        }
+    }
+}
+
+/// omo's catalog. `omo --list-models` is the live launchable set: omo renames
+/// its providers between releases, so the on-disk store can name providers
+/// that no longer exist. The store still supplies reasoning efforts. A missing
+/// or failing CLI falls back to the store alone.
+fn omo_catalog(command: &str) -> BackendCatalog {
+    let stored = load_pi_catalog(&omo_agent_dir(), None);
+    let live = run_capture_timeout(command, &["--list-models"], CATALOG_CLI_TIMEOUT);
+    merge_omo_catalog(stored, live.as_deref())
+}
+
+/// Combine the store catalog with `omo --list-models` output. Live ids win
+/// when present; efforts come from the store entry for the same id, or for
+/// the legacy `openai-codex/` id it was renamed from.
+fn merge_omo_catalog(stored: BackendCatalog, live: Option<&str>) -> BackendCatalog {
+    let models = live.map(parse_omo_models_table).unwrap_or_default();
+    if models.is_empty() {
+        return stored;
+    }
+    let mut catalog = BackendCatalog::default();
+    for model in models {
+        let efforts = stored
+            .variants
+            .get(&model)
+            .or_else(|| {
+                model
+                    .strip_prefix("chatgpt-subscription/")
+                    .and_then(|rest| stored.variants.get(&format!("openai-codex/{rest}")))
+            })
+            .cloned()
+            .unwrap_or_default();
+        catalog.variants.insert(model.clone(), efforts);
+        catalog.models.push(model);
+    }
+    catalog
+}
+
+/// Parse `omo --list-models`: a `provider  model  context ...` header, then one
+/// row per model. The first two columns form the `provider/model` selector.
+pub fn parse_omo_models_table(text: &str) -> Vec<String> {
+    let mut models: Vec<String> = Vec::new();
+    for line in text.lines() {
+        let mut columns = line.split_whitespace();
+        let (Some(provider), Some(model)) = (columns.next(), columns.next()) else {
+            continue;
+        };
+        if provider == "provider" && model == "model" {
+            continue;
+        }
+        let id = format!("{provider}/{model}");
+        if !models.contains(&id) {
+            models.push(id);
+        }
+    }
+    models
+}
+
+/// omo renamed its ChatGPT provider from `openai-codex` to
+/// `chatgpt-subscription`. Tasks and `config.yaml` values written before the
+/// rename still carry the old prefix, so launch rewrites it. Other providers,
+/// including omp and pi's `openai-codex`, are not touched here.
+pub(crate) fn omo_launch_model(model: &str) -> String {
+    match model.strip_prefix("openai-codex/") {
+        Some(rest) => format!("chatgpt-subscription/{rest}"),
+        None => model.to_string(),
+    }
 }
 
 /// Parse `grok models`: a prose header plus a bullet list. The default model
@@ -1950,6 +2061,118 @@ backends:
                 ]
             ),
             ["--verbatim"]
+        );
+    }
+}
+
+#[cfg(test)]
+mod omo_catalog_tests {
+    use super::*;
+
+    const LIST: &str = "provider                    model                      context  max-out  thinking  images\n\
+        chatgpt-subscription        gpt-5.6-sol                650K     128K     yes       yes\n\
+        chatgpt-subscription        gpt-6-astra                600K     128K     yes       yes\n\
+        \n\
+        anthropic                   claude-sonnet-5            1M       128K     yes       yes\n";
+
+    #[test]
+    fn parses_list_models_table_into_selectors() {
+        assert_eq!(
+            parse_omo_models_table(LIST),
+            [
+                "chatgpt-subscription/gpt-5.6-sol",
+                "chatgpt-subscription/gpt-6-astra",
+                "anthropic/claude-sonnet-5",
+            ]
+        );
+        assert!(parse_omo_models_table("").is_empty());
+        assert!(parse_omo_models_table("provider model\n").is_empty());
+    }
+
+    #[test]
+    fn launch_maps_only_legacy_codex_prefix() {
+        assert_eq!(
+            omo_launch_model("openai-codex/gpt-5.6-sol"),
+            "chatgpt-subscription/gpt-5.6-sol"
+        );
+        assert_eq!(
+            omo_launch_model("chatgpt-subscription/gpt-5.6-sol"),
+            "chatgpt-subscription/gpt-5.6-sol"
+        );
+        assert_eq!(
+            omo_launch_model("anthropic/claude-sonnet-5"),
+            "anthropic/claude-sonnet-5"
+        );
+    }
+
+    #[test]
+    fn live_list_replaces_stale_store_and_keeps_efforts() {
+        let mut stored = BackendCatalog::default();
+        stored
+            .variants
+            .insert("openai-codex/gpt-5.6-sol".into(), vec!["high".into()]);
+        stored
+            .variants
+            .insert("openai-codex/gone-model".into(), vec!["low".into()]);
+        stored.models = vec![
+            "openai-codex/gpt-5.6-sol".into(),
+            "openai-codex/gone-model".into(),
+        ];
+
+        let catalog = merge_omo_catalog(stored, Some(LIST));
+        assert_eq!(catalog.models.len(), 3);
+        assert!(!catalog.models.iter().any(|m| m.contains("gone-model")));
+        assert_eq!(
+            catalog.variants_for("chatgpt-subscription/gpt-5.6-sol"),
+            ["high"]
+        );
+        assert!(
+            catalog
+                .variants_for("chatgpt-subscription/gpt-6-astra")
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn missing_or_empty_cli_falls_back_to_store() {
+        let stored = BackendCatalog {
+            models: vec!["openai-codex/gpt-5.6-sol".into()],
+            ..Default::default()
+        };
+        assert_eq!(
+            merge_omo_catalog(stored, None).models,
+            ["openai-codex/gpt-5.6-sol"]
+        );
+
+        let stored = BackendCatalog {
+            models: vec!["openai-codex/gpt-5.6-sol".into()],
+            ..Default::default()
+        };
+        assert_eq!(
+            merge_omo_catalog(stored, Some("")).models,
+            ["openai-codex/gpt-5.6-sol"]
+        );
+    }
+
+    #[test]
+    fn capture_with_deadline_returns_output_and_kills_hung_cli() {
+        assert_eq!(
+            run_capture_timeout("sh", &["-c", "printf hi"], Duration::from_secs(5)).as_deref(),
+            Some("hi")
+        );
+        assert_eq!(
+            run_capture_timeout("sh", &["-c", "exit 3"], Duration::from_secs(5)),
+            None
+        );
+        let started = Instant::now();
+        assert_eq!(
+            run_capture_timeout("sh", &["-c", "sleep 30"], Duration::from_millis(200)),
+            None
+        );
+        assert!(started.elapsed() < Duration::from_secs(10));
+        assert_eq!(
+            run_capture_timeout("/nonexistent/omo-binary", &[], Duration::from_secs(1)),
+            None
         );
     }
 }

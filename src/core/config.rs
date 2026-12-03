@@ -240,7 +240,7 @@ agents:
     model: null
     models:
     - anthropic/claude-sonnet-5
-    - openai-codex/gpt-5.6-sol
+    - chatgpt-subscription/gpt-5.6-sol
     effort: null
     efforts:
     - off
