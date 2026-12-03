@@ -743,6 +743,7 @@ fn local_fields(entity: &str, global: bool) -> &'static [&'static str] {
             "worktree",
             "branch",
             "base_commit",
+            "review_tree",
             "integration",
             "landing_pending",
             "run_duplicate",

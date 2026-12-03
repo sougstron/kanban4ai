@@ -722,8 +722,10 @@ launched to restore task backups can finish without delegation.
 
 When Git detects project changes on an isolated task branch, a successful
 writable child must have applied project changes through `kanban sub merge`.
-The check compares commits with the task's recorded base and includes
-staged, unstaged, and untracked files in its worktree. It excludes `.kanban`.
+The check starts from the task's recorded base and includes staged,
+unstaged, and untracked project files in its worktree. A retained worktree
+on a Review rerun compares the current checkout with its last submitted
+tree when available. Both comparisons exclude `.kanban`.
 A successful readonly child can satisfy the gate for research without
 attributable changes. Shared checkouts have no task-specific baseline, so
 their changes are outside this check. Older collections lack merge evidence.
