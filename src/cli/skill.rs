@@ -6,7 +6,7 @@ use clap::Subcommand;
 use crate::core::error::{KanbanError, Result};
 use crate::core::storage::atomic_write_text;
 
-const SKILL: &str = "---\nname: kanban4ai\ndescription: Use when KANBAN_CMD is set, or working on a kanban task or as a kanban subagent.\n---\n\nRun `\"$KANBAN_CMD\" guide <role>` for the appropriate role.\n";
+const SKILL: &str = "---\nname: kanban4ai\ndescription: Use when KANBAN_CMD is set, or working on a kanban task or as a kanban subagent.\n---\n\nRun `\"$KANBAN_CMD\" guide agent` for executor, designer, promptmaxer, or reviewer; use `guide subagent`, `guide orchestrator`, or `guide planner` for those roles, and `guide controls` for TUI controls.\n";
 
 #[derive(Subcommand)]
 pub(super) enum SkillCommand {
