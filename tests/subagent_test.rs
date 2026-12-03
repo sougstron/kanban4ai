@@ -7,7 +7,9 @@ mod common;
 
 use common::RecordingLauncher;
 use kanban4ai::core::context::ContextManager;
-use kanban4ai::core::models::{IntegrationState, SessionStatus, SubState, Task, TaskStatus};
+use kanban4ai::core::models::{
+    IntegrationState, RunMode, SessionStatus, SubState, Task, TaskStatus,
+};
 use kanban4ai::core::operations::{AgentExitOutcome, Operations};
 use kanban4ai::core::project::ProjectStore;
 use kanban4ai::core::session::SessionManager;
@@ -67,13 +69,13 @@ fn launches(recorder: &RecordingLauncher, id: &str) -> usize {
 /// The parent declares `sub wait` and its process exits, as a real agent
 /// does after exit code 3.
 fn parent_waits(ops: &Operations, parent: &Task) {
+    let session = parent.session.as_deref().unwrap();
     assert!(matches!(
-        ops.sub_wait(&parent.id, "ses-parent", &[]).unwrap(),
+        ops.sub_wait(&parent.id, session, &[]).unwrap(),
         SubWait::Waiting(_)
     ));
     assert!(matches!(
-        ops.reconcile_agent_exit(&parent.id, "ses-parent", 0)
-            .unwrap(),
+        ops.reconcile_agent_exit(&parent.id, session, 0).unwrap(),
         AgentExitOutcome::Waiting
     ));
 }
@@ -523,6 +525,74 @@ fn stats_fold_subagents_into_the_parent() {
     assert_eq!(analytics.breakdown.output, 400);
     let report = stats::load(dir.path());
     assert!(report.usage.iter().all(|usage| usage.task_id == parent.id));
+}
+
+#[test]
+fn review_rerun_requires_new_child_work_and_renews_spawn_budget() {
+    let (dir, ops, _) = common::ops_with_recorder(true);
+    orchestration(&ops, "subagents", "max_children: 1");
+    let parent = parent(&ops);
+    let first = spawn(&ops, &parent, "Research original request");
+    finish(&ops, &first.id, "Original result");
+    let context = ContextManager::new(dir.path());
+    context
+        .append_context(&parent.id, "Original research.", "agent", &ops.storage)
+        .unwrap();
+    let review = ops
+        .complete_task(&parent.id, "ses-parent", true)
+        .unwrap()
+        .unwrap();
+    assert_eq!(review.status, TaskStatus::Review);
+
+    ops.set_review_edits(&parent.id, "Research the revised request")
+        .unwrap();
+    let rerun = ops
+        .rerun_review_task(&parent.id, Some("ses-review-rerun"), RunMode::Immediate)
+        .unwrap()
+        .unwrap();
+    assert_eq!(rerun.completed_at, review.completed_at);
+    let session = rerun.session.as_deref().unwrap();
+    assert!(
+        ops.complete_task(&parent.id, session, true)
+            .unwrap_err()
+            .to_string()
+            .contains("requires a successful subagent")
+    );
+
+    let mut request = SubSpawnRequest {
+        parent_id: parent.id.clone(),
+        title: "Research revised request".into(),
+        readonly: true,
+        ..Default::default()
+    };
+    let second = ops.sub_spawn(request.clone(), session).unwrap();
+    request.title = "Extra research".into();
+    assert!(
+        ops.sub_spawn(request, session)
+            .unwrap_err()
+            .to_string()
+            .contains("max_children")
+    );
+
+    parent_waits(&ops, &rerun);
+    finish(&ops, &second.id, "Revised result");
+    let resumed = load(&ops, &parent.id);
+    assert_ne!(resumed.session, rerun.session);
+    assert_eq!(resumed.completed_at, review.completed_at);
+    assert_eq!(
+        load(&ops, &first.id).sub_summary.as_deref(),
+        Some("Original result")
+    );
+    context
+        .append_context(&parent.id, "Revised research.", "agent", &ops.storage)
+        .unwrap();
+    assert_eq!(
+        ops.complete_task(&parent.id, resumed.session.as_deref().unwrap(), true)
+            .unwrap()
+            .unwrap()
+            .status,
+        TaskStatus::Review
+    );
 }
 
 // ------------------------------------------------------------ git worktrees
