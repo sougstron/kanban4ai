@@ -400,6 +400,30 @@ fn primary_orchestrator_resume_reuses_finished_investigation() {
     }
     assert!(!resume.contains("first delegate"));
     assert!(!resume.contains("`kanban plan"));
+    assert!(!resume.contains("Previous Review submission"));
+}
+
+#[test]
+fn primary_orchestrator_prompts_scope_child_results_to_current_review_cycle() {
+    let (dir, ops, _recorder) = common::ops_with_recorder(true);
+    let mut parent = parent(&ops);
+    parent.completed_at = Some(kanban4ai::core::timefmt::parse("2026-12-03T03:00:00").unwrap());
+
+    let fresh = build_agent_prompt(dir.path(), &parent, "ses-next", false, Role::Executor).unwrap();
+    let resume = build_resume_prompt(
+        dir.path(),
+        &parent,
+        "ses-next",
+        "ses-parent",
+        Role::Executor,
+    )
+    .unwrap();
+    for prompt in [fresh, resume] {
+        assert!(prompt.contains("Previous Review submission: 2026-12-03T03:00:00"));
+        assert!(prompt.contains("Earlier child results are context"));
+        assert!(prompt.contains("child work completed after that submission"));
+        assert!(prompt.contains("\"$KANBAN_CMD\" sub list --parent TASK-001 --json"));
+    }
 }
 
 #[test]

@@ -1041,12 +1041,18 @@ Workflow: inspect, implement, verify, and finish the task yourself. Do not deleg
                 "\nRole: orchestrator (primary execution mode distinct from the DAG `orchestrate` phase)\n\
 Collect existing children and continue at the next incomplete step. This workflow is mandatory and overrides generic solo guidance. Use child titles that identify investigation, implementation, and review.\n",
             );
+            if let Some(submitted_at) = task.completed_at.as_ref() {
+                let submitted_at = crate::core::timefmt::format(submitted_at);
+                prompt.push_str(&format!(
+                    "Previous Review submission: {submitted_at}. Earlier child results are context. Base this coordination cycle on child work completed after that submission. Check each child's `completed_at` with `\"$KANBAN_CMD\" sub list --parent {id} --json`.\n"
+                ));
+            }
             append_subagent_table(roots, task, prompt, false)?;
             prompt.push_str(&format!(
                 "\nSubagents (side work inside this run)\n\
 Use kanban plan for a static graph of visible tasks.\n\
 - Wait for live children with `\"$KANBAN_CMD\" sub wait --session {session_id}`. On exit 3, end your reply immediately. The board relaunches you when all finish. On exit 0 or 4, continue collecting.\n\
-- Read terminal results with `\"$KANBAN_CMD\" sub output <id>`. Use `\"$KANBAN_CMD\" sub merge <id>` for useful implementation and `\"$KANBAN_CMD\" sub discard <id>` for results you only need to read. Reuse completed steps from the child history.\n\
+- Read terminal results with `\"$KANBAN_CMD\" sub output <id>`. Use `\"$KANBAN_CMD\" sub merge <id>` for useful implementation and `\"$KANBAN_CMD\" sub discard <id>` for results you only need to read. Reuse completed steps from this coordination cycle.\n\
 - Children start on branches seeded from your worktree and see their description and any `--context <file>` excerpts. For follow-up on a terminal child, use `\"$KANBAN_CMD\" sub send <id> <message>`.\n\
 - If investigation is still missing, run `\"$KANBAN_CMD\" sub spawn --parent {id} <title> --description <instructions> --readonly --from-parent`.\n\
 - If implementation is still needed, run `\"$KANBAN_CMD\" sub spawn --parent {id} <title> --description <instructions> --from-parent` and merge its result before review. All implementation goes through children.\n\

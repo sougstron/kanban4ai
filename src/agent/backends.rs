@@ -458,11 +458,11 @@ pub fn build_launch_plan<'a>(
     let roots = roots.into();
     let loader = Config::new(roots.data_root);
     let config = loader.load()?;
-    if !revert
+    let coordinating_orchestrator = !revert
         && !task.is_subagent()
         && matches!(task.run_phase, None | Some(RunPhase::Execute))
-        && config.agent_role() == AgentRole::Orchestrator
-    {
+        && config.agent_role() == AgentRole::Orchestrator;
+    if coordinating_orchestrator {
         let orch = OrchestrationSettings::from_mapping(&config.orchestration);
         if orch.subagents.max_depth == 0 {
             return Err(KanbanError::Invalid(
@@ -583,7 +583,8 @@ pub fn build_launch_plan<'a>(
         log_file: logs_dir.join(format!("{session_id}.log")),
         transcript_file,
         session_id: session_id.to_string(),
-        auto_complete_on_exit: auto_launch.auto_complete_on_exit,
+        // A child can finish after the orchestrator declares a wait but before the wrapper exits.
+        auto_complete_on_exit: auto_launch.auto_complete_on_exit && !coordinating_orchestrator,
         heartbeat_interval_secs,
         resolve_agent,
         resumed_backend_session: resume.map(|(_, backend_id)| backend_id),
