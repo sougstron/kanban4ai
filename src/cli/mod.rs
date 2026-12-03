@@ -1596,13 +1596,26 @@ fn dispatch(cli: Cli) -> Result<ExitCode> {
                     .get_task(&task_id)?
                     .is_some_and(|task| ops.already_completed_by(&task, &session_id));
             match ops.complete_task(&task_id, &session_id, agent) {
-                Ok(Some(task)) if repeat => println!(
-                    "Task {task_id} was already completed by this session ({}); nothing to do",
-                    task.status
-                ),
-                Ok(Some(task)) => println!("Task {task_id} marked as {}", task.status),
+                Ok(Some(task)) => {
+                    if repeat {
+                        println!(
+                            "Task {task_id} was already completed by this session ({}); nothing to do",
+                            task.status
+                        );
+                    } else {
+                        println!("Task {task_id} marked as {}", task.status);
+                    }
+                    return Ok(ExitCode::SUCCESS);
+                }
                 Ok(None) => eprintln!("Failed to complete task {task_id}"),
                 Err(err) => eprintln!("Error: {err}"),
+            }
+            if agent
+                && ops.config.load().is_ok_and(|config| {
+                    config.agent_role() == crate::core::config::AgentRole::Orchestrator
+                })
+            {
+                return Ok(ExitCode::FAILURE);
             }
         }
         Command::Fail {
