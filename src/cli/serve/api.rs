@@ -126,6 +126,7 @@ fn task_wire(task: crate::core::models::Task) -> Result<Value> {
         "worktree",
         "branch",
         "base_commit",
+        "review_tree",
         "integration",
         "cleanup_retry_at",
         "context_file",
@@ -556,8 +557,6 @@ fn patch(value: Value) -> Result<TaskPatch> {
             "interactive" => patch.interactive = Some(decode(value)?),
             "permission" => patch.permission = Some(decode(value)?),
             "silence" => patch.silence = Some(decode(value)?),
-            "spawn_policy" => patch.spawn_policy = Some(decode(value)?),
-            "spawn_helper_model" => patch.spawn_helper_model = Some(decode(value)?),
             "use_designer" => patch.use_designer = Some(decode(value)?),
             "use_promptmax" => patch.use_promptmax = Some(decode(value)?),
             "use_reviewer" => patch.use_reviewer = Some(decode(value)?),
@@ -1852,6 +1851,21 @@ async fn events(State(root): State<PathBuf>, uri: axum::http::Uri) -> Response {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn retired_task_spawn_fields_are_unsupported() {
+        use crate::core::models::Task;
+
+        let wire = task_wire(Task::new("TASK-001", "Legacy task")).unwrap();
+        for field in ["spawn_policy", "spawn_helper_model"] {
+            assert!(wire.get(field).is_none());
+            let err = patch(serde_json::json!({(field): null})).unwrap_err();
+            assert!(
+                err.to_string()
+                    .contains(&format!("Unsupported field: {field}"))
+            );
+        }
+    }
 
     #[test]
     fn permission_api_preserves_named_presets_for_legacy_clients() {

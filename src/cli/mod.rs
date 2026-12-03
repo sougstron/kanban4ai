@@ -1596,13 +1596,26 @@ fn dispatch(cli: Cli) -> Result<ExitCode> {
                     .get_task(&task_id)?
                     .is_some_and(|task| ops.already_completed_by(&task, &session_id));
             match ops.complete_task(&task_id, &session_id, agent) {
-                Ok(Some(task)) if repeat => println!(
-                    "Task {task_id} was already completed by this session ({}); nothing to do",
-                    task.status
-                ),
-                Ok(Some(task)) => println!("Task {task_id} marked as {}", task.status),
+                Ok(Some(task)) => {
+                    if repeat {
+                        println!(
+                            "Task {task_id} was already completed by this session ({}); nothing to do",
+                            task.status
+                        );
+                    } else {
+                        println!("Task {task_id} marked as {}", task.status);
+                    }
+                    return Ok(ExitCode::SUCCESS);
+                }
                 Ok(None) => eprintln!("Failed to complete task {task_id}"),
                 Err(err) => eprintln!("Error: {err}"),
+            }
+            if agent
+                && ops.config.load().is_ok_and(|config| {
+                    config.agent_role() == crate::core::config::AgentRole::Orchestrator
+                })
+            {
+                return Ok(ExitCode::FAILURE);
             }
         }
         Command::Fail {
@@ -1948,14 +1961,6 @@ fn dispatch(cli: Cli) -> Result<ExitCode> {
             println!("ID: {}", task.id);
             println!("Title: {}", task.title);
             println!("Status: {}", task.status);
-            let spawn = ops.effective_spawn(&task)?;
-            println!("Spawn policy: {} ({})", spawn.policy.as_str(), spawn.source);
-            println!(
-                "Spawn helper model: {} ({})",
-                spawn.helper_model.as_str(),
-                spawn.helper_source
-            );
-
             if let Some(agent_backend) = &task.agent_backend {
                 println!("Agent: {agent_backend}");
             }
@@ -2790,8 +2795,6 @@ fn task_to_json_base(task: &Task) -> serde_json::Value {
         "needs": task.needs,
         "parent_task": task.parent_task,
         "spawned": task.spawned,
-        "spawn_policy": task.spawn_policy,
-        "spawn_helper_model": task.spawn_helper_model,
         "role_profile": task.role_profile,
         "review_edits": task.review_edits,
     })

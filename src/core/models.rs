@@ -423,10 +423,6 @@ pub struct Task {
     pub parent_task: Option<String>,
     #[serde(default, skip_serializing_if = "is_false")]
     pub spawned: bool,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub spawn_policy: Option<crate::core::config::SpawnPolicy>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub spawn_helper_model: Option<crate::core::config::SpawnHelperModel>,
 
     /// Name of the `orchestration.roles` profile the orchestrator assigned to
     /// this node. The profile is an ordered roster of backend/model
@@ -531,6 +527,9 @@ pub struct Task {
     /// explainable after the fact. Omitted while unset.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub base_commit: Option<String>,
+    /// Local tree submitted to human Review from this checkout.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub review_tree: Option<String>,
     /// Where the task's branch stands relative to the integration ref.
     /// Omitted while [`IntegrationState::None`] so legacy boards round-trip
     /// byte-identically.
@@ -615,6 +614,9 @@ pub struct Task {
     /// Omitted while unset.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sub_collected: Option<SubCollected>,
+    /// The child's branch applied a project delta to its parent's worktree.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub sub_merged_changes: bool,
 }
 
 fn is_zero(value: &u32) -> bool {
@@ -688,8 +690,6 @@ impl Task {
             needs: None,
             parent_task: None,
             spawned: false,
-            spawn_policy: None,
-            spawn_helper_model: None,
             role_profile: None,
             roster_index: 0,
             orchestrated: false,
@@ -709,6 +709,7 @@ impl Task {
             branch: None,
             cleanup_retry_at: None,
             base_commit: None,
+            review_tree: None,
             integration: IntegrationState::None,
             landing_pending: None,
             run_duplicate: false,
@@ -726,6 +727,7 @@ impl Task {
             sub_summary: None,
             sub_context: None,
             sub_collected: None,
+            sub_merged_changes: false,
         }
     }
 
@@ -775,6 +777,9 @@ impl Task {
 pub struct Session {
     pub id: String,
     pub task_id: String,
+    /// This session was explicitly launched to restore task backups.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub revert: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
     #[serde(default = "timefmt::now", with = "timefmt::serde_naive")]
@@ -834,6 +839,7 @@ impl Session {
         Session {
             id: id.into(),
             task_id: task_id.into(),
+            revert: false,
             name: None,
             started_at: now,
             status: SessionStatus::Active,

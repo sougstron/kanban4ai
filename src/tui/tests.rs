@@ -12172,8 +12172,6 @@ fn new_task_mode_toggles_save_on_the_task() {
         (DialogField::UsePromptmax, true),
         (DialogField::UseDesigner, true),
         (DialogField::UseReviewer, true),
-        (DialogField::SpawnPolicy, false),
-        (DialogField::SpawnHelperModel, false),
         (DialogField::PlannedLaunch, false),
         (DialogField::LaunchTime, false),
     ] {
@@ -13120,6 +13118,9 @@ fn answer_preview_windows_to_keep_the_cursor_visible() {
 
 const INHERIT_TEST_GLOBAL: &str = r#"tui:
   task_sort: updated_at_desc
+auto_launch:
+  role: orchestrator
+  subagent_model: executor_cheap
 agents:
   opencode:
     command: /nonexistent/opencode-disabled-for-tests
@@ -13140,7 +13141,7 @@ fn inherit_settings_app(inherit: bool) -> (tempfile::TempDir, App) {
     std::fs::write(
         data_root.join(".kanban/config.yaml"),
         format!(
-            "tui:\n  name: Inheriting\n  task_sort: task_number\nauto_launch:\n  enabled: false\n\
+            "tui:\n  name: Inheriting\n  task_sort: task_number\nauto_launch:\n  enabled: false\n  role: executor\n  subagent_model: same\n\
              agents:\n  opencode:\n    command: /nonexistent/opencode-disabled-for-tests\n\
              orchestration:\n  max_running_total: 2\n  designer:\n    enabled: false\n\
              inherit:\n  agent: {inherit}\n  limits: {inherit}\n  common: {inherit}\n  \
@@ -13342,6 +13343,27 @@ fn global_settings_edit_and_save_the_inheritable_groups() {
         modal.set_settings_tab(SettingsTab::Designer);
         assert_eq!(modal.active_field(), DialogField::DesignerEnabled);
     }
+    app.modal
+        .as_mut()
+        .unwrap()
+        .set_settings_tab(SettingsTab::Common);
+    app.modal
+        .as_mut()
+        .unwrap()
+        .focus_field(DialogField::AgentSettings);
+    app.handle_key(key(KeyCode::Enter))
+        .expect("open agent settings");
+    {
+        let modal = app.modal.as_mut().unwrap();
+        *modal.role = TextArea::new(vec!["orchestrator".into()]);
+        *modal.subagent_model = TextArea::new(vec!["executor_cheap".into()]);
+    }
+    app.handle_key(ctrl_key(KeyCode::Char('s')))
+        .expect("stage agent settings");
+    app.modal
+        .as_mut()
+        .unwrap()
+        .set_settings_tab(SettingsTab::Designer);
     app.handle_key(key(KeyCode::Char(' ')))
         .expect("enable designer");
     app.modal
@@ -13365,9 +13387,103 @@ fn global_settings_edit_and_save_the_inheritable_groups() {
         saved.auto_launch["default_agent"].as_str(),
         Some("opencode")
     );
+    assert_eq!(saved.auto_launch["role"].as_str(), Some("orchestrator"));
+    assert_eq!(
+        saved.auto_launch["subagent_model"].as_str(),
+        Some("executor_cheap")
+    );
     // Project-only orchestration never lands in the global file.
     assert!(!saved.orchestration.contains_key("isolation"));
     assert!(!saved.orchestration.contains_key("orchestrator"));
+}
+
+#[test]
+fn project_agent_settings_inherit_and_round_trip() {
+    let (store, mut app) = inherit_settings_app(true);
+    app.handle_key(key(KeyCode::Char('s'))).unwrap();
+    {
+        let modal = app.modal.as_ref().unwrap();
+        assert!(!modal.field_enabled(DialogField::AgentSettings));
+        assert_eq!(modal.role.lines()[0], "orchestrator");
+        assert_eq!(modal.subagent_model.lines()[0], "executor_cheap");
+    }
+    // Unticking inheritance starts from the values currently shown (the global ones).
+    app.modal
+        .as_mut()
+        .unwrap()
+        .focus_field(DialogField::InheritAgent);
+    app.handle_key(key(KeyCode::Char(' '))).unwrap();
+    {
+        let modal = app.modal.as_ref().unwrap();
+        assert!(modal.field_enabled(DialogField::AgentSettings));
+        assert_eq!(modal.role.lines()[0], "orchestrator");
+        assert_eq!(modal.subagent_model.lines()[0], "executor_cheap");
+    }
+    app.modal
+        .as_mut()
+        .unwrap()
+        .focus_field(DialogField::AgentSettings);
+    app.handle_key(key(KeyCode::Enter)).unwrap();
+    assert_eq!(
+        app.modal.as_ref().unwrap().fields(),
+        &[
+            DialogField::Backend,
+            DialogField::Model,
+            DialogField::Effort,
+            DialogField::Agent,
+            DialogField::AgentRole,
+            DialogField::SubagentModel,
+        ]
+    );
+    // Enter opens each role/model block; Space then cycles its value.
+    app.modal
+        .as_mut()
+        .unwrap()
+        .focus_field(DialogField::AgentRole);
+    app.handle_key(key(KeyCode::Enter)).unwrap();
+    app.handle_key(key(KeyCode::Char(' '))).unwrap();
+    app.handle_key(key(KeyCode::Tab)).unwrap();
+    app.handle_key(key(KeyCode::Enter)).unwrap();
+    app.handle_key(key(KeyCode::Char(' '))).unwrap();
+    {
+        let modal = app.modal.as_ref().unwrap();
+        assert_eq!(modal.role.lines()[0], "executor");
+        assert_eq!(modal.subagent_model.lines()[0], "same");
+    }
+    app.handle_key(ctrl_key(KeyCode::Char('s'))).unwrap();
+    app.modal
+        .as_mut()
+        .unwrap()
+        .focus_field(DialogField::Confirm);
+    app.handle_key(key(KeyCode::Enter)).unwrap();
+    assert!(app.modal.is_none(), "{}", app.status);
+
+    let raw = raw_project_config(&app);
+    assert_eq!(raw["inherit"]["agent"].as_bool(), Some(false));
+    assert_eq!(raw["auto_launch"]["role"].as_str(), Some("executor"));
+    assert_eq!(raw["auto_launch"]["subagent_model"].as_str(), Some("same"));
+
+    let mut reopened = App::new(&store.path().join("projects/demo")).unwrap();
+    reopened.handle_key(key(KeyCode::Char('s'))).unwrap();
+    {
+        let modal = reopened.modal.as_ref().unwrap();
+        assert!(modal.field_enabled(DialogField::AgentSettings));
+        assert_eq!(modal.role.lines()[0], "executor");
+        assert_eq!(modal.subagent_model.lines()[0], "same");
+    }
+    // Ticking inheritance back on shows the global values again.
+    reopened
+        .modal
+        .as_mut()
+        .unwrap()
+        .focus_field(DialogField::InheritAgent);
+    reopened.handle_key(key(KeyCode::Char(' '))).unwrap();
+    {
+        let modal = reopened.modal.as_ref().unwrap();
+        assert!(!modal.field_enabled(DialogField::AgentSettings));
+        assert_eq!(modal.role.lines()[0], "orchestrator");
+        assert_eq!(modal.subagent_model.lines()[0], "executor_cheap");
+    }
 }
 
 #[test]
@@ -14813,29 +14929,6 @@ fn permission_selector_loads_legacy_cycles_and_clears_on_save() {
         app.ops.get_task(&task.id).unwrap().unwrap().permission(),
         None
     );
-}
-
-#[test]
-fn fanout_task_options_snapshot() {
-    let (_dir, mut app) = populated_app();
-    app.handle_key(key(KeyCode::Char('n'))).unwrap();
-    app.modal
-        .as_mut()
-        .unwrap()
-        .focus_field(DialogField::TaskOptions);
-    app.handle_key(key(KeyCode::Enter)).unwrap();
-    insta::assert_snapshot!("fanout_task_options", render_at(&mut app, 100, 40));
-    app.modal
-        .as_mut()
-        .unwrap()
-        .focus_field(DialogField::SpawnPolicy);
-    app.handle_key(key(KeyCode::Char(' '))).unwrap();
-    assert_eq!(
-        app.modal.as_ref().unwrap().spawn_policy,
-        Some(crate::core::config::SpawnPolicy::Allowed)
-    );
-    app.handle_key(key(KeyCode::Esc)).unwrap();
-    assert_eq!(app.modal.as_ref().unwrap().spawn_policy, None);
 }
 
 #[test]

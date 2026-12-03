@@ -68,8 +68,8 @@ use crate::agent::{
 };
 use crate::core::ask_form::AskForm;
 use crate::core::config::{
-    Config, ExecutorPools, IsolationCleanup, IsolationLand, IsolationMode, IsolationOnConflict,
-    IsolationSeed, IsolationSettings, OnChangesRequested, RoleCandidate,
+    AgentRole, BoardConfig, Config, ExecutorPools, IsolationCleanup, IsolationLand, IsolationMode,
+    IsolationOnConflict, IsolationSeed, IsolationSettings, OnChangesRequested, RoleCandidate,
 };
 use crate::core::context::{ContextManager, role_for_source};
 use crate::core::error::{KanbanError, Result};
@@ -78,7 +78,7 @@ use crate::core::graph;
 use crate::core::limits;
 use crate::core::models::{
     IntegrationState, Message, MessageKind, MessageRole, MessageStatus, Role, RunMode, RunPhase,
-    Session, SessionStatus, SubState, Task, TaskStatus,
+    Session, SessionStatus, SubCollected, SubState, Task, TaskStatus,
 };
 use crate::core::notifier::{DesktopNotifier, NotificationConfig};
 use crate::core::project::{Project, ProjectStore, Roots};
@@ -141,8 +141,6 @@ impl AgentLauncher for NoopLauncher {
 /// Option-valued task fields use `Some(None)` to clear.
 #[derive(Debug, Default, Clone)]
 pub struct TaskPatch {
-    pub spawn_policy: Option<Option<crate::core::config::SpawnPolicy>>,
-    pub spawn_helper_model: Option<Option<crate::core::config::SpawnHelperModel>>,
     pub title: Option<String>,
     pub description: Option<String>,
     pub status: Option<String>,
@@ -525,15 +523,14 @@ impl Operations {
 
     pub fn create_task(&self, new_task: NewTask) -> Result<Task> {
         self.storage
-            .create_task(self.materialize_new_task(new_task)?)
+            .create_task(Self::materialize_new_task(&self.config.load()?, new_task)?)
     }
 
     /// Create directly in the requested board column, without exposing an
     /// intermediate To Do task to other board users.
     pub fn create_task_in_status(&self, new_task: NewTask, status: TaskStatus) -> Result<Task> {
-        let task = self
-            .storage
-            .create_task_in_status(self.materialize_new_task(new_task)?, status)?;
+        let new_task = Self::materialize_new_task(&self.config.load()?, new_task)?;
+        let task = self.storage.create_task_in_status(new_task, status)?;
         if status == TaskStatus::Review {
             self.trigger_chained_tasks(&task.id)?;
         }
@@ -584,6 +581,7 @@ impl Operations {
         copied.worktree = None;
         copied.branch = None;
         copied.base_commit = None;
+        copied.review_tree = None;
         copied.continue_from = None;
         copied.integration = IntegrationState::None;
         self.storage.save_task(&copied)?;
@@ -608,12 +606,6 @@ impl Operations {
             return Ok(None);
         };
         let assignment_before = launch_assignment(&task);
-        if let Some(value) = patch.spawn_policy {
-            task.spawn_policy = value;
-        }
-        if let Some(value) = patch.spawn_helper_model {
-            task.spawn_helper_model = value;
-        }
         if let Some(runner) = patch.runner {
             task.runner = runner;
         }
@@ -728,10 +720,8 @@ impl Operations {
         materialize_task_launch_settings(&self.config.load()?, task)
     }
 
-    pub(super) fn materialize_new_task(&self, new_task: NewTask) -> Result<NewTask> {
-        self.config
-            .load()?
-            .validate_permission(new_task.permission.as_deref())?;
+    pub(super) fn materialize_new_task(board: &BoardConfig, new_task: NewTask) -> Result<NewTask> {
+        board.validate_permission(new_task.permission.as_deref())?;
         let mut task = Task::new(String::new(), String::new());
         task.ai_model = new_task.ai_model;
         task.ai_effort = new_task.ai_effort;
@@ -741,7 +731,7 @@ impl Operations {
         // blank still names an assignment). Otherwise any field the human
         // filled in is a pin, judged before defaults are written over it.
         let explicit_assignment = new_task.explicit_assignment || launch_fields_pinned(&task);
-        self.materialize_task_defaults(&mut task)?;
+        materialize_task_launch_settings(board, &mut task)?;
         Ok(NewTask {
             title: new_task.title,
             description: new_task.description,
@@ -769,7 +759,11 @@ impl Operations {
 
     pub fn delete_task(&self, task_id: &str) -> Result<bool> {
         self.cascade_subagents(task_id, None)?;
-        self.storage.delete_task(task_id)
+        let deleted = self.storage.delete_task(task_id)?;
+        if deleted && let Some(repo) = vcs::detect(self.work_path()) {
+            let _ = repo.delete_local_refs(&[vcs::review_tree_ref(task_id)]);
+        }
+        Ok(deleted)
     }
 
     /// Delete a task together with its worktree, branch, thread, assets,
@@ -881,6 +875,16 @@ impl Operations {
 
         let tasks = self.storage.list_tasks(None)?;
         let iso = self.config.get_orchestration()?.isolation;
+        let task_ids: std::collections::HashSet<&str> =
+            tasks.iter().map(|task| task.id.as_str()).collect();
+        for reference in repo.refs_with_prefixes(&["refs/kanban/review-tree/".into()])? {
+            if reference
+                .strip_prefix("refs/kanban/review-tree/")
+                .is_some_and(|task_id| !task_ids.contains(task_id))
+            {
+                let _ = repo.delete_local_refs(std::slice::from_ref(&reference));
+            }
+        }
         // A task renumbered by sync keeps the worktree and branch it recorded.
         let live: std::collections::HashSet<&str> = tasks
             .iter()
@@ -1091,6 +1095,14 @@ impl Operations {
                         ));
                     }
                     Role::Executor => {}
+                }
+                if target_status == TaskStatus::Review.as_str()
+                    && config.agent_role() == AgentRole::Orchestrator
+                {
+                    return Err(KanbanError::Permission(
+                        "orchestrator cannot move a task to Review; finish with kanban done"
+                            .to_string(),
+                    ));
                 }
                 if self.config.get_rule("user_only_review_to_done")? {
                     if target_status == TaskStatus::Done.as_str() {
@@ -1769,9 +1781,13 @@ impl Operations {
                     .sub_done(task_id, is_agent.then_some(session_id), None)
                     .map(Some);
             }
-            if is_agent {
-                self.require_no_live_subagents(task_id)?;
-            }
+            let children = if is_agent {
+                let children = self.subagents_of(task_id)?;
+                Self::require_children_settled(task_id, &children)?;
+                children
+            } else {
+                Vec::new()
+            };
 
             if is_agent && task.run_phase == Some(RunPhase::Orchestrate) {
                 drop(_guard);
@@ -1791,18 +1807,41 @@ impl Operations {
                 ));
             }
 
-            if is_agent
-                && self.effective_spawn(&task)?.requires_helper
-                && !self
-                    .storage
-                    .get_all_tasks()?
-                    .iter()
-                    .any(|child| child.spawned && child.parent_task.as_deref() == Some(&task.id))
-            {
-                return Err(KanbanError::Permission(format!(
-                    "spawn_policy is forced for {}; create a subagent with kanban sub spawn --parent {} before done",
-                    task.id, task.id
-                )));
+            if is_agent {
+                let board = self.config.load()?;
+                if board.agent_role() == AgentRole::Orchestrator
+                    && !self.is_current_revert_session(&task, session_id)
+                {
+                    // A human Review rerun keeps the last submission timestamp.
+                    let mut successful = children.iter().filter(|child| {
+                        child.sub_state == Some(SubState::Done)
+                            && task.completed_at.is_none_or(|submitted| {
+                                child
+                                    .completed_at
+                                    .is_some_and(|finished| finished > submitted)
+                            })
+                    });
+                    if successful.clone().next().is_none() {
+                        return Err(KanbanError::Permission(format!(
+                            "orchestrator role requires a successful subagent for {task_id} in this attempt. \
+                             Create one with kanban sub spawn --parent {task_id}"
+                        )));
+                    }
+                    let default_permission = board.default_permission();
+                    let has_merged_writable = successful.any(|child| {
+                        child.sub_collected == Some(SubCollected::Merged)
+                            && child.sub_merged_changes
+                            && child.permission().or(default_permission.as_deref())
+                                != Some("readonly")
+                    });
+                    if !has_merged_writable && self.has_git_project_changes(&task) {
+                        return Err(KanbanError::Permission(format!(
+                            "orchestrator role requires a successful merged writable subagent \
+                             for {task_id} when there are Git project changes. \
+                             Collect the implementation with kanban sub merge <id>"
+                        )));
+                    }
+                }
             }
 
             if is_agent && self.config.get_rule("user_only_review_to_done")? {
@@ -1886,6 +1925,7 @@ impl Operations {
                     return self.start_bot_review(task_id, session_id);
                 }
 
+                self.save_review_tree(&mut task)?;
                 resolver = self.land_on_review(&mut task);
 
                 apply_human_review(&mut task, submitted);
@@ -2269,6 +2309,7 @@ impl Operations {
                     if let Some(patch) = self.read_diff_snapshot(&task) {
                         self.write_diff_snapshot(&task, Some(submitted), &patch)?;
                     }
+                    self.save_review_tree(&mut task)?;
                     resolver = self.land_on_review(&mut task);
                     apply_human_review(&mut task, submitted);
                     if exhausted {
@@ -2569,27 +2610,6 @@ impl Operations {
         Ok(started)
     }
 
-    /// Resolve fan-out once for every caller, including its hard ancestry bound.
-    pub fn effective_spawn(&self, task: &Task) -> Result<crate::core::config::EffectiveSpawn> {
-        let mut depth = 0;
-        let mut current = task.clone();
-        let mut visited = std::collections::HashSet::new();
-        while current.spawned {
-            if !visited.insert(current.id.clone()) {
-                return Err(KanbanError::Invalid("cycle in spawn ancestry".into()));
-            }
-            depth += 1;
-            let Some(parent) = current.parent_task.as_deref() else {
-                break;
-            };
-            let Some(parent) = self.storage.load_task(parent)? else {
-                break;
-            };
-            current = parent;
-        }
-        self.config.effective_spawn(task, depth)
-    }
-
     /// The legacy `kanban spawn`: now an alias of `kanban sub spawn`
     /// (TASK-594). Dependency edges belong to `kanban plan`.
     pub fn spawn_task(&self, request: SpawnRequest, session_id: &str) -> Result<Task> {
@@ -2804,6 +2824,17 @@ impl Operations {
             patch.drain(..=header.len());
         }
         Some(patch)
+    }
+
+    fn save_review_tree(&self, task: &mut Task) -> Result<()> {
+        task.review_tree = self
+            .task_worktree_path(task)
+            .filter(|dir| dir.join(".git").is_file())
+            .and_then(|dir| vcs::detect(&dir))
+            .map(|repo| repo.capture_review_tree(&task.id))
+            .transpose()?
+            .map(|tree| tree.to_string());
+        Ok(())
     }
 
     fn save_diff_snapshot(
@@ -4226,6 +4257,18 @@ impl Operations {
         self.require_agent_session_in_status(task, session_id, TaskStatus::InProgress)
     }
 
+    fn is_current_revert_session(&self, task: &Task, session_id: &str) -> bool {
+        task.session.as_deref() == Some(session_id)
+            && self
+                .session_manager()
+                .load_session(session_id)
+                .is_some_and(|session| {
+                    session.revert
+                        && session.task_id == task.id
+                        && session.status == SessionStatus::Active
+                })
+    }
+
     fn require_agent_session_in_status(
         &self,
         task: &Task,
@@ -4858,6 +4901,21 @@ impl Operations {
         path.is_dir().then_some(path)
     }
 
+    fn has_git_project_changes(&self, task: &Task) -> bool {
+        let Some(base) = task.base_commit.as_deref() else {
+            return false;
+        };
+        if let Some(worktree) = self
+            .task_worktree_path(task)
+            .filter(|path| path.join(".git").is_file())
+        {
+            return vcs::has_project_changes(&worktree, base, task.review_tree.as_deref());
+        }
+        task.branch
+            .as_deref()
+            .is_some_and(|branch| vcs::project_commits_differ(self.work_path(), base, branch))
+    }
+
     /// Where a task's agent-side processes run: its worktree when isolated,
     /// else the shared work folder.
     pub(crate) fn task_cwd(&self, task_id: &str) -> PathBuf {
@@ -4984,9 +5042,14 @@ impl Operations {
         else {
             return Err(format!("task {} vanished during launch", task.id));
         };
+        if let Some(repo) = vcs::detect(self.work_path()) {
+            repo.delete_local_refs(&[vcs::review_tree_ref(&task.id)])
+                .map_err(|e| e.to_string())?;
+        }
         current.worktree = Some(rel);
         current.branch = Some(branch);
         current.base_commit = Some(base.as_str().to_string());
+        current.review_tree = None;
         current.updated_at = timefmt::now();
         self.storage
             .save_task(&current)
@@ -5777,19 +5840,23 @@ impl Operations {
     /// Spawn a revert job restoring every file under the task's backup dir.
     pub fn launch_revert(&self, task_id: &str, session_id: &str) -> Result<bool> {
         SessionManager::validate_session_id(session_id)?;
-        let Some(mut task) = self.storage.load_task(task_id)? else {
-            return Ok(false);
-        };
-        if !self.task_has_backups(task_id) {
-            return Ok(false);
-        }
+        {
+            let _guard = self.storage.lock()?;
+            let Some(mut task) = self.storage.load_task(task_id)? else {
+                return Ok(false);
+            };
+            if !self.task_has_backups(task_id) {
+                return Ok(false);
+            }
 
-        task.session = Some(session_id.to_string());
-        task.status = TaskStatus::InProgress;
-        task.updated_at = timefmt::now();
-        self.storage.save_task(&task)?;
-        self.session_manager()
-            .link_named_session(task_id, session_id, &task.title)?;
+            task.session = Some(session_id.to_string());
+            task.status = TaskStatus::InProgress;
+            task.run_phase = Some(RunPhase::Execute);
+            task.updated_at = timefmt::now();
+            self.storage.save_task(&task)?;
+            self.session_manager()
+                .link_revert_session(task_id, session_id, &task.title)?;
+        }
         self.finish_launch(session_id, self.launch_agent(task_id, session_id, true))
     }
 
@@ -6983,9 +7050,15 @@ impl Operations {
             problems.push(format!("branch: {err}"));
         }
         if problems.is_empty() {
+            if let Err(err) = repo.delete_local_refs(&[vcs::review_tree_ref(&task.id)]) {
+                problems.push(format!("review tree: {err}"));
+            }
+        }
+        if problems.is_empty() {
             task.worktree = None;
             task.branch = None;
             task.base_commit = None;
+            task.review_tree = None;
         }
         problems
     }

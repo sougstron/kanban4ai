@@ -18,6 +18,9 @@ use std::fs;
 const SUBAGENT_PROMPT_BUDGET: usize = 2048;
 
 fn parent(ops: &Operations) -> Task {
+    let mut cfg = ops.config.load_raw().unwrap();
+    cfg.auto_launch.insert("role".into(), "orchestrator".into());
+    ops.config.save(&cfg).unwrap();
     let task = ops
         .create_task(NewTask {
             title: "Parent".into(),
@@ -89,6 +92,8 @@ fn subagent_prompt_is_short_and_carries_no_board_rules() {
         child.id
     )));
     assert!(prompt.contains(&parent.id));
+    assert!(prompt.contains("Role: subagent"));
+    assert!(prompt.contains("Workflow: investigate the assigned slice"));
     assert!(prompt.contains("foreground"));
     assert!(prompt.contains("Never ask"));
     let without_task = prompt.replace("Find the cache bug", "");
@@ -129,6 +134,11 @@ fn subagent_instructions_reach_only_subagents_and_project_ones_never_do() {
     fs::create_dir_all(&instructions).unwrap();
     fs::write(instructions.join("subagent.md"), "SUBAGENT-ONLY RULE\n").unwrap();
     fs::write(instructions.join("executor.md"), "EXECUTOR-ONLY RULE\n").unwrap();
+    fs::write(
+        instructions.join("orchestrator.md"),
+        "ORCHESTRATOR-ONLY RULE\n",
+    )
+    .unwrap();
     let parent = parent(&ops);
     let child = load(&ops, &spawn(&ops, &parent, "Research").id);
 
@@ -153,6 +163,10 @@ fn subagent_instructions_reach_only_subagents_and_project_ones_never_do() {
     )
     .unwrap();
     assert!(sub_resume.contains("SUBAGENT-ONLY RULE"));
+    assert!(sub_resume.contains("Role: subagent"));
+    assert!(sub_resume.contains("Workflow: continue the assigned slice"));
+    assert!(sub_resume.contains("KANBAN_CMD is set to the current kanban4ai executable"));
+    assert!(sub_resume.contains("\"$KANBAN_CMD\" sub done"));
     assert!(!sub_resume.contains("PROJECT-WIDE RULE"));
     assert!(!sub_resume.contains("suggest"));
     assert!(!sub_resume.contains("heartbeat"));
@@ -161,7 +175,8 @@ fn subagent_instructions_reach_only_subagents_and_project_ones_never_do() {
         build_agent_prompt(dir.path(), &parent, "ses-parent", false, Role::Executor).unwrap();
     assert!(!parent_prompt.contains("SUBAGENT-ONLY RULE"));
     assert!(parent_prompt.contains("PROJECT-WIDE RULE"));
-    assert!(parent_prompt.contains("EXECUTOR-ONLY RULE"));
+    assert!(parent_prompt.contains("ORCHESTRATOR-ONLY RULE"));
+    assert!(!parent_prompt.contains("EXECUTOR-ONLY RULE"));
     // The parent's thread never reaches the subagent.
     ThreadManager::new(dir.path())
         .unwrap()
@@ -192,6 +207,9 @@ fn global_prompt_text_is_segregated_on_fresh_and_resume_prompts() {
         ..Default::default()
     };
     std::fs::write(&global_path, serde_yaml_ng::to_string(&global).unwrap()).unwrap();
+    let role_dir = dir.path().join(".kanban/instructions");
+    fs::create_dir_all(&role_dir).unwrap();
+    fs::write(role_dir.join("orchestrator.md"), "ROLE-ONLY").unwrap();
     ops.config = Config::new(dir.path()).with_global_file(Some(global_path.clone()));
 
     let parent = parent(&ops);
@@ -208,6 +226,7 @@ fn global_prompt_text_is_segregated_on_fresh_and_resume_prompts() {
     .unwrap();
     assert!(sub.contains("GLOBAL-SUBAGENT"));
     assert!(!sub.contains("GLOBAL-COMMON"));
+    assert!(sub.find("Role: subagent") < sub.find("GLOBAL-SUBAGENT"));
     let roots =
         kanban4ai::core::project::Roots::same(dir.path()).with_global_file(Some(&global_path));
     let resume = build_resume_prompt(
@@ -220,6 +239,7 @@ fn global_prompt_text_is_segregated_on_fresh_and_resume_prompts() {
     .unwrap();
     assert!(resume.contains("GLOBAL-SUBAGENT"));
     assert!(!resume.contains("GLOBAL-COMMON"));
+    assert!(resume.find("Role: subagent") < resume.find("GLOBAL-SUBAGENT"));
 
     let roots =
         kanban4ai::core::project::Roots::same(dir.path()).with_global_file(Some(&global_path));
@@ -238,6 +258,24 @@ fn global_prompt_text_is_segregated_on_fresh_and_resume_prompts() {
     .unwrap();
     assert!(resumed.contains("GLOBAL-COMMON"));
     assert!(!resumed.contains("GLOBAL-SUBAGENT"));
+
+    let roots =
+        kanban4ai::core::project::Roots::same(dir.path()).with_global_file(Some(&global_path));
+    let fresh = build_agent_prompt(roots, &parent, "ses-parent", false, Role::Executor).unwrap();
+    assert!(fresh.contains("ROLE-ONLY"));
+    assert!(fresh.find("ROLE-ONLY") < fresh.find("GLOBAL-COMMON"));
+    let roots =
+        kanban4ai::core::project::Roots::same(dir.path()).with_global_file(Some(&global_path));
+    let resumed = build_resume_prompt(
+        roots,
+        &parent,
+        "ses-parent-resume-2",
+        "ses-parent",
+        Role::Executor,
+    )
+    .unwrap();
+    assert!(resumed.contains("ROLE-ONLY"));
+    assert!(resumed.find("ROLE-ONLY") < resumed.find("GLOBAL-COMMON"));
 }
 
 #[test]
@@ -312,6 +350,83 @@ fn parent_prompt_teaches_sub_wait_not_waiting_eta() {
 }
 
 #[test]
+fn primary_orchestrator_resume_reuses_finished_investigation() {
+    let (dir, ops, _recorder) = common::ops_with_recorder(true);
+    let parent = parent(&ops);
+    let investigation = spawn_with(
+        &ops,
+        &parent,
+        SubSpawnRequest {
+            title: "Readonly investigation".into(),
+            readonly: true,
+            ..Default::default()
+        },
+    );
+    ops.sub_done(
+        &investigation.id,
+        load(&ops, &investigation.id).session.as_deref(),
+        Some("Found the cache bug"),
+    )
+    .unwrap();
+    ops.sub_discard(&investigation.id).unwrap();
+    let implementation = spawn(&ops, &parent, "Implementation");
+
+    let resume = build_resume_prompt(
+        dir.path(),
+        &parent,
+        "ses-next",
+        "ses-parent",
+        Role::Executor,
+    )
+    .unwrap();
+    assert!(resume.contains(&format!("| {} | done/discarded |", investigation.id)));
+    assert!(resume.contains("Readonly investigation | Found the cache bug"));
+    assert!(resume.contains(&format!("| {} | running |", implementation.id)));
+    for instruction in [
+        "Collect existing children and continue at the next incomplete step",
+        "If investigation is still missing",
+        "If independent review is still needed",
+        "\"$KANBAN_CMD\" sub wait --session ses-next",
+        "On exit 3, end your reply immediately",
+        "\"$KANBAN_CMD\" sub output <id>",
+        "\"$KANBAN_CMD\" sub merge <id>",
+        "\"$KANBAN_CMD\" sub discard <id>",
+        "\"$KANBAN_CMD\" sub spawn --parent TASK-001 <title> --description <instructions> --readonly --from-parent",
+    ] {
+        assert!(
+            resume.contains(instruction),
+            "missing {instruction}:\n{resume}"
+        );
+    }
+    assert!(!resume.contains("first delegate"));
+    assert!(!resume.contains("`kanban plan"));
+    assert!(!resume.contains("Previous Review submission"));
+}
+
+#[test]
+fn primary_orchestrator_prompts_scope_child_results_to_current_review_cycle() {
+    let (dir, ops, _recorder) = common::ops_with_recorder(true);
+    let mut parent = parent(&ops);
+    parent.completed_at = Some(kanban4ai::core::timefmt::parse("2026-12-03T03:00:00").unwrap());
+
+    let fresh = build_agent_prompt(dir.path(), &parent, "ses-next", false, Role::Executor).unwrap();
+    let resume = build_resume_prompt(
+        dir.path(),
+        &parent,
+        "ses-next",
+        "ses-parent",
+        Role::Executor,
+    )
+    .unwrap();
+    for prompt in [fresh, resume] {
+        assert!(prompt.contains("Previous Review submission: 2026-12-03T03:00:00"));
+        assert!(prompt.contains("Earlier child results are context"));
+        assert!(prompt.contains("child work completed after that submission"));
+        assert!(prompt.contains("\"$KANBAN_CMD\" sub list --parent TASK-001 --json"));
+    }
+}
+
+#[test]
 fn summary_is_required_and_is_the_result_the_parent_reads() {
     let (dir, ops, _recorder) = common::ops_with_recorder(true);
     let parent = parent(&ops);
@@ -362,6 +477,9 @@ fn summary_is_required_and_is_the_result_the_parent_reads() {
     let open = ops.subagent_table(&parent.id, true).unwrap();
     assert!(!open.contains(&first.id));
     assert!(open.contains(&second.id));
+    let mut cfg = ops.config.load_raw().unwrap();
+    cfg.auto_launch.insert("role".into(), "executor".into());
+    ops.config.save(&cfg).unwrap();
     let resume = build_resume_prompt(
         dir.path(),
         &parent,

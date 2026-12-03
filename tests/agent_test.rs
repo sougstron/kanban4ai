@@ -10,8 +10,12 @@ use kanban4ai::agent::{
     parse_pi_models_json, parse_pi_models_store, pi_builtin_data_dir, recent_models,
     record_recent_model, sort_efforts, sort_opencode_models,
 };
-use kanban4ai::core::models::{MessageKind, MessageRole, Role, RunPhase, Task};
-use kanban4ai::core::project::Roots;
+use kanban4ai::core::context::ContextManager;
+use kanban4ai::core::models::{
+    MessageKind, MessageRole, Role, RunPhase, Task, TaskKind, TaskStatus,
+};
+use kanban4ai::core::operations::Operations;
+use kanban4ai::core::project::{ProjectStore, Roots};
 use kanban4ai::core::provenance::{self, InputManifest};
 use kanban4ai::core::session::SessionManager;
 use kanban4ai::core::storage::{NewTask, Storage};
@@ -1844,6 +1848,129 @@ fn write_agent_config(project: &std::path::Path, body: &str) {
     fs::write(project.join(".kanban/config.yaml"), config).unwrap();
 }
 
+#[test]
+fn primary_orchestrator_launch_checks_delegation_caps() {
+    let (dir, storage) = common::temp_board();
+    let task = storage.create_task(NewTask::titled("Research")).unwrap();
+    let build = |task: &Task, revert| build_launch_plan(dir.path(), task, "ses-caps", revert);
+    for (caps, expected) in [
+        ("  subagents: {max_depth: 0}", "max_depth to at least 1"),
+        ("  subagents: {max_children: 0}", "has 0 child slots"),
+        ("  subagents: {max_children: 1}", "has 1 child slots"),
+        ("  spawn: {max_children: 0}", "has 0 child slots"),
+    ] {
+        write_agent_config(
+            dir.path(),
+            &format!(
+                "auto_launch: {{role: orchestrator, auto_complete_on_exit: true}}\norchestration:\n{caps}\n"
+            ),
+        );
+        for phase in [None, Some(RunPhase::Execute)] {
+            let mut primary = task.clone();
+            primary.run_phase = phase;
+            let error = build(&primary, false).unwrap_err().to_string();
+            assert!(error.contains(expected), "{error}");
+        }
+    }
+    assert!(!dir.path().join(".kanban/logs/ses-caps.prompt.txt").exists());
+    let revert = build(&task, true).unwrap();
+    assert!(revert.prompt.contains("revert agent"));
+    assert!(revert.auto_complete_on_exit);
+    for phase in [
+        RunPhase::Orchestrate,
+        RunPhase::Promptmax,
+        RunPhase::Design,
+        RunPhase::Review,
+    ] {
+        let mut special = task.clone();
+        special.run_phase = Some(phase);
+        assert!(
+            build(&special, false).unwrap().auto_complete_on_exit,
+            "{phase:?}"
+        );
+    }
+    let mut sub = task.clone();
+    sub.kind = Some(TaskKind::Subagent);
+    let subagent = build(&sub, false).unwrap();
+    assert!(subagent.prompt.contains("Role: subagent"));
+    assert!(subagent.auto_complete_on_exit);
+    write_agent_config(
+        dir.path(),
+        "auto_launch: {role: executor, auto_complete_on_exit: true}\norchestration:\n  subagents: {max_children: 0, max_depth: 0}\n",
+    );
+    let executor = build(&task, false).unwrap();
+    assert!(executor.prompt.contains("solo primary agent"));
+    assert!(executor.auto_complete_on_exit);
+
+    write_agent_config(
+        dir.path(),
+        "auto_launch: {role: orchestrator, auto_complete_on_exit: true}\norchestration:\n  subagents: {max_children: 2}\n",
+    );
+    let orchestrator = build(&task, false).unwrap();
+    assert!(!orchestrator.auto_complete_on_exit);
+    let mut execute = task;
+    execute.run_phase = Some(RunPhase::Execute);
+    assert!(!build(&execute, false).unwrap().auto_complete_on_exit);
+    let prompt = orchestrator.prompt;
+    assert!(prompt.contains("Two slots cover research-only work"));
+    assert!(prompt.contains("Reserve a slot for independent review"));
+    assert!(prompt.contains("Raise orchestration.subagents.max_children to <required total>"));
+}
+
+#[test]
+fn cli_done_reports_refused_completion_and_keeps_repeated_success() {
+    let work = tempfile::tempdir().unwrap();
+    let store = tempfile::tempdir().unwrap();
+    let project = ProjectStore::at(store.path())
+        .add(work.path(), None)
+        .unwrap()
+        .project;
+    let ops = Operations::for_project(&project);
+    ops.storage.init_board().unwrap();
+    let configure = |role| {
+        write_agent_config(
+            ops.data_root(),
+            &format!(
+                "notifications: {{enabled: false}}\nauto_launch: {{enabled: false, role: {role}}}\n"
+            ),
+        );
+    };
+    configure("orchestrator");
+    let task = ops
+        .create_task(NewTask::titled("Guarded completion"))
+        .unwrap();
+    let session = "ses-cli-done";
+    ops.take_task(&task.id, session, true).unwrap().unwrap();
+    ContextManager::new(ops.data_root())
+        .append_context(&task.id, "Research findings", "agent", &ops.storage)
+        .unwrap();
+    let done = || {
+        let mut cmd = assert_cmd::Command::cargo_bin("kanban4ai").unwrap();
+        cmd.current_dir(work.path())
+            .env("KANBAN_HOME", store.path())
+            .env_remove("KANBAN_PROJECT")
+            .env_remove("KANBAN_TASK_ID")
+            .env_remove("KANBAN_SESSION")
+            .args(["done", &task.id, "--session", session, "--agent"]);
+        cmd.assert()
+    };
+    done()
+        .code(1)
+        .stderr(predicates::str::contains("requires a successful subagent"));
+    assert_eq!(
+        ops.get_task(&task.id).unwrap().unwrap().status,
+        TaskStatus::InProgress
+    );
+
+    configure("executor");
+    done()
+        .success()
+        .stdout(predicates::str::contains("marked as review"));
+    done().success().stdout(predicates::str::contains(
+        "already completed by this session",
+    ));
+}
+
 fn post_with_test_origin(
     root: &std::path::Path,
     task_id: &str,
@@ -1914,6 +2041,7 @@ fn promptmaxer_prompt_researches_in_english_and_writes_the_brief() {
     let dir = tempfile::tempdir().unwrap();
     let storage = Storage::new(dir.path());
     storage.init_board().unwrap();
+    write_agent_config(dir.path(), "auto_launch:\n  role: orchestrator\n");
     let mut task = storage
         .create_task(NewTask {
             title: "Добавить вход".into(),

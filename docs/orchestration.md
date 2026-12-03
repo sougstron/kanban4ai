@@ -512,6 +512,29 @@ kanban create "Docs" --depends-on TASK-308
 
 ## Orchestrator Mode
 
+### Primary agent role
+
+Primary Agent Settings choose the execution workflow independently of the
+`orchestrate` run phase described below. **Executor** is the solo workflow: it
+investigates, implements, verifies, and finishes the task itself. **Orchestrator**
+is the delegated workflow: it first sends a readonly investigation to a
+subagent, waits for and reads the result, delegates implementation to child
+agents, sends an independent review child, and runs its own final checks after
+collecting the children. The configured subagent model applies to those child
+runs. This role block is placed before the user task and Global Settings in
+fresh and resumed prompts so generic instructions cannot silently override it.
+
+The selected primary role overrides generic delegation advice. The coordinator
+does not edit project files directly: it uses `"$KANBAN_CMD" sub spawn --parent
+<task> <title> --description <instructions> --readonly --from-parent` for the
+investigation, waits with `"$KANBAN_CMD" sub wait`, reads it with
+`"$KANBAN_CMD" sub output <id>`, delegates implementation when needed with
+`"$KANBAN_CMD" sub spawn --parent <task> <title> --description <instructions>
+--from-parent`, and sends the independent review with the readonly/from-parent
+form. It collects all prior children even if its current selection changes,
+then performs its own final checks. This primary role is distinct from the DAG
+`orchestrate` phase below.
+
 A per-task opt-in (`use_orchestrator`, the **Orchestrator** checkbox in the
 task form, `kanban create --orchestrator`). There is deliberately **no**
 board-wide switch: an orchestrated run spends a whole graph of sessions, so it
@@ -642,7 +665,8 @@ alias of `kanban sub spawn`.
   `sub cancel` kills it.
 - **Prompt (limited context).** A subagent's prompt stays under 2 KB without
   its task text (pinned by `tests/subagent_prompt_test.rs`): its id and
-  parent, work folder (and whether it was seeded from the parent), readonly,
+  parent, explicit `subagent` role, focused investigate/verify/report workflow,
+  work folder (and whether it was seeded from the parent), readonly,
   foreground-only commands, "never ask" (unclear points go into the summary)
   and the one finish command. No columns, Review, backups, result pin,
   suggest/ask, detach/waiting, heartbeat or fan-out rules (`max_depth: 1`

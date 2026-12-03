@@ -16,7 +16,7 @@
 
 use std::fs;
 
-use crate::core::config::{SpawnHelperModel, SpawnPolicy};
+use crate::core::config::{AgentRole, OrchestrationSettings, SpawnHelperModel};
 use crate::core::error::{KanbanError, Result};
 use crate::core::models::{
     MessageKind, MessageRole, RunPhase, SessionStatus, SubCollected, SubState, Task, TaskKind,
@@ -68,6 +68,15 @@ fn cap_chars(text: &str, budget: usize) -> String {
     }
     let kept: String = text.chars().take(budget).collect();
     format!("{kept}\n…(cut at subagents.context_budget_chars = {budget})")
+}
+
+fn require_orchestrator_role(role: AgentRole) -> Result<()> {
+    if role == AgentRole::Executor {
+        return Err(KanbanError::Permission(
+            "executor role is solo. Select the orchestrator role to run subagents".into(),
+        ));
+    }
+    Ok(())
 }
 
 /// Seconds a subagent has run: from creation to its finish (or `now`).
@@ -159,24 +168,23 @@ impl Operations {
                 .load_task(&request.parent_id)?
                 .ok_or_else(|| KanbanError::Invalid("parent task not found".into()))?;
             self.require_current_agent_session(&parent, session_id)?;
+            let board = self.config.load()?;
+            require_orchestrator_role(board.agent_role())?;
             if !matches!(parent.run_phase, None | Some(RunPhase::Execute)) {
                 return Err(KanbanError::Permission(
                     "only the parent's executor session may spawn subagents".into(),
                 ));
             }
-            let effective = self.effective_spawn(&parent)?;
-            if effective.policy == SpawnPolicy::Forbidden {
+            let orch = OrchestrationSettings::from_mapping(&board.orchestration);
+            let max_depth = orch.subagents.max_depth;
+            if self.subagent_depth(&parent)? >= max_depth {
                 return Err(KanbanError::Permission(format!(
-                    "spawning subagents is forbidden for {} (from {})",
-                    parent.id, effective.source
+                    "{} reached orchestration.subagents.max_depth ({max_depth})",
+                    parent.id
                 )));
             }
-            let tasks = self.storage.list_tasks(None)?;
-            let children = tasks.iter().filter(|task| {
-                (task.spawned || task.is_subagent())
-                    && task.parent_task.as_deref() == Some(&parent.id)
-            });
-            let live_children = children.clone().filter(|task| task.is_live_subagent());
+            let children = self.subagents_of(&parent.id)?;
+            let live_children = children.iter().filter(|task| task.is_live_subagent());
             if let Some(existing) = live_children.clone().find(|task| {
                 task.title == request.title && task.description.trim() == request.description.trim()
             }) {
@@ -185,7 +193,6 @@ impl Operations {
                     existing.id
                 )));
             }
-            let orch = self.config.get_orchestration()?;
             let live = live_children.count();
             let max_parallel = orch.subagents.max_parallel_per_parent;
             if live >= max_parallel {
@@ -194,10 +201,22 @@ impl Operations {
                     parent.id
                 )));
             }
-            if children.count() >= effective.max_children {
+            let max_children = orch
+                .subagents
+                .max_children
+                .unwrap_or(orch.spawn.max_children);
+            let created_this_attempt = children
+                .iter()
+                .filter(|child| {
+                    parent
+                        .completed_at
+                        .is_none_or(|submitted| child.created_at > submitted)
+                })
+                .count();
+            if created_this_attempt >= max_children {
                 return Err(KanbanError::Permission(format!(
-                    "{} reached orchestration.subagents.max_children ({})",
-                    parent.id, effective.max_children
+                    "{} reached orchestration.subagents.max_children ({max_children})",
+                    parent.id
                 )));
             }
             let explicit =
@@ -205,7 +224,7 @@ impl Operations {
             let profile = if explicit {
                 None
             } else {
-                match effective.helper_model {
+                match board.subagent_model() {
                     SpawnHelperModel::Same => None,
                     SpawnHelperModel::ExecutorMiddle => Some("middle"),
                     SpawnHelperModel::ExecutorCheap => Some("cheap"),
@@ -232,7 +251,7 @@ impl Operations {
                 .filter(|text| !text.is_empty())
                 .map(|text| cap_chars(text, orch.subagents.context_budget_chars));
             let task_id = self.storage.get_next_subagent_id(&parent.id)?;
-            let new_task = self.materialize_new_task(NewTask {
+            let new_task = NewTask {
                 title: request.title,
                 description: request.description,
                 agent_backend: if profile.is_some() {
@@ -271,7 +290,8 @@ impl Operations {
                 parent_task: Some(parent.id.clone()),
                 role_profile: profile.map(str::to_owned),
                 ..NewTask::default()
-            })?;
+            };
+            let new_task = Self::materialize_new_task(&board, new_task)?;
             let task = self.storage.create_task_with_id(
                 new_task,
                 TaskStatus::InProgress,
@@ -279,9 +299,8 @@ impl Operations {
                 |task| {
                     task.kind = Some(TaskKind::Subagent);
                     task.sub_state = Some(SubState::Queued);
-                    // Legacy readers and the ancestry depth walk use spawned.
+                    // Legacy readers use spawned.
                     task.spawned = true;
-                    task.spawn_policy = Some(SpawnPolicy::Allowed);
                     task.explicit_assignment = profile.is_none();
                     task.seed_commit = seed.clone();
                     task.sub_context = context;
@@ -311,6 +330,26 @@ impl Operations {
         self.storage
             .load_task(&id)?
             .ok_or_else(|| KanbanError::Invalid(format!("subagent {id} vanished")))
+    }
+
+    fn subagent_depth(&self, task: &Task) -> Result<u32> {
+        let mut depth = 0;
+        let mut current = task.clone();
+        let mut visited = std::collections::HashSet::new();
+        while current.is_subagent() {
+            if !visited.insert(current.id) {
+                return Err(KanbanError::Invalid("cycle in subagent ancestry".into()));
+            }
+            depth += 1;
+            let Some(parent) = current.parent_task.as_deref() else {
+                break;
+            };
+            let Some(parent) = self.storage.load_task(parent)? else {
+                break;
+            };
+            current = parent;
+        }
+        Ok(depth)
     }
 
     /// Snapshot the parent's isolated worktree (dirty files included)
@@ -618,17 +657,22 @@ impl Operations {
     /// Refuse when `parent_id` still has live subagents (the parent's
     /// `kanban done`).
     pub fn require_no_live_subagents(&self, parent_id: &str) -> Result<()> {
-        let live = self.live_subagents(parent_id)?;
+        Self::require_children_settled(parent_id, &self.subagents_of(parent_id)?)
+    }
+
+    pub(crate) fn require_children_settled(parent_id: &str, children: &[Task]) -> Result<()> {
+        let live: Vec<_> = children
+            .iter()
+            .filter(|child| child.is_live_subagent())
+            .map(|child| child.id.as_str())
+            .collect();
         if live.is_empty() {
             return Ok(());
         }
         Err(KanbanError::Permission(format!(
-            "{parent_id} has live subagents ({}); wait with kanban sub wait, cancel them with \
-             kanban sub cancel <id>, or finish with done --cancel-subagents",
-            live.iter()
-                .map(|t| t.id.as_str())
-                .collect::<Vec<_>>()
-                .join(", ")
+            "{parent_id} has live subagents ({}). Wait with kanban sub wait, cancel them with \
+             kanban sub cancel <id>, or use done --cancel-subagents to stop them before completion",
+            live.join(", ")
         )))
     }
 
@@ -684,6 +728,11 @@ impl Operations {
                 sub.sub_state.map(|s| s.as_str()).unwrap_or("-")
             )));
         }
+        if sub.sub_collected == Some(SubCollected::Discarded) {
+            return Err(KanbanError::Invalid(format!(
+                "subagent {task_id} was discarded"
+            )));
+        }
         let Some(branch) = sub.branch.clone() else {
             sub.sub_collected = Some(SubCollected::Merged);
             sub.updated_at = timefmt::now();
@@ -705,11 +754,18 @@ impl Operations {
         let repo = vcs::detect(self.work_path()).ok_or_else(|| {
             KanbanError::Invalid("the work folder is not a git repository".into())
         })?;
+        let parent_repo = vcs::detect(&parent_wt).ok_or_else(|| {
+            KanbanError::Invalid("the parent's worktree is not a git repository".into())
+        })?;
         self.commit_subagent_work(&sub, "work at merge");
         repo.commit_all(
             &parent_wt,
             &format!("kanban: {parent_id} work before merging subagent {task_id}"),
         )?;
+        let before = parent_repo.head_oid()?;
+        let child_tip = repo
+            .read_ref(&format!("refs/heads/{branch}"))?
+            .ok_or_else(|| KanbanError::Invalid(format!("subagent branch {branch} not found")))?;
         let conflicts = repo.merge_branch_into_worktree(
             &parent_wt,
             &branch,
@@ -724,10 +780,21 @@ impl Operations {
             self.post_queue_note(task_id, &format!("⇩ {message}"));
             return Err(KanbanError::Invalid(message));
         }
-        let problems = self.clear_task_worktree(&mut sub, true);
+        let after = parent_repo.head_oid()?;
+        // A conflict resolved and committed in the worktree can leave this merge up to date.
+        let resolved_base = (before == after
+            && parent_repo.read_ref(&format!("{before}^2"))?.as_ref() == Some(&child_tip))
+        .then(|| format!("{before}^1"));
+        let before = resolved_base.as_deref().unwrap_or(before.as_str());
+        sub.sub_merged_changes |= sub.base_commit.as_deref().is_some_and(|base| {
+            vcs::project_commits_differ(&parent_wt, base, child_tip.as_str())
+                && vcs::project_commits_differ(&parent_wt, before, after.as_str())
+        });
         sub.integration = crate::core::models::IntegrationState::Landed;
         sub.sub_collected = Some(SubCollected::Merged);
         sub.updated_at = timefmt::now();
+        self.storage.save_task(&sub)?;
+        let problems = self.clear_task_worktree(&mut sub, true);
         self.storage.save_task(&sub)?;
         let message = format!("merged {branch} into {parent_id}'s worktree");
         self.post_queue_note(task_id, &format!("⇩ {message}"));
@@ -754,6 +821,7 @@ impl Operations {
             return Err(KanbanError::Invalid(problems.join("; ")));
         }
         sub.sub_collected = Some(SubCollected::Discarded);
+        sub.sub_merged_changes = false;
         sub.updated_at = timefmt::now();
         self.storage.save_task(&sub)?;
         self.post_queue_note(task_id, "🧹 discarded — worktree and branch removed");
@@ -766,6 +834,7 @@ impl Operations {
     pub fn sub_send(&self, task_id: &str, message: &str) -> Result<Task> {
         {
             let _guard = self.storage.lock()?;
+            require_orchestrator_role(self.config.load()?.agent_role())?;
             let mut sub = self.load_subagent(task_id)?;
             if !sub.sub_state.is_some_and(SubState::is_terminal) {
                 return Err(KanbanError::Invalid(format!(
@@ -787,6 +856,7 @@ impl Operations {
             sub.sub_reason = None;
             sub.sub_summary = None;
             sub.sub_collected = None;
+            sub.sub_merged_changes = false;
             sub.completed_at = None;
             sub.status = TaskStatus::InProgress;
             sub.integration = crate::core::models::IntegrationState::None;

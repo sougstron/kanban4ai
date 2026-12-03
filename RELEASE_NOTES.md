@@ -1,3 +1,13 @@
+# kanban4ai 0.8.34
+
+Notes are from the reviewed diff since 0.8.33. There were no `.changes/` logs.
+
+- **Agent Settings now choose the primary role.** **Executor** is the solo workflow with no subagents. **Orchestrator** plans and delegates investigation, execution, and review to subagents, then performs the final check. The role and subagent model are selectable in Agent Settings at global, project, or inherited scope.
+- **Legacy fan-out controls are removed.** The old allow/disallow/force spawn policy and helper-model settings are no longer exposed; old configuration keys remain tolerated for migration.
+- **Orchestrator completion requires successful merged child work.** This gate also applies to retained Review reruns: the submitted Review tree is pinned at `refs/kanban/review-tree/<TASK>` and is cleaned up when the task is deleted or its worktree is garbage-collected.
+
+Board files remain compatible with older peers; old config keys are tolerated. No new sync journal record fields or protocol version changes were found.
+
 # kanban4ai 0.8.33
 
 Notes are from the reviewed diff since 0.8.32. There were no `.changes/` logs.

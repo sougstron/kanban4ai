@@ -134,6 +134,7 @@ pub struct QuestionChoice {
     pub variants: Vec<String>,
 }
 
+#[allow(dead_code)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DialogField {
     Title,
@@ -149,6 +150,8 @@ pub enum DialogField {
     Model,
     Effort,
     Agent,
+    AgentRole,
+    SubagentModel,
     ChainTo,
     /// Task form: read-only view of what the task runs after (`chained_to`
     /// plus the orchestrator's `depends_on`) with a button clearing both.
@@ -240,8 +243,6 @@ pub enum DialogField {
     InheritReviewer,
     InheritExecutor,
     InheritSubagents,
-    SpawnPolicy,
-    SpawnHelperModel,
     SpawnMaxDepth,
     SpawnMaxChildren,
     SubagentMaxParallel,
@@ -264,14 +265,12 @@ const TASK_FORM_FIELDS: [DialogField; 8] = [
 /// The `Options` subpopup of the task form: per-task orchestration opt-ins
 /// and the planned launch, grouped off the parent form like the agent
 /// settings popup.
-const TASK_OPTIONS_FIELDS: [DialogField; 11] = [
+const TASK_OPTIONS_FIELDS: [DialogField; 9] = [
     DialogField::Silence,
     DialogField::UseOrchestrator,
     DialogField::UsePromptmax,
     DialogField::UseDesigner,
     DialogField::UseReviewer,
-    DialogField::SpawnPolicy,
-    DialogField::SpawnHelperModel,
     DialogField::PlannedLaunch,
     DialogField::LaunchTime,
     DialogField::Confirm,
@@ -412,7 +411,7 @@ const SETTINGS_PAGE_REVIEWER_FIELDS: [DialogField; 7] = [
     DialogField::Cancel,
 ];
 
-const SETTINGS_PAGE_EXECUTOR_FIELDS: [DialogField; 17] = [
+const SETTINGS_PAGE_EXECUTOR_FIELDS: [DialogField; 15] = [
     DialogField::InheritExecutor,
     DialogField::ExecutorMiddle1,
     DialogField::ExecutorMiddle2,
@@ -423,8 +422,6 @@ const SETTINGS_PAGE_EXECUTOR_FIELDS: [DialogField; 17] = [
     DialogField::ExecutorWeekThreshold,
     DialogField::ExecutorFiveHourThreshold,
     DialogField::InheritSubagents,
-    DialogField::SpawnPolicy,
-    DialogField::SpawnHelperModel,
     DialogField::SpawnMaxDepth,
     DialogField::SpawnMaxChildren,
     DialogField::SubagentMaxParallel,
@@ -535,8 +532,6 @@ pub(crate) fn global_settings_page_fields(tab: SettingsTab) -> &'static [DialogF
             DialogField::ExecutorCheap3,
             DialogField::ExecutorWeekThreshold,
             DialogField::ExecutorFiveHourThreshold,
-            DialogField::SpawnPolicy,
-            DialogField::SpawnHelperModel,
             DialogField::SpawnMaxDepth,
             DialogField::SpawnMaxChildren,
             DialogField::SubagentMaxParallel,
@@ -555,6 +550,8 @@ pub(crate) fn tab_for_field(field: DialogField) -> Option<SettingsTab> {
     match field {
         DialogField::Title
         | DialogField::AgentSettings
+        | DialogField::AgentRole
+        | DialogField::SubagentModel
         | DialogField::Theme
         | DialogField::FollowHyprlandTheme
         | DialogField::TaskSort
@@ -592,8 +589,6 @@ pub(crate) fn tab_for_field(field: DialogField) -> Option<SettingsTab> {
         | DialogField::ReviewerOnChanges
         | DialogField::ReviewerMaxRounds => Some(SettingsTab::Reviewer),
         DialogField::InheritSubagents
-        | DialogField::SpawnPolicy
-        | DialogField::SpawnHelperModel
         | DialogField::SpawnMaxDepth
         | DialogField::SpawnMaxChildren
         | DialogField::SubagentMaxParallel
@@ -644,12 +639,12 @@ pub(crate) fn inherit_checkbox_group(field: DialogField) -> Option<InheritGroup>
 /// fields (name, theme, isolation) and the checkboxes themselves.
 pub(crate) fn field_group(field: DialogField) -> Option<InheritGroup> {
     match field {
-        DialogField::SpawnPolicy
-        | DialogField::SpawnHelperModel
-        | DialogField::SpawnMaxDepth
+        DialogField::SpawnMaxDepth
         | DialogField::SpawnMaxChildren
         | DialogField::SubagentMaxParallel => Some(InheritGroup::Subagents),
         DialogField::AgentSettings
+        | DialogField::AgentRole
+        | DialogField::SubagentModel
         | DialogField::Backend
         | DialogField::Model
         | DialogField::Effort
@@ -700,11 +695,13 @@ pub(crate) fn field_group(field: DialogField) -> Option<InheritGroup> {
     }
 }
 
-const PRIMARY_AGENT_FIELDS: [DialogField; 6] = [
+const PRIMARY_AGENT_FIELDS: [DialogField; 8] = [
     DialogField::Backend,
     DialogField::Model,
     DialogField::Effort,
     DialogField::Agent,
+    DialogField::AgentRole,
+    DialogField::SubagentModel,
     DialogField::Confirm,
     DialogField::Cancel,
 ];
@@ -778,6 +775,8 @@ pub(crate) struct AgentPicker {
     model: TextArea<'static>,
     effort: TextArea<'static>,
     agent: TextArea<'static>,
+    role: TextArea<'static>,
+    subagent_model: TextArea<'static>,
     backend_options: Vec<SelectOption>,
     model_options: Vec<SelectOption>,
     effort_options: Vec<SelectOption>,
@@ -792,6 +791,7 @@ pub(crate) struct AgentPicker {
 
 struct AgentPopupState {
     slot: AgentSlot,
+    settings_fields: bool,
     parent_field_index: usize,
     parent_form_scroll: usize,
     parent_editing: bool,
@@ -803,8 +803,6 @@ struct AgentPopupState {
 /// Opening snapshot of the `Options` subpopup; Cancel restores exactly this.
 struct OptionsSnapshot {
     silence: bool,
-    spawn_policy: Option<crate::core::config::SpawnPolicy>,
-    spawn_helper_model: Option<crate::core::config::SpawnHelperModel>,
     use_orchestrator: bool,
     use_promptmax: bool,
     use_designer: bool,
@@ -853,7 +851,13 @@ impl SubPopup {
 
     fn fields(&self) -> &'static [DialogField] {
         match self {
-            SubPopup::Agent(popup) => agent_fields(popup.slot),
+            SubPopup::Agent(popup) => {
+                if popup.settings_fields {
+                    &agent_fields(popup.slot)[..6]
+                } else {
+                    &agent_fields(popup.slot)[..4]
+                }
+            }
             SubPopup::Options(_) => &TASK_OPTIONS_FIELDS,
         }
     }
@@ -881,6 +885,8 @@ impl AgentPicker {
             model: one_line(""),
             effort: one_line(""),
             agent: one_line(""),
+            role: one_line("executor"),
+            subagent_model: one_line("same"),
             backend_options: Vec::new(),
             model_options: Vec::new(),
             effort_options: Vec::new(),
@@ -922,6 +928,8 @@ pub struct ModalState {
     pub model: Box<TextArea<'static>>,
     pub effort: Box<TextArea<'static>>,
     pub agent: Box<TextArea<'static>>,
+    pub role: Box<TextArea<'static>>,
+    pub subagent_model: Box<TextArea<'static>>,
     pub chain_to: Box<TextArea<'static>>,
     /// The orchestrator's `depends_on` edges as loaded; only the Links
     /// button changes them, and `depends_on_cleared` tells Save to write.
@@ -939,9 +947,6 @@ pub struct ModalState {
     pub permission_choices: Vec<Option<String>>,
     pub permission_default: Option<String>,
     pub silence: bool,
-    pub spawn_policy: Option<crate::core::config::SpawnPolicy>,
-    pub spawn_helper_model: Option<crate::core::config::SpawnHelperModel>,
-    pub spawn_inherited_label: String,
     pub spawn_max_depth: Box<TextArea<'static>>,
     pub spawn_max_children: Box<TextArea<'static>>,
     pub subagent_max_parallel: Box<TextArea<'static>>,
@@ -1091,6 +1096,8 @@ impl ModalState {
             model: Box::new(one_line("")),
             effort: Box::new(one_line("")),
             agent: Box::new(one_line("")),
+            role: Box::new(one_line("executor")),
+            subagent_model: Box::new(one_line("same")),
             chain_to: Box::new(one_line("")),
             depends_on: Vec::new(),
             depends_on_cleared: false,
@@ -1112,9 +1119,6 @@ impl ModalState {
                 .collect(),
             permission_default: None,
             silence: false,
-            spawn_policy: None,
-            spawn_helper_model: None,
-            spawn_inherited_label: "project defaults".into(),
             spawn_max_depth: Box::new(one_line("2")),
             spawn_max_children: Box::new(one_line("4")),
             subagent_max_parallel: Box::new(one_line("3")),
@@ -1231,8 +1235,6 @@ impl ModalState {
         state.silence = task.silence;
         state.runner = task.runner.clone();
         state.use_orchestrator = task.use_orchestrator;
-        state.spawn_policy = task.spawn_policy;
-        state.spawn_helper_model = task.spawn_helper_model;
         state.use_designer = task.use_designer;
         state.use_promptmax = task.use_promptmax;
         state.use_reviewer = task.use_reviewer;
@@ -1477,7 +1479,6 @@ impl ModalState {
             DialogField::SpawnMaxDepth => &mut self.spawn_max_depth,
             DialogField::SpawnMaxChildren => &mut self.spawn_max_children,
             DialogField::SubagentMaxParallel => &mut self.subagent_max_parallel,
-            DialogField::SpawnPolicy | DialogField::SpawnHelperModel => &mut self.answer,
             DialogField::LaunchTime => &mut self.launch_time,
             DialogField::MaxRunningTotal => &mut self.max_running_total,
             DialogField::MaxRunningDesigner => &mut self.max_running_designer,
@@ -1674,6 +1675,7 @@ impl ModalState {
         let original = self.picker_snapshot(slot);
         self.sub_popup = Some(SubPopup::Agent(Box::new(AgentPopupState {
             slot,
+            settings_fields: self.is_settings_form(),
             parent_field_index: self.field_index,
             parent_form_scroll: self.form_scroll,
             parent_editing: self.editing,
@@ -1697,8 +1699,6 @@ impl ModalState {
             form_scroll: 0,
             original: OptionsSnapshot {
                 silence: self.silence,
-                spawn_policy: self.spawn_policy,
-                spawn_helper_model: self.spawn_helper_model,
                 use_orchestrator: self.use_orchestrator,
                 use_designer: self.use_designer,
                 use_promptmax: self.use_promptmax,
@@ -1734,8 +1734,6 @@ impl ModalState {
                 SubPopup::Options(options) => {
                     self.silence = options.original.silence;
                     self.use_orchestrator = options.original.use_orchestrator;
-                    self.spawn_policy = options.original.spawn_policy;
-                    self.spawn_helper_model = options.original.spawn_helper_model;
                     self.use_designer = options.original.use_designer;
                     self.use_promptmax = options.original.use_promptmax;
                     self.use_reviewer = options.original.use_reviewer;
@@ -1758,6 +1756,8 @@ impl ModalState {
                 model: (*self.model).clone(),
                 effort: (*self.effort).clone(),
                 agent: (*self.agent).clone(),
+                role: (*self.role).clone(),
+                subagent_model: (*self.subagent_model).clone(),
                 backend_options: self.backend_options.clone(),
                 model_options: self.model_options.clone(),
                 effort_options: self.effort_options.clone(),
@@ -1783,6 +1783,8 @@ impl ModalState {
                 *self.model = picker.model;
                 *self.effort = picker.effort;
                 *self.agent = picker.agent;
+                *self.role = picker.role;
+                *self.subagent_model = picker.subagent_model;
                 self.backend_options = picker.backend_options;
                 self.model_options = picker.model_options;
                 self.effort_options = picker.effort_options;
@@ -2317,6 +2319,14 @@ impl ModalState {
             DialogField::Model => self.input_select(key, SelectorKind::Model),
             DialogField::Effort => self.input_select(key, SelectorKind::Effort),
             DialogField::Agent => self.input_select(key, SelectorKind::Agent),
+            DialogField::AgentRole => {
+                cycle_text(&mut self.role, &["executor", "orchestrator"], key)
+            }
+            DialogField::SubagentModel => cycle_text(
+                &mut self.subagent_model,
+                &["same", "executor_middle", "executor_cheap"],
+                key,
+            ),
             DialogField::ChainTo => self.input_select(key, SelectorKind::ChainTo),
             DialogField::PlannedLaunch => toggle_on_space(&mut self.planned_launch, key),
             DialogField::LaunchTime => input_single_line(&mut self.launch_time, key),
@@ -2377,57 +2387,6 @@ impl ModalState {
                         1
                     };
                     self.runner = choices[(current + delta) % choices.len()].clone();
-                }
-            }
-            DialogField::SpawnPolicy | DialogField::SpawnHelperModel => {
-                use crate::core::config::{SpawnHelperModel, SpawnPolicy};
-                use ratatui::crossterm::event::KeyCode;
-                if matches!(
-                    key.code,
-                    KeyCode::Char(' ') | KeyCode::Enter | KeyCode::Left | KeyCode::Right
-                ) {
-                    let settings = matches!(self.modal, Modal::Settings | Modal::GlobalSettings);
-                    if field == DialogField::SpawnPolicy {
-                        let values = [
-                            None,
-                            Some(SpawnPolicy::Allowed),
-                            Some(SpawnPolicy::Forbidden),
-                            Some(SpawnPolicy::Forced),
-                        ];
-                        let start = usize::from(settings);
-                        let current = values
-                            .iter()
-                            .position(|v| *v == self.spawn_policy)
-                            .unwrap_or(start)
-                            .max(start);
-                        let count = values.len() - start;
-                        let delta = if key.code == KeyCode::Left {
-                            count - 1
-                        } else {
-                            1
-                        };
-                        self.spawn_policy = values[start + (current - start + delta) % count];
-                    } else {
-                        let values = [
-                            None,
-                            Some(SpawnHelperModel::Same),
-                            Some(SpawnHelperModel::ExecutorMiddle),
-                            Some(SpawnHelperModel::ExecutorCheap),
-                        ];
-                        let start = usize::from(settings);
-                        let current = values
-                            .iter()
-                            .position(|v| *v == self.spawn_helper_model)
-                            .unwrap_or(start)
-                            .max(start);
-                        let count = values.len() - start;
-                        let delta = if key.code == KeyCode::Left {
-                            count - 1
-                        } else {
-                            1
-                        };
-                        self.spawn_helper_model = values[start + (current - start + delta) % count];
-                    }
                 }
             }
             DialogField::ArchiveRetentionDays => {
@@ -2703,9 +2662,10 @@ impl ModalState {
             DialogField::SpawnMaxDepth => &mut self.spawn_max_depth,
             DialogField::SpawnMaxChildren => &mut self.spawn_max_children,
             DialogField::SubagentMaxParallel => &mut self.subagent_max_parallel,
-            DialogField::SpawnPolicy | DialogField::SpawnHelperModel => &mut self.answer,
             DialogField::LaunchTime => &mut self.launch_time,
             DialogField::AgentSettings
+            | DialogField::AgentRole
+            | DialogField::SubagentModel
             | DialogField::DesignerAgentSettings
             | DialogField::PromptmaxAgentSettings
             | DialogField::ReviewerAgentSettings
@@ -3390,6 +3350,8 @@ impl ModalState {
             raw_textarea_text(&self.model),
             raw_textarea_text(&self.effort),
             raw_textarea_text(&self.agent),
+            raw_textarea_text(&self.role),
+            raw_textarea_text(&self.subagent_model),
             raw_textarea_text(&self.chain_to),
             self.depends_on.join(","),
             self.planned_launch.to_string(),
@@ -3399,7 +3361,6 @@ impl ModalState {
             self.permission.clone().unwrap_or_default(),
             self.silence.to_string(),
             format!("{:?}", self.runner),
-            format!("{:?}/{:?}", self.spawn_policy, self.spawn_helper_model),
             raw_textarea_text(&self.spawn_max_depth),
             raw_textarea_text(&self.spawn_max_children),
             raw_textarea_text(&self.subagent_max_parallel),
@@ -4058,9 +4019,22 @@ fn render_agent_popup(
         return;
     };
     let slot = popup.slot;
+    let settings_fields = modal
+        .sub_popup
+        .as_ref()
+        .and_then(|popup| match popup {
+            SubPopup::Agent(popup) => Some(popup.settings_fields),
+            SubPopup::Options(_) => None,
+        })
+        .unwrap_or(false);
+    let fields = if settings_fields {
+        &agent_fields(slot)[..6]
+    } else {
+        &agent_fields(slot)[..4]
+    };
     let view = SubPopupView {
         title: format!(" {} agent settings ", agent_slot_name(slot)),
-        fields: &agent_fields(slot)[..4],
+        fields,
         scroll: popup.form_scroll,
     };
     render_sub_popup(frame, app, modal, parent_area, view, hitboxes);
@@ -4768,8 +4742,6 @@ fn task_field_min_height(field: DialogField) -> u16 {
         | DialogField::ReviewerMaxRounds
         | DialogField::ExecutorWeekThreshold
         | DialogField::ExecutorFiveHourThreshold
-        | DialogField::SpawnPolicy
-        | DialogField::SpawnHelperModel
         | DialogField::SpawnMaxDepth
         | DialogField::SpawnMaxChildren
         | DialogField::SubagentMaxParallel
@@ -5279,44 +5251,10 @@ fn render_selector_field(
                 app.is_hovered(HitAction::ModalField(field)),
             );
         }
-        DialogField::SpawnPolicy
-        | DialogField::SpawnHelperModel
-        | DialogField::SpawnMaxDepth
+        DialogField::SpawnMaxDepth
         | DialogField::SpawnMaxChildren
         | DialogField::SubagentMaxParallel => {
             let (title, value) = match field {
-                DialogField::SpawnPolicy => (
-                    "<> Subagent policy · Space cycles",
-                    modal
-                        .spawn_policy
-                        .map(|v| v.as_str().to_string())
-                        .unwrap_or_else(|| {
-                            format!(
-                                "Inherit ({})",
-                                modal
-                                    .spawn_inherited_label
-                                    .split(", ")
-                                    .next()
-                                    .unwrap_or("project")
-                            )
-                        }),
-                ),
-                DialogField::SpawnHelperModel => (
-                    "<> Helper model · Space cycles",
-                    modal
-                        .spawn_helper_model
-                        .map(|v| v.as_str().to_string())
-                        .unwrap_or_else(|| {
-                            format!(
-                                "Inherit ({})",
-                                modal
-                                    .spawn_inherited_label
-                                    .split(", ")
-                                    .last()
-                                    .unwrap_or("project")
-                            )
-                        }),
-                ),
                 DialogField::SpawnMaxDepth => (
                     "Maximum subagent depth",
                     textarea_text(&modal.spawn_max_depth),
@@ -5493,6 +5431,24 @@ fn render_selector_field(
             &modal.max_running_total,
             area,
             "Limits · Max running total (0 = unlimited)",
+            modal.active_field() == field,
+            app.is_hovered(HitAction::ModalField(field)),
+        ),
+        DialogField::AgentRole => render_textarea(
+            frame,
+            app,
+            &modal.role,
+            area,
+            "<> Role · Space cycles",
+            modal.active_field() == field,
+            app.is_hovered(HitAction::ModalField(field)),
+        ),
+        DialogField::SubagentModel => render_textarea(
+            frame,
+            app,
+            &modal.subagent_model,
+            area,
+            "<> Subagent model · Space cycles",
             modal.active_field() == field,
             app.is_hovered(HitAction::ModalField(field)),
         ),
@@ -6786,6 +6742,30 @@ fn toggle_on_space(value: &mut bool, key: ratatui::crossterm::event::KeyEvent) {
     }
 }
 
+fn cycle_text(
+    textarea: &mut TextArea<'static>,
+    values: &[&str],
+    key: ratatui::crossterm::event::KeyEvent,
+) {
+    use ratatui::crossterm::event::KeyCode;
+    if !matches!(
+        key.code,
+        KeyCode::Char(' ') | KeyCode::Left | KeyCode::Right
+    ) {
+        return;
+    }
+    let current = values
+        .iter()
+        .position(|value| *value == textarea.lines()[0])
+        .unwrap_or(0);
+    let delta = if key.code == KeyCode::Left {
+        values.len() - 1
+    } else {
+        1
+    };
+    *textarea = one_line(values[(current + delta) % values.len()]);
+}
+
 fn render_checkbox(
     frame: &mut Frame<'_>,
     app: &App,
@@ -7274,44 +7254,38 @@ pub(crate) fn block_has_inside(field: DialogField) -> bool {
 /// Switch-like blocks: Space flips them straight from block selection, and
 /// Enter flips them once inside. The runner counts — it cycles its values.
 pub(crate) fn is_flag_field(field: DialogField) -> bool {
-    matches!(
-        field,
-        DialogField::SpawnPolicy
-            | DialogField::SpawnHelperModel
-            | DialogField::Permission
-            | DialogField::Silence
-            | DialogField::PlannedLaunch
-            | DialogField::UseOrchestrator
-            | DialogField::UsePromptmax
-            | DialogField::UseDesigner
-            | DialogField::UseReviewer
-            | DialogField::Runner
-            | DialogField::Links
-            | DialogField::EscapeToProjects
-            | DialogField::UpdateCheckOnOpen
-            | DialogField::FollowHyprlandTheme
-            | DialogField::HideKanbanMessages
-            | DialogField::DetailTabDiff
-            | DialogField::QueueEnabled
-            | DialogField::AutoRestartEnabled
-            | DialogField::DesignerEnabled
-            | DialogField::PromptmaxEnabled
-            | DialogField::PromptmaxMega
-            | DialogField::ReviewerEnabled
-            | DialogField::AutoModeEnabled
-            | DialogField::AutoModeArbiter
-            | DialogField::PurgeData
-            | DialogField::InheritAgent
-            | DialogField::InheritLimits
-            | DialogField::InheritCommon
-            | DialogField::InheritTaskSort
-            | DialogField::InheritDetailTab
-            | DialogField::InheritPlacement
-            | DialogField::InheritDesigner
-            | DialogField::InheritReviewer
-            | DialogField::InheritSubagents
-            | DialogField::InheritExecutor
-    )
+    matches!(field, |DialogField::Permission| DialogField::Silence
+        | DialogField::PlannedLaunch
+        | DialogField::UseOrchestrator
+        | DialogField::UsePromptmax
+        | DialogField::UseDesigner
+        | DialogField::UseReviewer
+        | DialogField::Runner
+        | DialogField::Links
+        | DialogField::EscapeToProjects
+        | DialogField::UpdateCheckOnOpen
+        | DialogField::FollowHyprlandTheme
+        | DialogField::HideKanbanMessages
+        | DialogField::DetailTabDiff
+        | DialogField::QueueEnabled
+        | DialogField::AutoRestartEnabled
+        | DialogField::DesignerEnabled
+        | DialogField::PromptmaxEnabled
+        | DialogField::PromptmaxMega
+        | DialogField::ReviewerEnabled
+        | DialogField::AutoModeEnabled
+        | DialogField::AutoModeArbiter
+        | DialogField::PurgeData
+        | DialogField::InheritAgent
+        | DialogField::InheritLimits
+        | DialogField::InheritCommon
+        | DialogField::InheritTaskSort
+        | DialogField::InheritDetailTab
+        | DialogField::InheritPlacement
+        | DialogField::InheritDesigner
+        | DialogField::InheritReviewer
+        | DialogField::InheritSubagents
+        | DialogField::InheritExecutor)
 }
 
 /// Fields whose Up/Down already move a selection (selectors and lists), so

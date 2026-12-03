@@ -7,7 +7,9 @@ mod common;
 
 use common::RecordingLauncher;
 use kanban4ai::core::context::ContextManager;
-use kanban4ai::core::models::{IntegrationState, SessionStatus, SubState, Task, TaskStatus};
+use kanban4ai::core::models::{
+    IntegrationState, RunMode, SessionStatus, SubState, Task, TaskStatus,
+};
 use kanban4ai::core::operations::{AgentExitOutcome, Operations};
 use kanban4ai::core::project::ProjectStore;
 use kanban4ai::core::session::SessionManager;
@@ -29,6 +31,9 @@ fn orchestration(ops: &Operations, key: &str, yaml: &str) {
 }
 
 fn parent(ops: &Operations) -> Task {
+    let mut cfg = ops.config.load_raw().unwrap();
+    cfg.auto_launch.insert("role".into(), "orchestrator".into());
+    ops.config.save(&cfg).unwrap();
     let task = ops
         .create_task(NewTask {
             title: "Parent".into(),
@@ -64,13 +69,13 @@ fn launches(recorder: &RecordingLauncher, id: &str) -> usize {
 /// The parent declares `sub wait` and its process exits, as a real agent
 /// does after exit code 3.
 fn parent_waits(ops: &Operations, parent: &Task) {
+    let session = parent.session.as_deref().unwrap();
     assert!(matches!(
-        ops.sub_wait(&parent.id, "ses-parent", &[]).unwrap(),
+        ops.sub_wait(&parent.id, session, &[]).unwrap(),
         SubWait::Waiting(_)
     ));
     assert!(matches!(
-        ops.reconcile_agent_exit(&parent.id, "ses-parent", 0)
-            .unwrap(),
+        ops.reconcile_agent_exit(&parent.id, session, 0).unwrap(),
         AgentExitOutcome::Waiting
     ));
 }
@@ -467,7 +472,6 @@ fn legacy_spawned_helpers_stay_visible_board_tasks() {
         ops.wait_poll(&[legacy.id.clone()]).unwrap()[0].state,
         "review"
     );
-    // A legacy helper never blocks its parent's done.
     ops.require_no_live_subagents(&parent.id).unwrap();
 }
 
@@ -523,6 +527,74 @@ fn stats_fold_subagents_into_the_parent() {
     assert!(report.usage.iter().all(|usage| usage.task_id == parent.id));
 }
 
+#[test]
+fn review_rerun_requires_new_child_work_and_renews_spawn_budget() {
+    let (dir, ops, _) = common::ops_with_recorder(true);
+    orchestration(&ops, "subagents", "max_children: 1");
+    let parent = parent(&ops);
+    let first = spawn(&ops, &parent, "Research original request");
+    finish(&ops, &first.id, "Original result");
+    let context = ContextManager::new(dir.path());
+    context
+        .append_context(&parent.id, "Original research.", "agent", &ops.storage)
+        .unwrap();
+    let review = ops
+        .complete_task(&parent.id, "ses-parent", true)
+        .unwrap()
+        .unwrap();
+    assert_eq!(review.status, TaskStatus::Review);
+
+    ops.set_review_edits(&parent.id, "Research the revised request")
+        .unwrap();
+    let rerun = ops
+        .rerun_review_task(&parent.id, Some("ses-review-rerun"), RunMode::Immediate)
+        .unwrap()
+        .unwrap();
+    assert_eq!(rerun.completed_at, review.completed_at);
+    let session = rerun.session.as_deref().unwrap();
+    assert!(
+        ops.complete_task(&parent.id, session, true)
+            .unwrap_err()
+            .to_string()
+            .contains("requires a successful subagent")
+    );
+
+    let mut request = SubSpawnRequest {
+        parent_id: parent.id.clone(),
+        title: "Research revised request".into(),
+        readonly: true,
+        ..Default::default()
+    };
+    let second = ops.sub_spawn(request.clone(), session).unwrap();
+    request.title = "Extra research".into();
+    assert!(
+        ops.sub_spawn(request, session)
+            .unwrap_err()
+            .to_string()
+            .contains("max_children")
+    );
+
+    parent_waits(&ops, &rerun);
+    finish(&ops, &second.id, "Revised result");
+    let resumed = load(&ops, &parent.id);
+    assert_ne!(resumed.session, rerun.session);
+    assert_eq!(resumed.completed_at, review.completed_at);
+    assert_eq!(
+        load(&ops, &first.id).sub_summary.as_deref(),
+        Some("Original result")
+    );
+    context
+        .append_context(&parent.id, "Revised research.", "agent", &ops.storage)
+        .unwrap();
+    assert_eq!(
+        ops.complete_task(&parent.id, resumed.session.as_deref().unwrap(), true)
+            .unwrap()
+            .unwrap()
+            .status,
+        TaskStatus::Review
+    );
+}
+
 // ------------------------------------------------------------ git worktrees
 
 fn git(dir: &Path, args: &[&str]) -> String {
@@ -543,7 +615,37 @@ fn git(dir: &Path, args: &[&str]) -> String {
 }
 
 #[test]
-fn from_parent_sees_uncommitted_work_and_merge_reaches_only_the_parent() {
+fn readonly_child_can_complete_research_in_a_dirty_shared_checkout() {
+    let (dir, ops, _) = common::ops_with_recorder(false);
+    git(dir.path(), &["init", "-q"]);
+    fs::write(dir.path().join("untracked.txt"), "unrelated work\n").unwrap();
+    let parent = parent(&ops);
+    let child = ops
+        .sub_spawn(
+            SubSpawnRequest {
+                parent_id: parent.id.clone(),
+                title: "Investigate".into(),
+                readonly: true,
+                ..Default::default()
+            },
+            "ses-parent",
+        )
+        .unwrap();
+    finish(&ops, &child.id, "Found it");
+    ContextManager::new(dir.path())
+        .append_context(&parent.id, "Research result.", "agent", &ops.storage)
+        .unwrap();
+    assert!(parent.worktree.is_none());
+    assert_eq!(
+        ops.complete_task(&parent.id, "ses-parent", true)
+            .unwrap()
+            .unwrap()
+            .status,
+        TaskStatus::Review
+    );
+}
+
+fn isolated_ops(isolation: &str) -> (tempfile::TempDir, tempfile::TempDir, Operations) {
     let store = tempfile::tempdir().unwrap();
     let work = tempfile::tempdir().unwrap();
     git(work.path(), &["init", "-q", "-b", "main"]);
@@ -561,9 +663,164 @@ fn from_parent_sees_uncommitted_work_and_merge_reaches_only_the_parent() {
         .project;
     Storage::new(&project.data_root).init_board().unwrap();
     common::write_quiet_config(&project.data_root, true);
-    let recorder = RecordingLauncher::new();
-    let ops = Operations::for_project_with_launcher(&project, Box::new(recorder.clone()));
-    orchestration(&ops, "isolation", "mode: required");
+    let ops = Operations::for_project_with_launcher(&project, Box::new(RecordingLauncher::new()));
+    orchestration(&ops, "isolation", isolation);
+    (store, work, ops)
+}
+
+#[test]
+fn readonly_review_rerun_uses_the_retained_checkout_submission() {
+    for settings in ["land: manual", "cleanup: keep"] {
+        let (_store, work, ops) = isolated_ops(&format!("mode: required\n{settings}"));
+        let parent = parent(&ops);
+        let parent = load(&ops, &parent.id);
+        let parent_wt = ops
+            .storage
+            .worktrees_dir
+            .join(parent.worktree.as_deref().unwrap());
+
+        let writer = spawn(&ops, &parent, "Write the original answer");
+        let writer_wt = ops
+            .storage
+            .worktrees_dir
+            .join(load(&ops, &writer.id).worktree.unwrap());
+        fs::write(writer_wt.join("answer.txt"), "child answer\n").unwrap();
+        finish(&ops, &writer.id, "Added the answer");
+        ops.sub_merge(&writer.id).unwrap();
+        // Manual landing leaves these project files dirty across submissions.
+        fs::write(parent_wt.join("notes.txt"), "original notes\n").unwrap();
+        fs::write(parent_wt.join("committed.txt"), "original update\n").unwrap();
+        fs::write(parent_wt.join(".gitignore"), "*.ignored\n").unwrap();
+        fs::write(parent_wt.join("submitted.ignored"), "staged submission\n").unwrap();
+        git(&parent_wt, &["add", "-f", "submitted.ignored"]);
+        ContextManager::new(ops.data_root())
+            .append_context(&parent.id, "Original answer.", "agent", &ops.storage)
+            .unwrap();
+        let review = ops
+            .complete_task(&parent.id, "ses-parent", true)
+            .unwrap()
+            .unwrap();
+        assert_eq!(review.status, TaskStatus::Review);
+        assert!(
+            ops.task_diff(&review)
+                .unwrap()
+                .files
+                .iter()
+                .all(|file| file.path != "submitted.ignored")
+        );
+        git(work.path(), &["gc", "--prune=now"]);
+        let tree = review.review_tree.as_deref().unwrap();
+        assert_eq!(
+            git(&parent_wt, &["show", &format!("{tree}:submitted.ignored")]),
+            "staged submission"
+        );
+
+        ops.set_review_edits(&parent.id, "Explain the current answer")
+            .unwrap();
+        let session = "ses-review-retained";
+        ops.rerun_review_task(&parent.id, Some(session), RunMode::Immediate)
+            .unwrap()
+            .unwrap();
+        let reader = ops
+            .sub_spawn(
+                SubSpawnRequest {
+                    parent_id: parent.id.clone(),
+                    title: "Read the current answer".into(),
+                    readonly: true,
+                    ..Default::default()
+                },
+                session,
+            )
+            .unwrap();
+        finish(&ops, &reader.id, "Explained the answer");
+
+        let new_file = parent_wt.join("new.txt");
+        let requires_writable_merge = || {
+            assert!(
+                ops.complete_task(&parent.id, session, true)
+                    .unwrap_err()
+                    .to_string()
+                    .contains("requires a successful merged writable subagent")
+            );
+        };
+        fs::write(&new_file, "new parent work\n").unwrap();
+        requires_writable_merge();
+        fs::remove_file(new_file).unwrap();
+        let ignored_file = parent_wt.join("new.ignored");
+        fs::write(&ignored_file, "new force-staged work\n").unwrap();
+        git(&parent_wt, &["add", "-f", "new.ignored"]);
+        requires_writable_merge();
+        git(&parent_wt, &["reset", "-q", "--", "new.ignored"]);
+        fs::remove_file(ignored_file).unwrap();
+        let reviewed_again = ops
+            .complete_task(&parent.id, session, true)
+            .unwrap()
+            .unwrap();
+        assert_eq!(reviewed_again.status, TaskStatus::Review);
+        assert_eq!(reviewed_again.base_commit, parent.base_commit);
+    }
+}
+
+fn ref_exists(dir: &Path, reference: &str) -> bool {
+    Command::new("git")
+        .arg("-C")
+        .arg(dir)
+        .args(["show-ref", "--verify", "--quiet", reference])
+        .status()
+        .unwrap()
+        .success()
+}
+
+#[test]
+fn delete_task_removes_retained_review_tree_ref() {
+    let (_store, work, ops) = isolated_ops("mode: required");
+    let task = ops
+        .create_task(NewTask {
+            title: "Retained review".into(),
+            ..Default::default()
+        })
+        .unwrap();
+    let reference = format!("refs/kanban/review-tree/{}", task.id);
+    let head = git(work.path(), &["rev-parse", "HEAD"]);
+    git(work.path(), &["update-ref", &reference, &head]);
+    assert!(ref_exists(work.path(), &reference));
+
+    assert!(ops.delete_task(&task.id).unwrap());
+    assert!(!ref_exists(work.path(), &reference));
+}
+
+#[test]
+fn worktree_gc_removes_orphan_review_tree_refs_only() {
+    let (_store, work, ops) = isolated_ops("mode: required");
+    let live = ops
+        .create_task(NewTask {
+            title: "Live review".into(),
+            ..Default::default()
+        })
+        .unwrap();
+    let orphan = ops
+        .create_task(NewTask {
+            title: "Orphan review".into(),
+            ..Default::default()
+        })
+        .unwrap();
+    let head = git(work.path(), &["rev-parse", "HEAD"]);
+    let live_ref = format!("refs/kanban/review-tree/{}", live.id);
+    let orphan_ref = format!("refs/kanban/review-tree/{}", orphan.id);
+    git(work.path(), &["update-ref", &live_ref, &head]);
+    git(work.path(), &["update-ref", &orphan_ref, &head]);
+    ops.storage.delete_task(&orphan.id).unwrap();
+
+    ops.abandon_stalled_tasks().unwrap();
+
+    assert!(ref_exists(work.path(), &live_ref));
+    assert!(!ref_exists(work.path(), &orphan_ref));
+}
+
+#[test]
+fn from_parent_sees_uncommitted_work_and_merge_reaches_only_the_parent() {
+    let (_store, work, ops) = isolated_ops("mode: required");
+    orchestration(&ops, "subagents", "max_children: 8");
 
     let parent = parent(&ops);
     let parent = load(&ops, &parent.id);
@@ -571,8 +828,70 @@ fn from_parent_sees_uncommitted_work_and_merge_reaches_only_the_parent() {
         .storage
         .worktrees_dir
         .join(parent.worktree.as_deref().expect("parent worktree"));
+
     // Uncommitted parent work the subagent must see.
     fs::write(parent_wt.join("draft.txt"), "parent draft\n").unwrap();
+    let reviewer = ops
+        .sub_spawn(
+            SubSpawnRequest {
+                parent_id: parent.id.clone(),
+                title: "Review the parent's draft".into(),
+                readonly: true,
+                from_parent: Some(true),
+                ..Default::default()
+            },
+            "ses-parent",
+        )
+        .unwrap();
+    finish(&ops, &reviewer.id, "Reviewed");
+    ContextManager::new(ops.data_root())
+        .append_context(&parent.id, "Draft reviewed.", "agent", &ops.storage)
+        .unwrap();
+    let requires_writable_merge = || {
+        assert!(
+            ops.complete_task(&parent.id, "ses-parent", true)
+                .unwrap_err()
+                .to_string()
+                .contains("requires a successful merged writable subagent")
+        );
+    };
+    requires_writable_merge(); // untracked draft in the parent's worktree
+    git(&parent_wt, &["add", "draft.txt"]);
+    requires_writable_merge(); // staged draft
+    ops.sub_merge(&reviewer.id).unwrap();
+    assert!(git(&parent_wt, &["status", "--porcelain"]).is_empty());
+    requires_writable_merge(); // the readonly merge committed the draft
+    let mut without_worktree = load(&ops, &parent.id);
+    let worktree = without_worktree.worktree.take();
+    ops.storage.save_task(&without_worktree).unwrap();
+    requires_writable_merge(); // the isolated branch still has the draft
+    without_worktree.worktree = worktree;
+    ops.storage.save_task(&without_worktree).unwrap();
+
+    let discarded = spawn(&ops, &parent, "Discarded implementation");
+    finish(&ops, &discarded.id, "Result to discard");
+    ops.sub_discard(&discarded.id).unwrap();
+    assert!(ops.sub_merge(&discarded.id).is_err());
+    requires_writable_merge();
+
+    let unchanged = spawn(&ops, &parent, "Writable child with no project changes");
+    let unchanged = load(&ops, &unchanged.id);
+    let unchanged_wt = ops.storage.worktrees_dir.join(unchanged.worktree.unwrap());
+    git(&unchanged_wt, &["commit", "--allow-empty", "-m", "empty"]);
+    finish(&ops, &unchanged.id, "No changes needed");
+    ops.sub_merge(&unchanged.id).unwrap();
+    assert!(!load(&ops, &unchanged.id).sub_merged_changes);
+    requires_writable_merge();
+
+    let duplicate = spawn(&ops, &parent, "Work already present in parent");
+    let duplicate = load(&ops, &duplicate.id);
+    let duplicate_wt = ops.storage.worktrees_dir.join(duplicate.worktree.unwrap());
+    fs::write(duplicate_wt.join("same.txt"), "same work\n").unwrap();
+    fs::write(parent_wt.join("same.txt"), "same work\n").unwrap();
+    finish(&ops, &duplicate.id, "Wrote same.txt");
+    ops.sub_merge(&duplicate.id).unwrap();
+    assert!(!load(&ops, &duplicate.id).sub_merged_changes);
+    requires_writable_merge();
 
     let child = spawn(&ops, &parent, "Extend the draft");
     let child = load(&ops, &child.id);
@@ -586,6 +905,7 @@ fn from_parent_sees_uncommitted_work_and_merge_reaches_only_the_parent() {
     );
     fs::write(child_wt.join("result.txt"), "subagent result\n").unwrap();
     finish(&ops, &child.id, "wrote result.txt");
+    requires_writable_merge();
     // Done never lands: the project is untouched, the branch is kept.
     assert!(!work.path().join("result.txt").exists());
     let branch = load(&ops, &child.id).branch.expect("branch kept");
@@ -610,4 +930,30 @@ fn from_parent_sees_uncommitted_work_and_merge_reaches_only_the_parent() {
     let merged = load(&ops, &child.id);
     assert!(merged.branch.is_none() && merged.worktree.is_none());
     assert_eq!(merged.integration, IntegrationState::Landed);
+    assert!(merged.sub_merged_changes);
+
+    let conflict = spawn(&ops, &parent, "Conflicting implementation");
+    let conflict = load(&ops, &conflict.id);
+    let conflict_wt = ops.storage.worktrees_dir.join(conflict.worktree.unwrap());
+    fs::write(conflict_wt.join("result.txt"), "child change\n").unwrap();
+    fs::write(parent_wt.join("result.txt"), "parent change\n").unwrap();
+    finish(&ops, &conflict.id, "Changed result.txt");
+    assert!(
+        ops.sub_merge(&conflict.id)
+            .unwrap_err()
+            .to_string()
+            .contains("merge conflict")
+    );
+    fs::write(parent_wt.join("result.txt"), "child change\n").unwrap();
+    git(&parent_wt, &["add", "result.txt"]);
+    git(&parent_wt, &["commit", "-m", "resolve child merge"]);
+    ops.sub_merge(&conflict.id).unwrap();
+    assert!(load(&ops, &conflict.id).sub_merged_changes);
+    assert_eq!(
+        ops.complete_task(&parent.id, "ses-parent", true)
+            .unwrap()
+            .unwrap()
+            .status,
+        TaskStatus::Review
+    );
 }

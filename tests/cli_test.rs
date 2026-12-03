@@ -2092,7 +2092,7 @@ fn fake_subagent_backend(env: &Env, auto_launch: bool) -> PathBuf {
         env,
         &format!(
             "notifications:\n  enabled: false\n\
-auto_launch:\n  enabled: {auto_launch}\n  use_tmux: true\n  terminal_fallback: true\n  default_agent: opencode\n\
+auto_launch:\n  enabled: {auto_launch}\n  use_tmux: true\n  terminal_fallback: true\n  default_agent: opencode\n  role: orchestrator\n\
 agents:\n  opencode:\n    command: {}\n    extra_args: []\n",
             script.display()
         ),
@@ -2116,9 +2116,7 @@ fn opencode_parent(env: &Env) -> kanban4ai::core::models::Task {
 }
 
 #[test]
-fn fanout_cli_spawn_output_wait_and_forbidden() {
-    use kanban4ai::core::config::SpawnPolicy;
-    use kanban4ai::core::operations::TaskPatch;
+fn fanout_cli_spawn_output_wait_and_role() {
     let env = board();
     let ops = Operations::new(env.data_root());
     let parent = opencode_parent(&env);
@@ -2137,6 +2135,8 @@ fn fanout_cli_spawn_output_wait_and_forbidden() {
     let id = child["id"].as_str().unwrap();
     assert_eq!(child["parent_task"], parent.id);
     assert_eq!(child["kind"], "subagent");
+    assert!(child.get("spawn_policy").is_none());
+    assert!(child.get("spawn_helper_model").is_none());
     kanban(&env)
         .args(["output", id, "--json"])
         .assert()
@@ -2172,26 +2172,29 @@ fn fanout_cli_spawn_output_wait_and_forbidden() {
         .assert()
         .code(4)
         .stdout(predicate::str::contains("cancelled"));
-    ops.update_task(
-        &parent.id,
-        TaskPatch {
-            spawn_policy: Some(Some(SpawnPolicy::Forbidden)),
-            ..Default::default()
-        },
-    )
-    .unwrap();
+    let mut cfg = ops.config.load_raw().unwrap();
+    cfg.auto_launch.insert("role".into(), "executor".into());
+    ops.config.save(&cfg).unwrap();
     kanban(&env)
         .env("KANBAN_SESSION", "ses-parent")
         .env("KANBAN_TASK_ID", &parent.id)
         .args(["spawn", "Denied"])
         .assert()
         .failure()
-        .stderr(predicate::str::contains("forbidden"));
+        .stderr(predicate::str::contains("executor role is solo"));
+    kanban(&env)
+        .env("KANBAN_SESSION", "ses-parent")
+        .env("KANBAN_TASK_ID", &parent.id)
+        .args(["sub", "send", id, "Try again"])
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("executor role is solo"));
     kanban(&env)
         .args(["show", &parent.id])
         .assert()
         .success()
-        .stdout(predicate::str::contains("Spawn policy: forbidden (task)"));
+        .stdout(predicate::str::contains("Spawn policy").not())
+        .stdout(predicate::str::contains("Spawn helper model").not());
 }
 
 #[test]
@@ -2293,7 +2296,7 @@ fn sub_done_from_a_fake_backend_wakes_the_parent_without_review() {
 }
 
 #[test]
-fn parent_done_refuses_live_subagents_unless_cancelled() {
+fn parent_done_cancellation_does_not_count_as_success() {
     let env = board();
     let ops = Operations::new(env.data_root());
     let parent = opencode_parent(&env);
@@ -2318,14 +2321,14 @@ fn parent_done_refuses_live_subagents_unless_cancelled() {
         .env("KANBAN_SESSION", "ses-parent")
         .args(["done", &parent.id, "--agent", "--cancel-subagents"])
         .assert()
-        .success()
+        .stderr(predicate::str::contains("requires a successful subagent"))
         .stdout(predicate::str::contains(format!(
             "Cancelled subagent {}-1",
             parent.id
         )));
     assert_eq!(
         ops.get_task(&parent.id).unwrap().unwrap().status,
-        kanban4ai::core::models::TaskStatus::Review
+        kanban4ai::core::models::TaskStatus::InProgress
     );
 }
 

@@ -9,7 +9,8 @@ use serde_yaml_ng::{Mapping, Value};
 
 use crate::agent::prompt::{build_agent_prompt, build_resume_prompt};
 use crate::core::config::{
-    BoardConfig, BotSettings, Config, OrchestrationSettings, PromptmaxSettings, SAME_MODEL,
+    AgentRole, BoardConfig, BotSettings, Config, OrchestrationSettings, PromptmaxSettings,
+    SAME_MODEL,
 };
 use crate::core::error::{KanbanError, Result};
 use crate::core::global::AutoQuestions;
@@ -457,6 +458,28 @@ pub fn build_launch_plan<'a>(
     let roots = roots.into();
     let loader = Config::new(roots.data_root);
     let config = loader.load()?;
+    let coordinating_orchestrator = !revert
+        && !task.is_subagent()
+        && matches!(task.run_phase, None | Some(RunPhase::Execute))
+        && config.agent_role() == AgentRole::Orchestrator;
+    if coordinating_orchestrator {
+        let orch = OrchestrationSettings::from_mapping(&config.orchestration);
+        if orch.subagents.max_depth == 0 {
+            return Err(KanbanError::Invalid(
+                "Orchestrator needs to delegate. Set orchestration.subagents.max_depth to at least 1"
+                    .into(),
+            ));
+        }
+        let max_children = orch
+            .subagents
+            .max_children
+            .unwrap_or(orch.spawn.max_children);
+        if max_children < 2 {
+            return Err(KanbanError::Invalid(format!(
+                "Orchestrator has {max_children} child slots. Set orchestration.subagents.max_children to at least 2 for investigation and independent review, or at least 3 if implementation is needed"
+            )));
+        }
+    }
     let heartbeat_interval_secs =
         (loader.get_threshold("session_heartbeat_timeout")? / 3).clamp(10, 600);
     let auto_launch = auto_launch_config(&config);
@@ -560,7 +583,8 @@ pub fn build_launch_plan<'a>(
         log_file: logs_dir.join(format!("{session_id}.log")),
         transcript_file,
         session_id: session_id.to_string(),
-        auto_complete_on_exit: auto_launch.auto_complete_on_exit,
+        // A child can finish after the orchestrator declares a wait but before the wrapper exits.
+        auto_complete_on_exit: auto_launch.auto_complete_on_exit && !coordinating_orchestrator,
         heartbeat_interval_secs,
         resolve_agent,
         resumed_backend_session: resume.map(|(_, backend_id)| backend_id),
