@@ -20,8 +20,8 @@ pub use backends::{
     parse_pi_builtin_catalog, parse_pi_models_json, parse_pi_models_store, pi_builtin_data_dir,
     promptmax_pending, recent_models, record_recent_model, resolve_bot_launch_settings,
     resolve_launch_settings, resolve_opencode_agent, resolve_promptmax_launch_settings,
-    resolve_task_launch_settings, sort_efforts, sort_opencode_models, upcoming_run_plan,
-    warm_backend_catalog, warm_opencode_catalog,
+    resolve_task_launch_settings, sort_efforts, sort_opencode_models, stored_backend_models,
+    upcoming_run_plan, warm_backend_catalog, warm_opencode_catalog,
 };
 pub use launcher::KanbanLauncher;
 pub use prompt::{build_agent_prompt, build_resume_prompt};

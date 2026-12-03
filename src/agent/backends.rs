@@ -8,6 +8,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use serde_yaml_ng::{Mapping, Value};
+use sha2::{Digest, Sha256};
 
 use crate::agent::prompt::{build_agent_prompt, build_resume_prompt};
 use crate::core::config::{
@@ -979,10 +980,40 @@ pub fn backend_catalog(backend: &str, command: &str) -> Option<Arc<BackendCatalo
         .filter(|catalog| !catalog.models.is_empty())
         .map(Arc::new);
 
+    if let Some(catalog) = &fetched
+        && let Some(path) = catalog_cache_path(backend, command)
+        && let Some(parent) = path.parent()
+        && fs::create_dir_all(parent).is_ok()
+        && let Ok(text) = serde_json::to_string(&catalog.models)
+    {
+        let _ = atomic_write_text(&path, &text);
+    }
+
     if let Ok(mut values) = cache.lock() {
         values.insert(key, fetched.clone());
     }
     fetched
+}
+
+fn catalog_cache_path(backend: &str, command: &str) -> Option<PathBuf> {
+    let digest = Sha256::digest(catalog_cache_key(backend, command).as_bytes());
+    Some(
+        crate::core::project::store_root()
+            .ok()?
+            .join("backend-catalogs")
+            .join(format!("{digest:x}.json")),
+    )
+}
+
+/// Read a warmed catalog for CLI validation without running a backend.
+pub fn stored_backend_models(backend: &str, command: &str) -> Option<Vec<String>> {
+    cached_backend_catalog(backend, command)
+        .map(|catalog| catalog.models.clone())
+        .or_else(|| {
+            let text = fs::read_to_string(catalog_cache_path(backend, command)?).ok()?;
+            let models: Vec<String> = serde_json::from_str(&text).ok()?;
+            (!models.is_empty()).then_some(models)
+        })
 }
 
 fn fetch_backend_catalog(backend: &str, command: &str) -> Option<BackendCatalog> {

@@ -16,7 +16,7 @@
 
 use std::fs;
 
-use crate::agent::{backend_config, cached_backend_catalog, resolve_backend_name};
+use crate::agent::{backend_config, resolve_backend_name, stored_backend_models};
 use crate::core::config::{AgentRole, OrchestrationSettings, SpawnHelperModel};
 use crate::core::error::{KanbanError, Result};
 use crate::core::models::{
@@ -243,8 +243,8 @@ impl Operations {
                     )));
                 }
                 let command = backend_config(&board, &backend)?.command;
-                if let Some(catalog) = cached_backend_catalog(&backend, &command)
-                    && !catalog.models.iter().any(|known| known == model)
+                if let Some(models) = stored_backend_models(&backend, &command)
+                    && !models.iter().any(|known| known == model)
                 {
                     eprintln!(
                         "warning: model '{model}' is absent from the cached {backend} catalog"
