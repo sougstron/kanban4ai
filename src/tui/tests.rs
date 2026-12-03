@@ -10213,6 +10213,23 @@ fn scan_counts_includes_open_questions_from_any_column() {
 }
 
 #[test]
+fn scan_counts_excludes_subagent_tasks() {
+    let root = tempfile::tempdir().expect("root");
+    write_task_file(root.path(), "done", "TASK-001");
+    let done = root.path().join(".kanban/tasks/done");
+    std::fs::write(
+        done.join("TASK-001-1.md"),
+        "---\nid: TASK-001-1\ntitle: TASK-001-1\nstatus: done\nhas_questions: true\n---\n",
+    )
+    .expect("subagent task");
+
+    let counts = super::projects::scan_counts(root.path());
+    assert_eq!(counts.done, 1);
+    assert_eq!(counts.total_tasks(), 1);
+    assert_eq!(counts.questions, 0);
+}
+
+#[test]
 fn project_row_shows_yellow_question_mark_when_any_task_has_a_question() {
     let work = std::path::PathBuf::from("/tmp/k4ai-status-ask");
     let cwd = std::path::PathBuf::from("/tmp/k4ai-status-ask-cwd");

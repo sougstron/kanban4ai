@@ -22,7 +22,7 @@ use crate::core::config::Config;
 use crate::core::models::{RunPhase, Session};
 use crate::core::project::{Project, ProjectStore, default_name};
 use crate::core::session::SessionManager;
-use crate::core::storage::{Fingerprint, Storage, split_task_file, stat_ns};
+use crate::core::storage::{Fingerprint, Storage, is_subagent_id, split_task_file, stat_ns};
 use crate::core::timefmt;
 
 use super::app::{App, HitAction, Hitbox, UiAction};
@@ -693,6 +693,10 @@ fn scan_task_dir(dir: &Path) -> DirScan {
         let name = entry.file_name();
         let name = name.to_string_lossy();
         if !name.starts_with("TASK-") || !name.ends_with(".md") {
+            continue;
+        }
+        // Subagent tasks (`TASK-001-1.md`) are not project tasks; keep them out of every count.
+        if name.strip_suffix(".md").is_some_and(is_subagent_id) {
             continue;
         }
         acc.files += 1;
