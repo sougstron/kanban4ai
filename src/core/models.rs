@@ -492,6 +492,11 @@ pub struct Task {
         skip_serializing_if = "Option::is_none"
     )]
     pub restart_at: Option<NaiveDateTime>,
+    /// The pending `restart_at` answers a spent provider quota, not a crash:
+    /// when it comes due the crash-restart budget is not charged. Omitted while
+    /// false.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub quota_restart: bool,
     /// One-shot scheduled launch time (naive local, hour/minute resolution).
     /// While the task sits in To Do past this moment the timer pump hands it
     /// to the queue and clears the field; re-scheduling means editing it
@@ -711,6 +716,7 @@ impl Task {
             run_failure: None,
             crash_restarts: 0,
             restart_at: None,
+            quota_restart: false,
             launch_at: None,
             review_rounds: 0,
             designed: false,
@@ -769,6 +775,7 @@ impl Task {
         self.auto_resumes = 0;
         self.crash_restarts = 0;
         self.restart_at = None;
+        self.quota_restart = false;
     }
 
     /// Clear every automatic-relaunch counter after a human restarts the work

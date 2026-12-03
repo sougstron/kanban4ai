@@ -751,6 +751,7 @@ fn local_fields(entity: &str, global: bool) -> &'static [&'static str] {
             "run_phase",
             "crash_restarts",
             "restart_at",
+            "quota_restart",
             "auto_resumes",
             "queued_at",
             "conflict_held",
