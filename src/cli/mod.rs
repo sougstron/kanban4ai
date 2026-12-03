@@ -2512,9 +2512,14 @@ fn dispatch(cli: Cli) -> Result<ExitCode> {
                     .load_task(&task_id)?
                     .is_some_and(|task| task.is_subagent()) =>
             {
+                let reason = ops
+                    .storage
+                    .load_task(&task_id)?
+                    .and_then(|task| task.sub_reason)
+                    .unwrap_or_else(|| "no reason recorded".into());
                 eprintln!(
-                    "Session {session} for subagent {task_id} ended without sub done; \
-                     subagent failed (see its thread); session marked crashed"
+                    "{}",
+                    exhausted_subagent_message(&session, &task_id, &reason)
                 );
                 return Ok(ExitCode::FAILURE);
             }
@@ -2600,6 +2605,15 @@ fn format_stream(
 /// parent waits on its subagents with no daemon to pump them.
 const SUBAGENT_PUMP_SECS: u64 = 60;
 
+/// The exit line for a subagent whose relaunch budget ran out: the failure
+/// reason the subagent recorded, not a guess.
+fn exhausted_subagent_message(session_id: &str, task_id: &str, reason: &str) -> String {
+    format!(
+        "Session {session_id} for subagent {task_id} failed: {reason} (see its thread); \
+         session marked crashed"
+    )
+}
+
 /// A crashed subagent's pending restart, if `session_id` still owns it.
 fn pending_subagent_restart(
     ops: &Operations,
@@ -2634,12 +2648,12 @@ fn pump_subagents_with_monitors(ops: &Operations) {
             .filter_map(|task| Some((task.id, task.session?)))
             .collect()
     };
-    let before = pending(ops);
     let _ = ops.pump_subagents();
+    // Every pending restart, not only the ones this pump scheduled: a restart
+    // whose monitor is gone (or whose stop is retried) must still be pumped.
+    // A duplicate monitor is harmless, since each pump re-checks under lock.
     for (task_id, session_id) in pending(ops) {
-        if !before.iter().any(|(id, _)| *id == task_id) {
-            let _ = spawn_subagent_restart_monitor(ops, &task_id, &session_id);
-        }
+        let _ = spawn_subagent_restart_monitor(ops, &task_id, &session_id);
     }
 }
 
@@ -2999,4 +3013,20 @@ fn stats_command(project: Option<&str>, compact: bool) -> Result<ExitCode> {
         }
     }
     Ok(ExitCode::SUCCESS)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::exhausted_subagent_message;
+
+    #[test]
+    fn exhausted_subagent_names_its_recorded_reason() {
+        let message = exhausted_subagent_message(
+            "ses-1",
+            "TASK-9",
+            "backend run completed without sub done; crash-restart budget spent",
+        );
+        assert!(message.contains("failed: backend run completed without sub done"));
+        assert!(!message.contains("ended without sub done"));
+    }
 }

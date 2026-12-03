@@ -656,6 +656,7 @@ fn stall_watchdog_fails_a_silent_subagent() {
 #[test]
 fn empty_omo_reply_fails_the_subagent_and_wakes_parent() {
     let (dir, ops, recorder) = common::ops_with_recorder(true);
+    orchestration(&ops, "subagents", "crash_restarts: 0");
     let parent = parent(&ops);
     let mut child = spawn(&ops, &parent, "Empty Omo reply");
     child.agent_backend = Some("omo".into());
@@ -682,6 +683,88 @@ fn empty_omo_reply_fails_the_subagent_and_wakes_parent() {
             .contains("completed")
     );
     assert_eq!(launches(&recorder, &parent.id), before + 1);
+}
+
+/// Write a completed backend transcript for the subagent's current session.
+fn complete_transcript(dir: &Path, child: &Task) {
+    let transcript = dir.join(".kanban/logs").join(format!(
+        "{}.transcript.jsonl",
+        child.session.as_deref().unwrap()
+    ));
+    fs::write(
+        transcript,
+        r#"{"type":"message_end","message":{"role":"assistant","content":[]}}
+{"type":"compaction_end"}
+"#,
+    )
+    .unwrap();
+}
+
+#[test]
+fn backend_complete_without_sub_done_relaunches_while_budget_lasts() {
+    let (dir, ops, recorder) = common::ops_with_recorder(true);
+    let parent = parent(&ops);
+    let mut child = spawn(&ops, &parent, "Quits early");
+    child.agent_backend = Some("omo".into());
+    ops.storage.save_task(&child).unwrap();
+    complete_transcript(dir.path(), &child);
+
+    ops.pump_subagents().unwrap();
+    let scheduled = load(&ops, &child.id);
+    assert_eq!(scheduled.sub_state, Some(SubState::Running));
+    assert!(scheduled.restart_at.is_some());
+    assert_eq!(launches(&recorder, &child.id), 1);
+
+    restart_now(&ops, &child.id);
+    ops.pump_subagents().unwrap();
+    assert_eq!(launches(&recorder, &child.id), 2);
+    assert_eq!(load(&ops, &child.id).crash_restarts, 1);
+}
+
+/// A crashed session whose process cannot be confirmed stopped: its pid
+/// record names a process whose start identity does not match, so the stop
+/// is refused while the process keeps running.
+#[cfg(target_os = "linux")]
+#[test]
+fn unconfirmed_stop_never_relaunches_and_fails_after_the_cap() {
+    let (dir, ops, recorder) = common::ops_with_recorder(true);
+    let parent = parent(&ops);
+    let child = spawn(&ops, &parent, "Unstoppable");
+    let first = child.session.clone().unwrap();
+    let mut process = record_background_process(&ops, &first);
+    fs::write(
+        ops.storage.logs_dir.join(format!("{first}.pid")),
+        format!("{} 0", process.id()),
+    )
+    .unwrap();
+    let timeout = ops
+        .config
+        .get_threshold("session_heartbeat_timeout")
+        .unwrap();
+    age_heartbeat(dir.path(), &first, 2 * timeout);
+    ops.pump_subagents().unwrap();
+    assert!(load(&ops, &child.id).restart_at.is_some());
+
+    restart_now(&ops, &child.id);
+    ops.pump_subagents().unwrap();
+    let mut retrying = load(&ops, &child.id);
+    assert_eq!(retrying.sub_state, Some(SubState::Running));
+    assert_eq!(launches(&recorder, &child.id), 1);
+
+    retrying.restart_at = Some(kanban4ai::core::timefmt::now() - chrono::Duration::seconds(61));
+    ops.storage.save_task(&retrying).unwrap();
+    ops.pump_subagents().unwrap();
+    let failed = load(&ops, &child.id);
+    assert_eq!(failed.sub_state, Some(SubState::Failed));
+    assert!(
+        failed
+            .sub_reason
+            .unwrap()
+            .contains("could not confirm crashed process stopped")
+    );
+    assert_eq!(launches(&recorder, &child.id), 1);
+    let _ = process.kill();
+    let _ = process.wait();
 }
 
 #[test]

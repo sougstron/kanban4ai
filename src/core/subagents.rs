@@ -74,6 +74,9 @@ const STALE_HEARTBEAT_MARGIN_SECS: i64 = 60;
 /// fails it so the parent is not blocked for hours.
 const MAX_SUBAGENT_RESTART_WAIT_SECS: i64 = 30 * 60;
 
+/// Maximum time after a restart is due to confirm the old process stopped.
+const UNCONFIRMED_STOP_TIMEOUT_SECS: i64 = 60;
+
 /// `text` cut to `budget` characters, saying so when it was cut.
 fn cap_chars(text: &str, budget: usize) -> String {
     if text.chars().count() <= budget {
@@ -630,32 +633,47 @@ impl Operations {
     }
 
     /// Stop the process of a crashed subagent session that is about to be
-    /// replaced. A process that already exited is fine; one that cannot be
-    /// confirmed stopped is noted on the subagent's thread.
-    fn stop_crashed_session(&self, task_id: &str, session_id: &str) {
+    /// replaced. Returns `true` only when the process is confirmed gone: a
+    /// process that already exited counts, while a kill or stop that failed
+    /// or was refused is noted on the subagent's thread and returns `false`.
+    fn stop_crashed_session(&self, task_id: &str, session_id: &str) -> bool {
         let sessions = self.session_manager();
         if sessions.is_session_active(session_id) {
             let _ = sessions.crash_session(session_id);
         }
         if crate::agent::session_exists(session_id) {
-            if let Err(err) = crate::agent::kill_session(session_id) {
+            return match crate::agent::kill_session(session_id) {
+                Ok(true) => true,
+                Ok(false) => {
+                    self.post_queue_note(
+                        task_id,
+                        &format!(
+                            "⚠ stop of crashed session {session_id} not confirmed: tmux kill-session failed"
+                        ),
+                    );
+                    false
+                }
+                Err(err) => {
+                    self.post_queue_note(
+                        task_id,
+                        &format!("⚠ stop of crashed session {session_id} failed: {err}"),
+                    );
+                    false
+                }
+            };
+        }
+        if !self.background_process_alive(session_id) {
+            return true;
+        }
+        match crate::agent::stop_for_handoff(&self.storage.project_path, session_id, || Ok(())) {
+            Ok(()) => true,
+            Err(err) => {
                 self.post_queue_note(
                     task_id,
                     &format!("⚠ stop of crashed session {session_id} failed: {err}"),
                 );
+                false
             }
-            return;
-        }
-        if !self.background_process_alive(session_id) {
-            return;
-        }
-        if let Err(err) =
-            crate::agent::stop_for_handoff(&self.storage.project_path, session_id, || Ok(()))
-        {
-            self.post_queue_note(
-                task_id,
-                &format!("⚠ stop of crashed session {session_id} failed: {err}"),
-            );
         }
     }
 
@@ -1125,7 +1143,24 @@ impl Operations {
                         // prove the process is gone: stop it before the
                         // relaunch so two agents never share the worktree.
                         if let Some(old) = current.session.as_deref() {
-                            self.stop_crashed_session(&current.id, old);
+                            if !self.stop_crashed_session(&current.id, old) {
+                                // Keep `restart_at`: the next pump retries the
+                                // stop. Past the cap, fail rather than relaunch
+                                // beside a process that may still be alive.
+                                if current.restart_at.is_some_and(|due| {
+                                    now - due
+                                        < chrono::Duration::seconds(UNCONFIRMED_STOP_TIMEOUT_SECS)
+                                }) {
+                                    continue;
+                                }
+                                drop(_guard);
+                                self.fail_subagent_for_session(
+                                    &task.id,
+                                    old,
+                                    "could not confirm crashed process stopped",
+                                )?;
+                                continue;
+                            }
                         }
                         current.crash_restarts = current.crash_restarts.saturating_add(1);
                         current.restart_at = None;
@@ -1171,9 +1206,12 @@ impl Operations {
                         crate::core::telemetry::transcript_watchdog(&transcript, backend);
                     match transcript_state {
                         crate::core::telemetry::TranscriptState::Complete => {
-                            self.fail_subagent_for_session(
+                            // Same as a clean exit without `sub done`: relaunch
+                            // while the crash-restart budget lasts, else fail.
+                            self.schedule_subagent_restart_for_session(
                                 &task.id,
-                                &session.id,
+                                Some(&session.id),
+                                None,
                                 "backend run completed without sub done",
                             )?;
                             continue;

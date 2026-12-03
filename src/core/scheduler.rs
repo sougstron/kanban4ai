@@ -585,18 +585,25 @@ impl Operations {
                 stats::Phase::Queued,
                 &stats::Tags::default(),
             );
-            task.crash_restarts = task.crash_restarts.saturating_add(1);
+            // A quota restart is the provider's doing, not the agent's: it
+            // leaves the crash-restart budget untouched.
+            let quota = std::mem::take(&mut task.quota_restart);
+            if !quota {
+                task.crash_restarts = task.crash_restarts.saturating_add(1);
+            }
             task.restart_at = None;
             task.run_phase = Some(RunPhase::Queued);
             task.updated_at = now;
             self.storage.save_task(&task)?;
-            self.post_queue_note(
-                &task.id,
-                &format!(
+            let note = if quota {
+                "↻ quota restart handed to the queue".to_string()
+            } else {
+                format!(
                     "↻ crash-restart {} handed to the queue",
                     task.crash_restarts
-                ),
-            );
+                )
+            };
+            self.post_queue_note(&task.id, &note);
             due.push(task.id);
         }
         Ok(due)
@@ -637,22 +644,33 @@ impl Operations {
     /// the task crashed. Every failure alerts the desktop
     /// (`notifications.crash`); a spent schedule also notifies as stranded.
     pub(crate) fn schedule_crash_restart(&self, task_id: &str, cause: &str) -> Result<bool> {
-        self.schedule_crash_restart_at(task_id, None, cause)
+        self.schedule_restart(task_id, None, false, cause)
     }
 
-    /// [`Self::schedule_crash_restart`] with an explicit deadline: the moment
-    /// the crash itself named, which is the provider's usage window rolling
-    /// over. A blind backoff step would only 429 again before then, and one
-    /// far shorter than the window would burn the whole retry budget doing it.
-    /// The deadline still costs a budget step, so a backend that keeps failing
-    /// cannot retry forever. It is floored at a minute out (a reset already
-    /// past is clock skew, not an instant retry) and ignored beyond
-    /// [`MAX_CRASH_RESTART_DELAY_HOURS`], where a nonsense timestamp would
-    /// otherwise park the task for days.
-    pub(crate) fn schedule_crash_restart_at(
+    /// Schedule a restart after the provider's plan quota or rate limit was
+    /// spent. Restart at `deadline` (the reset the error named), or after the
+    /// crash backoff when the reset is unknown or free quota retries are spent.
+    pub(crate) fn schedule_quota_restart(
         &self,
         task_id: &str,
         deadline: Option<NaiveDateTime>,
+        cause: &str,
+    ) -> Result<bool> {
+        self.schedule_restart(task_id, deadline, true, cause)
+    }
+
+    /// Shared body of [`Self::schedule_crash_restart`] and
+    /// [`Self::schedule_quota_restart`]. A `deadline` is the moment the error
+    /// itself named, the provider's usage window rolling over. A blind backoff
+    /// step would only fail again before then. It is floored at a minute out (a
+    /// reset already past is clock skew, not an instant retry) and ignored beyond
+    /// [`MAX_CRASH_RESTART_DELAY_HOURS`], where a nonsense timestamp would
+    /// otherwise park the task for days.
+    fn schedule_restart(
+        &self,
+        task_id: &str,
+        deadline: Option<NaiveDateTime>,
+        quota: bool,
         cause: &str,
     ) -> Result<bool> {
         if self
@@ -679,7 +697,7 @@ impl Operations {
         // absorb. When the node has a role roster with another candidate,
         // move to it and re-queue now instead of parking the task until the
         // quota window rolls over.
-        if deadline.is_some() && self.advance_role_roster(task_id, cause)? {
+        if quota && self.advance_role_roster(task_id, cause)? {
             return Ok(true);
         }
         let _guard = self.storage.lock()?;
@@ -697,9 +715,14 @@ impl Operations {
         if task.restart_at.is_some() {
             return Ok(false);
         }
+        const MAX_FREE_QUOTA_RESTARTS: u32 = 3;
+        let now = timefmt::now();
+        let deadline = deadline.and_then(|at| usable_deadline(at, now));
+        let free_quota =
+            quota && deadline.is_some() && task.quota_restarts < MAX_FREE_QUOTA_RESTARTS;
         let delays = &orch.auto_restart_delays_minutes;
         let idx = task.crash_restarts as usize;
-        if idx >= delays.len() {
+        if !free_quota && idx >= delays.len() {
             if let Ok(notifier) = self.notifier() {
                 notifier.stranded(
                     &task.id,
@@ -713,14 +736,27 @@ impl Operations {
             }
             return Ok(false);
         }
-        let minutes = delays[idx];
-        let now = timefmt::now();
-        let Some(backoff_at) = now.checked_add_signed(chrono::Duration::minutes(minutes)) else {
-            return Ok(false);
+        let (restart_at, reason) = if free_quota {
+            (
+                deadline.expect("free quota requires a deadline"),
+                "provider quota resets then".to_string(),
+            )
+        } else {
+            let minutes = delays[idx];
+            let Some(backoff_at) = now.checked_add_signed(chrono::Duration::minutes(minutes))
+            else {
+                return Ok(false);
+            };
+            // A known reset still gates a charged retry, avoiding a premature launch.
+            (
+                deadline.map_or(backoff_at, |at| at.max(backoff_at)),
+                format!("backoff {minutes} min"),
+            )
         };
-        let (restart_at, reason) = match deadline.and_then(|at| usable_deadline(at, now)) {
-            Some(at) => (at, "provider quota resets then".to_string()),
-            None => (backoff_at, format!("backoff {minutes} min")),
+        let attempt = if free_quota {
+            "quota, no attempt used".to_string()
+        } else {
+            format!("attempt {}/{}", idx + 1, delays.len())
         };
         stats::record_enter(
             &self.storage.project_path,
@@ -729,26 +765,26 @@ impl Operations {
             &stats::Tags::default(),
         );
         task.restart_at = Some(restart_at);
+        task.quota_restart = free_quota;
+        if free_quota {
+            task.quota_restarts += 1;
+        }
         task.run_phase = Some(RunPhase::Queued);
         task.updated_at = timefmt::now();
         self.storage.save_task(&task)?;
         self.post_queue_note(
             &task.id,
             &format!(
-                "↻ crash restart scheduled at {} ({reason}, attempt {}/{})",
+                "↻ crash restart scheduled at {} ({reason}, {attempt})",
                 timefmt::format(&restart_at),
-                idx + 1,
-                delays.len()
             ),
         );
         self.notify_crash(
             &task.id,
             cause,
             &format!(
-                "Retry scheduled at {} ({reason}, attempt {}/{}).",
+                "Retry scheduled at {} ({reason}, {attempt}).",
                 timefmt::format(&restart_at),
-                idx + 1,
-                delays.len()
             ),
         );
         Ok(true)
