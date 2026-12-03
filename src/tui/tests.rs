@@ -15135,8 +15135,10 @@ fn parent_detail_lists_subagents_and_controls_them_through_operations() {
     // Tab reaches the section; arrows pick a row; Enter opens its thread.
     app.handle_key(key(KeyCode::Tab)).unwrap();
     assert_eq!(app.detail.as_ref().unwrap().focus, DetailFocus::Subagents);
-    app.handle_key(key(KeyCode::Down)).unwrap();
+    // A fresh open starts on the last (most recent) subagent.
+    assert_eq!(app.detail.as_ref().unwrap().subagent_selected, 2);
     insta::assert_snapshot!("subagents_detail_focused", render_at(&mut app, 120, 30));
+    app.handle_key(key(KeyCode::Up)).unwrap();
     app.handle_key(key(KeyCode::Enter)).unwrap();
     assert_eq!(app.detail.as_ref().unwrap().task_id, ids[1]);
     // Board actions on a subagent's own detail are off.

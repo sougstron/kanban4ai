@@ -5456,9 +5456,10 @@ impl App {
             provenance,
             analytics,
             thread_stamp,
+            // A fresh open starts on the newest subagent (the list is oldest-first).
             subagent_selected: preserved_subagents
                 .as_ref()
-                .map_or(0, |(selected, _)| *selected),
+                .map_or(subagent_count.saturating_sub(1), |(selected, _)| *selected),
             subagent_count,
             back_to: preserved_subagents.and_then(|(_, back_to)| back_to),
             diff,
