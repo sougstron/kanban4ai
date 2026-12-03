@@ -94,6 +94,15 @@ fn subagent_prompt_is_short_and_carries_no_board_rules() {
     assert!(prompt.contains(&parent.id));
     assert!(prompt.contains("Role: subagent"));
     assert!(prompt.contains("Workflow: investigate the assigned slice"));
+    for requirement in [
+        "decisions and reasons",
+        "risks or disputes",
+        "checks with results",
+        "paths/lines or logs",
+        "not patches or transcripts",
+    ] {
+        assert!(prompt.contains(requirement), "missing {requirement}");
+    }
     assert!(prompt.contains("foreground"));
     assert!(prompt.contains("Never ask"));
     let without_task = prompt.replace("Find the cache bug", "");
@@ -347,6 +356,17 @@ fn parent_prompt_teaches_sub_wait_not_waiting_eta() {
         );
     }
     assert!(block.contains("never run done for them"));
+    for requirement in [
+        "changed filenames in sub output",
+        "on a clean handoff do not read the full patch",
+        "findings, disputed decisions, suspicious files or failed checks",
+        "targeted grep",
+        "complete, untruncated task diff including merged work",
+        "reviewer's seed is not that baseline",
+        "severity and file:line evidence, or explicitly no findings",
+    ] {
+        assert!(block.contains(requirement), "missing {requirement}");
+    }
 }
 
 #[test]
