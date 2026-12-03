@@ -20,7 +20,7 @@ pub(super) fn run(topic: Topic) -> Result<ExitCode> {
     let commands: &[&str] = match topic {
         Topic::Agent => {
             println!(
-                r#"Executor lifecycle: read the task and its instructions, take it with your session, do the work, verify it, record useful context, and finish with done. An agent's done sends work to Review; only the user moves Review to Done. Do not use move to bypass this. Track external paths before editing them; pin a result when useful. If blocked, fail with a reason. Interactive agents can ask --wait; in silence mode decide and use suggest instead.
+                r#"Executor lifecycle: read the task and its instructions, take it with your session, do the work, verify it, record useful context, heartbeat periodically, and finish with done. An agent's done sends work to Review; only the user moves Review to Done. Do not use move to bypass this. Track external paths before editing them; pin a result when useful. If blocked, fail with a reason. Interactive agents can ask --wait; in silence mode decide and use suggest instead.
 
 Correct: kanban take TASK-1 --session "$KANBAN_SESSION" --agent
 Correct: kanban done TASK-1 --session "$KANBAN_SESSION" --agent
@@ -30,12 +30,12 @@ Designer: record a plan with context and finish with done; do not implement or m
             );
             &[
                 "show", "take", "context", "ask", "ask-form", "suggest", "track", "result",
-                "waiting", "detach", "fail", "done", "verdict",
+                "waiting", "detach", "heartbeat", "fail", "done", "verdict",
             ]
         }
         Topic::Subagent => {
             println!(
-                r#"Subagent lifecycle: the active parent executor spawns a focused child, waits, reads its output, and merges or discards the finished branch. Children work in their own checkout seeded from the parent by default, do not delegate, and finish with a non-empty summary. Parent and session default to KANBAN_TASK_ID and KANBAN_SESSION. Exit 3 from sub wait means end the reply; the board wakes the parent when children are terminal. Exit 4 means a child failed or was cancelled.
+                r#"Subagent lifecycle: the active parent executor spawns a focused child, waits, reads its output, and merges or discards the finished branch. Children do not delegate and finish with a non-empty summary. Writable children use a checkout seeded from the parent by default; readonly children use the project checkout by default. Use --from-parent for a readonly checkout seeded from the parent. Parent and session default to KANBAN_TASK_ID and KANBAN_SESSION. Exit 3 from sub wait means end the reply; the board wakes the parent when children are terminal. Exit 4 means a child failed or was cancelled.
 
 Correct: kanban sub done TASK-1-1 --session "$KANBAN_SESSION" --summary 'Changed files and checks'
 Incorrect: kanban done TASK-1-1 --agent
@@ -49,7 +49,7 @@ Incorrect: merge a child before inspecting its result.
             println!(
                 r#"Orchestrator lifecycle: define focused independent work, spawn children from the current executor session, wait, inspect each output and merge or discard its branch. Send a finished child a follow-up when needed; cancel work that must stop. Subagents do not manage other subagents. Finish the parent with done only after live children are resolved.
 
-Correct: kanban sub spawn 'Inspect tests' --description 'Report gaps' --readonly
+Correct: kanban sub spawn 'Review merged work' --description 'Report findings' --readonly --from-parent
 Correct: kanban sub wait
 Incorrect: kanban done TASK-1 --agent while children are live.
 For a board task graph use guide planner; subagents are separate child runs.

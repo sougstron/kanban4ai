@@ -30,10 +30,12 @@ fn installs_thin_skill_in_selected_locations() {
                 assert!(content.contains("kanban task"));
                 assert!(content.contains("subagent"));
                 assert!(
-                    content.ends_with(
-                        "Run `\"$KANBAN_CMD\" guide <role>` for the appropriate role.\n"
-                    )
+                    content
+                        .contains("guide agent` for executor, designer, promptmaxer, or reviewer")
                 );
+                for topic in ["subagent", "orchestrator", "planner", "controls"] {
+                    assert!(content.contains(&format!("guide {topic}")));
+                }
             }
         }
     }
