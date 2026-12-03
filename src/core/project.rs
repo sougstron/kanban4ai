@@ -586,7 +586,14 @@ fn read_project_file(path: &Path) -> Result<Option<ProjectFile>> {
 ///
 /// A regular file at the resolved path is a retired-store marker (the live
 /// store moved): fail with its note instead of creating an empty store there.
+///
+/// Unit tests never see the host store: an agent session exports its live
+/// `KANBAN_HOME`, and the default path may be a retired-store marker, so
+/// `cargo test` resolves a per-process scratch path instead.
 pub fn store_root() -> Result<PathBuf> {
+    #[cfg(test)]
+    let root = std::env::temp_dir().join(format!("kanban4ai-test-store-{}", std::process::id()));
+    #[cfg(not(test))]
     let root = resolve_store_root(
         std::env::var_os(STORE_ROOT_ENV),
         std::env::var_os(XDG_DATA_HOME_ENV),
