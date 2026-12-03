@@ -1,3 +1,17 @@
+# kanban4ai 0.8.36
+
+Notes are from the reviewed diff since 0.8.35. There were no `.changes/` logs.
+
+- **A crashed subagent is relaunched once, then failed.** Every crash route (nonzero exit, exit without `sub done`, heartbeat timeout, orphaned session, stale wrapper heartbeat) schedules a relaunch. The new keys `orchestration.subagents.crash_restarts` (default `1`) and `restart_delay_secs` (default `10`, at most 1800) set the budget, replacing the board auto-restart ladder. A pending relaunch reads as restarting. `sub wait`, `sub list` and the wait-resume monitor pump subagent restarts when no daemon runs.
+- **No two agents share a worktree.** The crashed session's tmux host or process group is stopped before a relaunch. If the stop is not confirmed, the subagent is not relaunched; it fails with "could not confirm crashed process stopped" 60 seconds after its restart deadline. The exhausted-subagent exit line prints the recorded reason, such as a declared `kanban fail`.
+- **Usage-limit errors are quota waits, not crashes.** Codex `usage_limit_reached`, `turn_rate_limit_exceeded`, "usage limit" and "at capacity" errors schedule a restart at the reset time named in the error (`retry-after-ms` or "try again at H:MM", rolling to tomorrow when already past). These restarts do not spend the crash-restart budget; after three in a row, or when the reset time is unknown, they count as crashes.
+- **Omo uses the `chatgpt-subscription` provider.** The omo model catalog comes from `omo --list-models` (falling back to its model store), a saved `openai-codex/<model>` is rewritten to `chatgpt-subscription/<model>` at omo launch, and the default omo model is `chatgpt-subscription/gpt-5.6-sol`.
+- **Project list counts ignore subagents.** Done/To Do/Review totals and the paused, question and unseen flags in the project list count only real tasks.
+- **Task detail opens on the newest subagent.** A fresh detail open selects the last subagent instead of the first.
+- Unit tests use a per-process scratch store and no longer read the host's live kanban store.
+
+Task files gain optional `quota_restart` and `quota_restarts` fields, omitted while unset and kept local to each peer (not synced). The new `orchestration.subagents` keys are unknown to 0.8.35, which rejects a `config.yaml` that contains them (`deny_unknown_fields`); update peers before saving settings with this release. No sync journal or protocol changes.
+
 # kanban4ai 0.8.35
 
 Notes are from the reviewed diff since 0.8.34. There were no `.changes/` logs.
