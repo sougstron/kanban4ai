@@ -20,6 +20,13 @@ use crate::core::telemetry;
 use crate::core::thread::ThreadManager;
 use crate::core::timefmt;
 
+/// Seconds between the launch wrapper's background heartbeats, derived from
+/// the board's `session_heartbeat_timeout` so a live process is never marked
+/// crashed while it works without calling heartbeat itself.
+pub fn heartbeat_interval_secs(heartbeat_timeout: i64) -> i64 {
+    (heartbeat_timeout / 3).clamp(10, 600)
+}
+
 /// Display liveness of a session, computed from its record and heartbeat age.
 /// Unlike `SessionStatus` this never requires mutating the session file.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

@@ -57,9 +57,18 @@ pub enum SubWait {
 }
 
 /// Grace before a running subagent whose session ended without `sub done`
-/// and without a scheduled restart is failed: covers the moment between a
-/// crash and its restart being scheduled.
+/// and without a scheduled restart is treated as crashed: covers the moment
+/// between a crash and its restart being scheduled.
 const ORPHAN_GRACE_SECS: i64 = 60;
+
+/// Missed wrapper heartbeat intervals after which a running subagent counts
+/// as crashed. Earlier than `session_heartbeat_timeout` (three intervals),
+/// which board tasks keep.
+const STALE_HEARTBEAT_INTERVALS: i64 = 2;
+
+/// Longest provider-limit reset a crashed subagent waits for; a later reset
+/// fails it so the parent is not blocked for hours.
+const MAX_SUBAGENT_RESTART_WAIT_SECS: i64 = 30 * 60;
 
 /// `text` cut to `budget` characters, saying so when it was cut.
 fn cap_chars(text: &str, budget: usize) -> String {
@@ -122,10 +131,20 @@ pub fn summary_line(task: &Task, max: usize) -> String {
 /// A subagent's state label: its sub-state, with what the parent did with
 /// the result once collected.
 pub fn state_label(task: &Task) -> String {
-    let state = task.sub_state.map_or("queued", |s| s.as_str());
+    let state = sub_state_name(task);
     match task.sub_collected {
         Some(collected) => format!("{state}/{collected}"),
         None => state.to_owned(),
+    }
+}
+
+/// A subagent's live state name: a running one whose crash restart is
+/// pending reads `restarting`, never `running`.
+pub fn sub_state_name(task: &Task) -> &'static str {
+    match task.sub_state {
+        Some(SubState::Running) if task.restart_at.is_some() => "restarting",
+        Some(state) => state.as_str(),
+        None => "queued",
     }
 }
 
@@ -897,6 +916,9 @@ impl Operations {
             .load_task(parent_id)?
             .ok_or_else(|| KanbanError::Invalid(format!("task {parent_id} not found")))?;
         self.require_current_agent_session(&parent, session_id)?;
+        // Reap crashed subagents before deciding to wait: no daemon may be
+        // pumping, and a dead child must not read as live.
+        let _ = self.pump_subagents();
         let subs = self.subagents_of(parent_id)?;
         let targets: Vec<String> = if ids.is_empty() {
             subs.iter()
@@ -1033,6 +1055,9 @@ impl Operations {
     pub fn pump_subagents(&self) -> Result<Vec<String>> {
         let settings = self.config.get_orchestration()?.subagents;
         let session_mgr = self.session_manager();
+        let stale_after = crate::core::session::heartbeat_interval_secs(
+            self.config.get_threshold("session_heartbeat_timeout")?,
+        ) * STALE_HEARTBEAT_INTERVALS;
         let now = timefmt::now();
         for task in self.list_subagents(None)? {
             if task.sub_state != Some(SubState::Running) {
@@ -1065,6 +1090,19 @@ impl Operations {
             match session {
                 Some(session) if session.status == SessionStatus::Active => {
                     if session.is_waiting() {
+                        continue;
+                    }
+                    let silent = (now - session.last_seen).num_seconds();
+                    if silent > stale_after {
+                        // The wrapper heartbeats while the process lives, so
+                        // missed beats mean the process (or its host) died.
+                        session_mgr.crash_session(&session.id)?;
+                        self.schedule_subagent_restart_for_session(
+                            &task.id,
+                            Some(&session.id),
+                            None,
+                            &format!("no heartbeat for {silent}s"),
+                        )?;
                         continue;
                     }
                     let transcript = self
@@ -1119,9 +1157,10 @@ impl Operations {
                 Some(session) => {
                     let ended = session.ended_at.unwrap_or(session.last_seen);
                     if (now - ended).num_seconds() > ORPHAN_GRACE_SECS {
-                        self.fail_subagent_for_session(
+                        self.schedule_subagent_restart_for_session(
                             &task.id,
-                            &session.id,
+                            Some(&session.id),
+                            None,
                             &format!("session {} ended without sub done", session.id),
                         )?;
                     }
@@ -1155,10 +1194,11 @@ impl Operations {
             .unwrap_or(chrono::NaiveDateTime::MIN)
     }
 
-    /// Crash restart of a subagent: the same backoff ladder as board tasks,
-    /// but the restart re-enters the parent's queue, never the board queue.
-    /// A spent (or disabled) ladder fails the subagent, which wakes the
-    /// parent.
+    /// Crash restart of a subagent: after `subagents.restart_delay_secs`
+    /// (or a provider-limit reset at most [`MAX_SUBAGENT_RESTART_WAIT_SECS`]
+    /// away) it re-enters the parent's queue, never the board queue. Once
+    /// `subagents.crash_restarts` is spent the subagent fails, which wakes
+    /// the parent.
     pub(crate) fn schedule_subagent_restart(
         &self,
         task_id: &str,
@@ -1177,7 +1217,7 @@ impl Operations {
         deadline: Option<chrono::NaiveDateTime>,
         cause: &str,
     ) -> Result<bool> {
-        let orch = self.config.get_orchestration()?;
+        let settings = self.config.get_orchestration()?.subagents;
         let spent = {
             let _guard = self.storage.lock()?;
             let Some(mut task) = self.storage.load_task(task_id)? else {
@@ -1189,15 +1229,21 @@ impl Operations {
             {
                 return Ok(false);
             }
-            let delays = &orch.auto_restart_delays_minutes;
-            let idx = task.crash_restarts as usize;
-            if !orch.auto_restart_enabled || idx >= delays.len() {
-                true
+            let now = timefmt::now();
+            let deadline = deadline.filter(|at| *at > now);
+            if task.crash_restarts >= settings.crash_restarts {
+                Some(format!("{cause}; crash-restart budget spent"))
+            } else if let Some(at) =
+                deadline.filter(|at| (*at - now).num_seconds() > MAX_SUBAGENT_RESTART_WAIT_SECS)
+            {
+                Some(format!(
+                    "{cause}; provider limit resets at {}, too late to wait",
+                    timefmt::format(&at)
+                ))
             } else {
-                let now = timefmt::now();
-                let at = deadline
-                    .filter(|at| *at > now)
-                    .unwrap_or_else(|| now + chrono::Duration::minutes(delays[idx]));
+                let at = deadline.unwrap_or_else(|| {
+                    now + chrono::Duration::seconds(settings.restart_delay_secs)
+                });
                 task.restart_at = Some(at);
                 task.updated_at = now;
                 self.storage.save_task(&task)?;
@@ -1206,22 +1252,18 @@ impl Operations {
                     &format!(
                         "↻ subagent crash ({cause}); restart at {} (attempt {}/{})",
                         timefmt::format(&at),
-                        idx + 1,
-                        delays.len()
+                        task.crash_restarts + 1,
+                        settings.crash_restarts
                     ),
                 );
-                false
+                None
             }
         };
-        if spent {
+        if let Some(reason) = spent {
             if let Some(session_id) = session_id {
-                self.fail_subagent_for_session(
-                    task_id,
-                    session_id,
-                    &format!("{cause}; crash-restart budget spent"),
-                )?;
+                self.fail_subagent_for_session(task_id, session_id, &reason)?;
             } else {
-                self.fail_subagent(task_id, &format!("{cause}; crash-restart budget spent"))?;
+                self.fail_subagent(task_id, &reason)?;
             }
             return Ok(false);
         }

@@ -480,8 +480,9 @@ pub fn build_launch_plan<'a>(
             )));
         }
     }
-    let heartbeat_interval_secs =
-        (loader.get_threshold("session_heartbeat_timeout")? / 3).clamp(10, 600);
+    let heartbeat_interval_secs = crate::core::session::heartbeat_interval_secs(
+        loader.get_threshold("session_heartbeat_timeout")?,
+    );
     let auto_launch = auto_launch_config(&config);
     let LaunchSettings {
         backend,

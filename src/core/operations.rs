@@ -2690,9 +2690,9 @@ impl Operations {
                 if task.is_subagent() {
                     let state = task.sub_state.unwrap_or(SubState::Queued);
                     return Ok(ChildState {
+                        state: crate::core::subagents::sub_state_name(&task).to_string(),
                         id: task.id,
                         title: task.title,
-                        state: state.as_str().to_string(),
                         terminal: state.is_terminal(),
                         success: state == SubState::Done,
                     });
@@ -6627,13 +6627,19 @@ impl Operations {
             return Ok(AgentExitOutcome::Closed);
         }
         if task.is_subagent() {
-            let failed = self
-                .fail_subagent_for_session(&task.id, session_id, "agent exited without sub done")?
-                .is_some();
-            return Ok(if failed {
-                AgentExitOutcome::ResumeExhausted
+            // A clean exit without `sub done` is a crash: relaunch while the
+            // crash-restart budget lasts, else fail and wake the parent.
+            session_mgr.crash_session(session_id)?;
+            let restarting = self.schedule_subagent_restart_for_session(
+                &task.id,
+                Some(session_id),
+                None,
+                "agent exited without sub done",
+            )?;
+            return Ok(if restarting {
+                AgentExitOutcome::Crashed
             } else {
-                AgentExitOutcome::Closed
+                AgentExitOutcome::ResumeExhausted
             });
         }
         if !self.auto_launch_enabled()? {

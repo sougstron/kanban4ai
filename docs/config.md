@@ -675,6 +675,8 @@ subagents:
   max_depth: 1                 # 1: a subagent cannot spawn subagents
   stall_timeout: 7200          # seconds without real transcript progress → failed
   context_budget_chars: 4000   # cap of `sub spawn --context` excerpts in the prompt
+  crash_restarts: 1            # relaunches of a crashed subagent before it fails; 0 = none
+  restart_delay_secs: 10       # seconds from a crash to its relaunch (>= 0)
 ```
 
 Subagents ignore the board queue caps (`max_running_total`,
@@ -682,6 +684,8 @@ Subagents ignore the board queue caps (`max_running_total`,
 positive. Zero `max_depth` or `max_children` disables spawning. Heartbeats
 and backend compaction events do not count as progress. An empty Omo
 assistant reply ends the run as failed if it did not call `sub done`.
+Subagent relaunch ignores `orchestration.auto_restart`; a provider-limit
+reset more than 30 minutes away fails the subagent instead of waiting.
 
 `orchestration.spawn` is deprecated. Its `max_children` is the fallback
 for the child cap, and its positive `wait_*` durations drive the legacy

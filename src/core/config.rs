@@ -343,6 +343,8 @@ orchestration:
     max_depth: 1
     stall_timeout: 7200
     context_budget_chars: 4000
+    crash_restarts: 1
+    restart_delay_secs: 10
   orchestrator:
     max_subtasks: 12
     upstream_budget_chars: 4000
@@ -1197,6 +1199,11 @@ pub struct SubagentSettings {
     /// Characters of `sub spawn --context` excerpts kept in a subagent's
     /// prompt ("Context from parent"); the rest is cut.
     pub context_budget_chars: usize,
+    /// Relaunches a crashed subagent gets (nonzero exit, lost heartbeat,
+    /// exit without `sub done`) before it is failed; `0` fails at once.
+    pub crash_restarts: u32,
+    /// Seconds between a subagent crash and its relaunch.
+    pub restart_delay_secs: i64,
 }
 impl Default for SubagentSettings {
     fn default() -> Self {
@@ -1207,6 +1214,8 @@ impl Default for SubagentSettings {
             max_depth: 1,
             stall_timeout: 7200,
             context_budget_chars: 4000,
+            crash_restarts: 1,
+            restart_delay_secs: 10,
         }
     }
 }
@@ -2905,6 +2914,11 @@ impl Config {
             {
                 return Err(KanbanError::Invalid(
                     "orchestration.subagents caps and stall_timeout must be positive".into(),
+                ));
+            }
+            if settings.restart_delay_secs < 0 {
+                return Err(KanbanError::Invalid(
+                    "orchestration.subagents.restart_delay_secs must not be negative".into(),
                 ));
             }
         }
