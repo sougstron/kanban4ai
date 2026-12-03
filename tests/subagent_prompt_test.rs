@@ -325,6 +325,32 @@ fn context_from_parent_is_the_only_handed_over_view_and_is_capped() {
 }
 
 #[test]
+fn planner_and_orchestrator_prompts_leave_subagent_assignment_to_board() {
+    let (dir, ops, _recorder) = common::ops_with_recorder(true);
+    let mut parent = parent(&ops);
+    parent.subagent_model = Some("executor_cheap".into());
+    for role in [Role::Orchestrator, Role::Executor] {
+        let fresh = build_agent_prompt(dir.path(), &parent, "ses-parent", false, role).unwrap();
+        let resume =
+            build_resume_prompt(dir.path(), &parent, "ses-next", "ses-parent", role).unwrap();
+        for prompt in [fresh, resume] {
+            for instruction in [
+                "sub spawn --parent TASK-001 <title> --description <instructions> --readonly",
+                "Do not pass `--backend`, `--model`, or `--effort`",
+                "the board assigns the subagent model (`executor_cheap`)",
+                "Wrong: `--model same`, `--model executor_cheap`, `--model codex/same`",
+            ] {
+                assert!(
+                    prompt.contains(instruction),
+                    "missing {instruction}:\n{prompt}"
+                );
+            }
+            assert!(!prompt.to_lowercase().contains("helper model"));
+        }
+    }
+}
+
+#[test]
 fn parent_prompt_teaches_sub_wait_not_waiting_eta() {
     let (dir, ops, _recorder) = common::ops_with_recorder(true);
     let parent = parent(&ops);

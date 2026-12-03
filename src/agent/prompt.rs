@@ -667,7 +667,7 @@ fn append_promptmax_run_facts(
             "- Primary agent role: Executor (solo). The executor owns implementation, verification, and the final result; do not plan subagent delegation.\n",
         ),
         AgentRole::Orchestrator => facts.push_str(&format!(
-            "- Primary agent role: Orchestrator (execution workflow, not the separate DAG `orchestrate` phase). It must investigate first, delegate implementation and an independent review to children, then run its own final checks. Helper model: {}.\n",
+            "- Primary agent role: Orchestrator (execution workflow, not the separate DAG `orchestrate` phase). It must investigate first, delegate implementation and an independent review to children, then run its own final checks. The board assigns the subagent model ({}).\n",
             board.task_subagent_model(task).as_str()
         )),
     }
@@ -1049,8 +1049,8 @@ you write the plan; do not read the codebase widely yourself.\n",
     append_subagent_table(roots, task, prompt, false)?;
     prompt.push_str(&format!(
         "- Spawn readonly investigators with `\"$KANBAN_CMD\" sub spawn --parent {id} <title> \
---description <instructions> --readonly`. Split independent questions across children; use helper \
-model `{}`.\n\
+--description <instructions> --readonly`. Split independent questions across children.\n\
+- Do not pass `--backend`, `--model`, or `--effort`: the board assigns the subagent model (`{}`). Wrong: `--model same`, `--model executor_cheap`, `--model codex/same`.\n\
 - Wait with `\"$KANBAN_CMD\" sub wait --session {session_id}`. On exit 3, end your reply \
 immediately; the board relaunches you when all finish. On exit 0 or 4, continue.\n\
 - Read each result with `\"$KANBAN_CMD\" sub output <id>`, then `\"$KANBAN_CMD\" sub discard <id>`.\n\
@@ -1096,7 +1096,8 @@ Use kanban plan for a static graph of visible tasks.\n\
 - Children start on branches seeded from your worktree and see their description and any `--context <file>` excerpts. For follow-up on a terminal child, use `\"$KANBAN_CMD\" sub send <id> <message>`.\n\
 - If investigation is still missing, run `\"$KANBAN_CMD\" sub spawn --parent {id} <title> --description <instructions> --readonly --from-parent`.\n\
 - If implementation is still needed, run `\"$KANBAN_CMD\" sub spawn --parent {id} <title> --description <instructions> --from-parent` and merge its result before review. All implementation goes through children.\n\
-- If independent review is still needed, run `\"$KANBAN_CMD\" sub spawn --parent {id} <title> --description <instructions> --readonly --from-parent` with a separate child. Instruct it to inspect the complete, untruncated task diff including merged work against the parent task baseline (the reviewer's seed is not that baseline), and report each finding with severity and file:line evidence, or explicitly no findings. Give it the baseline and any needed context. For research-only work review the findings instead. Once collected, run your own final checks. Use helper model `{}`.\n\
+- If independent review is still needed, run `\"$KANBAN_CMD\" sub spawn --parent {id} <title> --description <instructions> --readonly --from-parent` with a separate child. Instruct it to inspect the complete, untruncated task diff including merged work against the parent task baseline (the reviewer's seed is not that baseline), and report each finding with severity and file:line evidence, or explicitly no findings. Give it the baseline and any needed context. For research-only work review the findings instead. Once collected, run your own final checks.\n\
+- Do not pass `--backend`, `--model`, or `--effort`: the board assigns the subagent model (`{}`). Wrong: `--model same`, `--model executor_cheap`, `--model codex/same`.\n\
 Never put waiting --eta on subagents, never redo their work, never run done for them. Your own done is refused while they are live.\n",
                 board.task_subagent_model(task).as_str()
             ));
