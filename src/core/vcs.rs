@@ -223,9 +223,10 @@ fn run<S: AsRef<OsStr>>(dir: &Path, args: &[S], index: Option<&Path>) -> Result<
     Ok(cmd.output()?)
 }
 
+const BOARD_DATA: &str = ":(exclude).kanban";
+
 /// Detect dirty project files and isolated commits beyond the task's base.
-pub(crate) fn has_project_changes(dir: &Path, commits: Option<(&str, &str)>) -> bool {
-    const BOARD_DATA: &str = ":(exclude).kanban";
+pub(crate) fn has_project_changes(dir: &Path, base: &str) -> bool {
     run(
         dir,
         &[
@@ -241,25 +242,28 @@ pub(crate) fn has_project_changes(dir: &Path, commits: Option<(&str, &str)>) -> 
         None,
     )
     .is_ok_and(|out| out.status.success() && !out.stdout.is_empty())
-        || commits.is_some_and(|(base, tip)| {
-            run(
-                dir,
-                &[
-                    "diff",
-                    "--quiet",
-                    "--no-ext-diff",
-                    "--no-textconv",
-                    "--ignore-submodules=none",
-                    base,
-                    tip,
-                    "--",
-                    ".",
-                    BOARD_DATA,
-                ],
-                None,
-            )
-            .is_ok_and(|out| out.status.code() == Some(1))
-        })
+        || project_commits_differ(dir, base, "HEAD")
+}
+
+pub(crate) fn project_commits_differ(dir: &Path, base: &str, tip: &str) -> bool {
+    base != tip
+        && run(
+            dir,
+            &[
+                "diff",
+                "--quiet",
+                "--no-ext-diff",
+                "--no-textconv",
+                "--ignore-submodules=none",
+                base,
+                tip,
+                "--",
+                ".",
+                BOARD_DATA,
+            ],
+            None,
+        )
+        .is_ok_and(|out| out.status.code() == Some(1))
 }
 
 /// Keep full object names for binary changes and raw metadata for changes

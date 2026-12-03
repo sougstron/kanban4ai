@@ -746,11 +746,18 @@ impl Operations {
         let repo = vcs::detect(self.work_path()).ok_or_else(|| {
             KanbanError::Invalid("the work folder is not a git repository".into())
         })?;
+        let parent_repo = vcs::detect(&parent_wt).ok_or_else(|| {
+            KanbanError::Invalid("the parent's worktree is not a git repository".into())
+        })?;
         self.commit_subagent_work(&sub, "work at merge");
         repo.commit_all(
             &parent_wt,
             &format!("kanban: {parent_id} work before merging subagent {task_id}"),
         )?;
+        let before = parent_repo.head_oid()?;
+        let child_tip = repo
+            .read_ref(&format!("refs/heads/{branch}"))?
+            .ok_or_else(|| KanbanError::Invalid(format!("subagent branch {branch} not found")))?;
         let conflicts = repo.merge_branch_into_worktree(
             &parent_wt,
             &branch,
@@ -765,10 +772,21 @@ impl Operations {
             self.post_queue_note(task_id, &format!("⇩ {message}"));
             return Err(KanbanError::Invalid(message));
         }
-        let problems = self.clear_task_worktree(&mut sub, true);
+        let after = parent_repo.head_oid()?;
+        // A conflict resolved and committed in the worktree can leave this merge up to date.
+        let resolved_base = (before == after
+            && parent_repo.read_ref(&format!("{before}^2"))?.as_ref() == Some(&child_tip))
+        .then(|| format!("{before}^1"));
+        let before = resolved_base.as_deref().unwrap_or(before.as_str());
+        sub.sub_merged_changes |= sub.base_commit.as_deref().is_some_and(|base| {
+            vcs::project_commits_differ(&parent_wt, base, child_tip.as_str())
+                && vcs::project_commits_differ(&parent_wt, before, after.as_str())
+        });
         sub.integration = crate::core::models::IntegrationState::Landed;
         sub.sub_collected = Some(SubCollected::Merged);
         sub.updated_at = timefmt::now();
+        self.storage.save_task(&sub)?;
+        let problems = self.clear_task_worktree(&mut sub, true);
         self.storage.save_task(&sub)?;
         let message = format!("merged {branch} into {parent_id}'s worktree");
         self.post_queue_note(task_id, &format!("⇩ {message}"));
@@ -795,6 +813,7 @@ impl Operations {
             return Err(KanbanError::Invalid(problems.join("; ")));
         }
         sub.sub_collected = Some(SubCollected::Discarded);
+        sub.sub_merged_changes = false;
         sub.updated_at = timefmt::now();
         self.storage.save_task(&sub)?;
         self.post_queue_note(task_id, "🧹 discarded — worktree and branch removed");
@@ -829,6 +848,7 @@ impl Operations {
             sub.sub_reason = None;
             sub.sub_summary = None;
             sub.sub_collected = None;
+            sub.sub_merged_changes = false;
             sub.completed_at = None;
             sub.status = TaskStatus::InProgress;
             sub.integration = crate::core::models::IntegrationState::None;

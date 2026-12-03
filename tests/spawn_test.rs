@@ -256,6 +256,70 @@ fn orchestrator_done_requires_a_successful_child_run() {
 }
 
 #[test]
+fn orchestrator_must_use_done_instead_of_agent_move_to_review() {
+    let (_dir, ops, _) = common::ops_with_recorder(false);
+    let parent = parent(&ops);
+    let mut cfg = ops.config.load_raw().unwrap();
+    cfg.rules
+        .insert("user_only_review_to_done".into(), false.into());
+    ops.config.save(&cfg).unwrap();
+    assert!(
+        ops.move_task(&parent.id, "review", true)
+            .unwrap_err()
+            .to_string()
+            .contains("orchestrator cannot move a task to Review")
+    );
+    assert_eq!(
+        ops.get_task(&parent.id).unwrap().unwrap().status,
+        TaskStatus::InProgress
+    );
+    assert_eq!(
+        ops.move_task(&parent.id, "review", false)
+            .unwrap()
+            .unwrap()
+            .status,
+        TaskStatus::Review
+    );
+}
+
+#[test]
+fn orchestrator_revert_exemption_requires_a_revert_launch() {
+    let (_dir, ops, launcher) = common::ops_with_recorder(false);
+    let parent = parent(&ops);
+    let backup_dir = ops.backup_dir(&parent.id);
+    std::fs::create_dir_all(&backup_dir).unwrap();
+    std::fs::write(backup_dir.join("old.txt"), "original").unwrap();
+    let other = ops
+        .create_task(NewTask {
+            title: "Ordinary task with a revert-like session ID".into(),
+            ..Default::default()
+        })
+        .unwrap();
+    ops.take_task(&other.id, "revert-fake", true).unwrap();
+    record_result(&ops, &other);
+    assert!(
+        ops.complete_task(&other.id, "revert-fake", true)
+            .unwrap_err()
+            .to_string()
+            .contains("requires a successful subagent")
+    );
+
+    assert!(ops.launch_revert(&parent.id, "ses-restore").unwrap());
+    assert_eq!(
+        launcher.calls(),
+        [(parent.id.clone(), "ses-restore".into(), true)]
+    );
+    record_result(&ops, &parent);
+    assert_eq!(
+        ops.complete_task(&parent.id, "ses-restore", true)
+            .unwrap()
+            .unwrap()
+            .status,
+        TaskStatus::Review
+    );
+}
+
+#[test]
 fn helper_pool_and_explicit_override() {
     for (setting, profile) in [
         (SpawnHelperModel::ExecutorMiddle, "middle"),

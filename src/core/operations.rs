@@ -1081,6 +1081,14 @@ impl Operations {
                     }
                     Role::Executor => {}
                 }
+                if target_status == TaskStatus::Review.as_str()
+                    && config.agent_role() == AgentRole::Orchestrator
+                {
+                    return Err(KanbanError::Permission(
+                        "orchestrator cannot move a task to Review; finish with kanban done"
+                            .to_string(),
+                    ));
+                }
                 if self.config.get_rule("user_only_review_to_done")? {
                     if target_status == TaskStatus::Done.as_str() {
                         return Err(KanbanError::Permission(
@@ -1786,7 +1794,9 @@ impl Operations {
 
             if is_agent {
                 let board = self.config.load()?;
-                if board.agent_role() == AgentRole::Orchestrator {
+                if board.agent_role() == AgentRole::Orchestrator
+                    && !self.is_current_revert_session(&task, session_id)
+                {
                     let mut successful = children
                         .iter()
                         .filter(|child| child.sub_state == Some(SubState::Done));
@@ -1799,6 +1809,7 @@ impl Operations {
                     let default_permission = board.default_permission();
                     let has_merged_writable = successful.any(|child| {
                         child.sub_collected == Some(SubCollected::Merged)
+                            && child.sub_merged_changes
                             && child.permission().or(default_permission.as_deref())
                                 != Some("readonly")
                     });
@@ -4212,6 +4223,18 @@ impl Operations {
         self.require_agent_session_in_status(task, session_id, TaskStatus::InProgress)
     }
 
+    fn is_current_revert_session(&self, task: &Task, session_id: &str) -> bool {
+        task.session.as_deref() == Some(session_id)
+            && self
+                .session_manager()
+                .load_session(session_id)
+                .is_some_and(|session| {
+                    session.revert
+                        && session.task_id == task.id
+                        && session.status == SessionStatus::Active
+                })
+    }
+
     fn require_agent_session_in_status(
         &self,
         task: &Task,
@@ -4845,14 +4868,18 @@ impl Operations {
     }
 
     fn has_git_project_changes(&self, task: &Task) -> bool {
-        let worktree = self.task_worktree_path(task);
-        let dir = worktree.as_deref().unwrap_or_else(|| self.work_path());
-        let tip = if worktree.is_some() {
-            Some("HEAD")
-        } else {
-            task.branch.as_deref()
+        let Some(base) = task.base_commit.as_deref() else {
+            return false;
         };
-        vcs::has_project_changes(dir, task.base_commit.as_deref().zip(tip))
+        if let Some(worktree) = self
+            .task_worktree_path(task)
+            .filter(|path| path.join(".git").is_file())
+        {
+            return vcs::has_project_changes(&worktree, base);
+        }
+        task.branch
+            .as_deref()
+            .is_some_and(|branch| vcs::project_commits_differ(self.work_path(), base, branch))
     }
 
     /// Where a task's agent-side processes run: its worktree when isolated,
@@ -5774,19 +5801,23 @@ impl Operations {
     /// Spawn a revert job restoring every file under the task's backup dir.
     pub fn launch_revert(&self, task_id: &str, session_id: &str) -> Result<bool> {
         SessionManager::validate_session_id(session_id)?;
-        let Some(mut task) = self.storage.load_task(task_id)? else {
-            return Ok(false);
-        };
-        if !self.task_has_backups(task_id) {
-            return Ok(false);
-        }
+        {
+            let _guard = self.storage.lock()?;
+            let Some(mut task) = self.storage.load_task(task_id)? else {
+                return Ok(false);
+            };
+            if !self.task_has_backups(task_id) {
+                return Ok(false);
+            }
 
-        task.session = Some(session_id.to_string());
-        task.status = TaskStatus::InProgress;
-        task.updated_at = timefmt::now();
-        self.storage.save_task(&task)?;
-        self.session_manager()
-            .link_named_session(task_id, session_id, &task.title)?;
+            task.session = Some(session_id.to_string());
+            task.status = TaskStatus::InProgress;
+            task.run_phase = Some(RunPhase::Execute);
+            task.updated_at = timefmt::now();
+            self.storage.save_task(&task)?;
+            self.session_manager()
+                .link_revert_session(task_id, session_id, &task.title)?;
+        }
         self.finish_launch(session_id, self.launch_agent(task_id, session_id, true))
     }
 

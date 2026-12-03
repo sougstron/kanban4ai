@@ -713,13 +713,16 @@ An Orchestrator can complete its execution phase only after its live
 children have settled and at least one direct subagent has finished
 successfully. Failed children, cancelled children, and ordinary board tasks
 do not satisfy the gate, including when a cap prevents spawning.
-If Git detects project changes, a successful writable child must also have
-been collected with `kanban sub merge`. A successful readonly child is
-enough for research on a clean checkout. The gate checks staged, unstaged,
-and untracked project changes, excluding `.kanban`, and compares isolated
-commits with the task's base. Shared checkouts can include pre-existing
-changes from other work and have no task-specific commit baseline. The
-gate cannot attribute individual files to agents.
+Agents submit Orchestrator work with `kanban done`. A session explicitly
+launched to restore task backups can finish without delegation.
+
+When Git detects project changes on an isolated task branch, a successful
+writable child must have applied project changes through `kanban sub merge`.
+The check compares commits with the task's recorded base and includes
+staged, unstaged, and untracked files in its worktree. It excludes `.kanban`.
+A successful readonly child can satisfy the gate for research without
+attributable changes. Shared checkouts have no task-specific baseline, so
+their changes are outside this check. Older collections lack merge evidence.
 
 `same` copies backend, model, and effort. Middle and cheap use the executor
 pools and their quota selection. Explicit spawn flags take precedence.

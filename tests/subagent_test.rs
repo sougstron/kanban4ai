@@ -545,9 +545,10 @@ fn git(dir: &Path, args: &[&str]) -> String {
 }
 
 #[test]
-fn readonly_child_can_complete_research_in_a_clean_git_project() {
+fn readonly_child_can_complete_research_in_a_dirty_shared_checkout() {
     let (dir, ops, _) = common::ops_with_recorder(false);
     git(dir.path(), &["init", "-q"]);
+    fs::write(dir.path().join("untracked.txt"), "unrelated work\n").unwrap();
     let parent = parent(&ops);
     let child = ops
         .sub_spawn(
@@ -564,15 +565,7 @@ fn readonly_child_can_complete_research_in_a_clean_git_project() {
     ContextManager::new(dir.path())
         .append_context(&parent.id, "Research result.", "agent", &ops.storage)
         .unwrap();
-    let dirty = dir.path().join("untracked.txt");
-    fs::write(&dirty, "work in the shared folder\n").unwrap();
-    assert!(
-        ops.complete_task(&parent.id, "ses-parent", true)
-            .unwrap_err()
-            .to_string()
-            .contains("requires a successful merged writable subagent")
-    );
-    fs::remove_file(dirty).unwrap();
+    assert!(parent.worktree.is_none());
     assert_eq!(
         ops.complete_task(&parent.id, "ses-parent", true)
             .unwrap()
@@ -604,6 +597,7 @@ fn from_parent_sees_uncommitted_work_and_merge_reaches_only_the_parent() {
     let recorder = RecordingLauncher::new();
     let ops = Operations::for_project_with_launcher(&project, Box::new(recorder.clone()));
     orchestration(&ops, "isolation", "mode: required");
+    orchestration(&ops, "subagents", "max_children: 8");
 
     let parent = parent(&ops);
     let parent = load(&ops, &parent.id);
@@ -639,14 +633,41 @@ fn from_parent_sees_uncommitted_work_and_merge_reaches_only_the_parent() {
         );
     };
     requires_writable_merge(); // untracked draft in the parent's worktree
+    git(&parent_wt, &["add", "draft.txt"]);
+    requires_writable_merge(); // staged draft
     ops.sub_merge(&reviewer.id).unwrap();
     assert!(git(&parent_wt, &["status", "--porcelain"]).is_empty());
     requires_writable_merge(); // the readonly merge committed the draft
+    let mut without_worktree = load(&ops, &parent.id);
+    let worktree = without_worktree.worktree.take();
+    ops.storage.save_task(&without_worktree).unwrap();
+    requires_writable_merge(); // the isolated branch still has the draft
+    without_worktree.worktree = worktree;
+    ops.storage.save_task(&without_worktree).unwrap();
 
     let discarded = spawn(&ops, &parent, "Discarded implementation");
     finish(&ops, &discarded.id, "Result to discard");
     ops.sub_discard(&discarded.id).unwrap();
     assert!(ops.sub_merge(&discarded.id).is_err());
+    requires_writable_merge();
+
+    let unchanged = spawn(&ops, &parent, "Writable child with no project changes");
+    let unchanged = load(&ops, &unchanged.id);
+    let unchanged_wt = ops.storage.worktrees_dir.join(unchanged.worktree.unwrap());
+    git(&unchanged_wt, &["commit", "--allow-empty", "-m", "empty"]);
+    finish(&ops, &unchanged.id, "No changes needed");
+    ops.sub_merge(&unchanged.id).unwrap();
+    assert!(!load(&ops, &unchanged.id).sub_merged_changes);
+    requires_writable_merge();
+
+    let duplicate = spawn(&ops, &parent, "Work already present in parent");
+    let duplicate = load(&ops, &duplicate.id);
+    let duplicate_wt = ops.storage.worktrees_dir.join(duplicate.worktree.unwrap());
+    fs::write(duplicate_wt.join("same.txt"), "same work\n").unwrap();
+    fs::write(parent_wt.join("same.txt"), "same work\n").unwrap();
+    finish(&ops, &duplicate.id, "Wrote same.txt");
+    ops.sub_merge(&duplicate.id).unwrap();
+    assert!(!load(&ops, &duplicate.id).sub_merged_changes);
     requires_writable_merge();
 
     let child = spawn(&ops, &parent, "Extend the draft");
@@ -686,6 +707,25 @@ fn from_parent_sees_uncommitted_work_and_merge_reaches_only_the_parent() {
     let merged = load(&ops, &child.id);
     assert!(merged.branch.is_none() && merged.worktree.is_none());
     assert_eq!(merged.integration, IntegrationState::Landed);
+    assert!(merged.sub_merged_changes);
+
+    let conflict = spawn(&ops, &parent, "Conflicting implementation");
+    let conflict = load(&ops, &conflict.id);
+    let conflict_wt = ops.storage.worktrees_dir.join(conflict.worktree.unwrap());
+    fs::write(conflict_wt.join("result.txt"), "child change\n").unwrap();
+    fs::write(parent_wt.join("result.txt"), "parent change\n").unwrap();
+    finish(&ops, &conflict.id, "Changed result.txt");
+    assert!(
+        ops.sub_merge(&conflict.id)
+            .unwrap_err()
+            .to_string()
+            .contains("merge conflict")
+    );
+    fs::write(parent_wt.join("result.txt"), "child change\n").unwrap();
+    git(&parent_wt, &["add", "result.txt"]);
+    git(&parent_wt, &["commit", "-m", "resolve child merge"]);
+    ops.sub_merge(&conflict.id).unwrap();
+    assert!(load(&ops, &conflict.id).sub_merged_changes);
     assert_eq!(
         ops.complete_task(&parent.id, "ses-parent", true)
             .unwrap()

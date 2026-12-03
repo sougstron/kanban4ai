@@ -611,6 +611,9 @@ pub struct Task {
     /// Omitted while unset.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sub_collected: Option<SubCollected>,
+    /// The child's branch applied a project delta to its parent's worktree.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub sub_merged_changes: bool,
 }
 
 fn is_zero(value: &u32) -> bool {
@@ -720,6 +723,7 @@ impl Task {
             sub_summary: None,
             sub_context: None,
             sub_collected: None,
+            sub_merged_changes: false,
         }
     }
 
@@ -769,6 +773,9 @@ impl Task {
 pub struct Session {
     pub id: String,
     pub task_id: String,
+    /// This session was explicitly launched to restore task backups.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub revert: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
     #[serde(default = "timefmt::now", with = "timefmt::serde_naive")]
@@ -828,6 +835,7 @@ impl Session {
         Session {
             id: id.into(),
             task_id: task_id.into(),
+            revert: false,
             name: None,
             started_at: now,
             status: SessionStatus::Active,
