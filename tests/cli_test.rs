@@ -2411,3 +2411,33 @@ fn edit_toggles_the_per_task_bot_opt_ins() {
         .assert()
         .failure();
 }
+
+#[test]
+fn guides_work_outside_a_board_and_include_live_help() {
+    let env = Env::new();
+    for (topic, expected) in [
+        ("agent", "Executor lifecycle"),
+        ("subagent", "subagent"),
+        ("orchestrator", "Orchestrator lifecycle"),
+        ("planner", "depends_on"),
+        ("controls", "TUI Keyboard Shortcuts"),
+    ] {
+        kanban(&env)
+            .args(["guide", topic])
+            .assert()
+            .success()
+            .stdout(predicate::str::contains(expected));
+    }
+    kanban(&env)
+        .args(["guide", "subagent"])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("--summary"))
+        .stdout(predicate::str::contains("--from-project"));
+    kanban(&env)
+        .arg("guide")
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("Executor lifecycle"));
+    kanban(&env).args(["guide", "unknown"]).assert().failure();
+}
