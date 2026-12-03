@@ -759,7 +759,11 @@ impl Operations {
 
     pub fn delete_task(&self, task_id: &str) -> Result<bool> {
         self.cascade_subagents(task_id, None)?;
-        self.storage.delete_task(task_id)
+        let deleted = self.storage.delete_task(task_id)?;
+        if deleted && let Some(repo) = vcs::detect(self.work_path()) {
+            let _ = repo.delete_local_refs(&[vcs::review_tree_ref(task_id)]);
+        }
+        Ok(deleted)
     }
 
     /// Delete a task together with its worktree, branch, thread, assets,
@@ -871,6 +875,16 @@ impl Operations {
 
         let tasks = self.storage.list_tasks(None)?;
         let iso = self.config.get_orchestration()?.isolation;
+        let task_ids: std::collections::HashSet<&str> =
+            tasks.iter().map(|task| task.id.as_str()).collect();
+        for reference in repo.refs_with_prefixes(&["refs/kanban/review-tree/".into()])? {
+            if reference
+                .strip_prefix("refs/kanban/review-tree/")
+                .is_some_and(|task_id| !task_ids.contains(task_id))
+            {
+                let _ = repo.delete_local_refs(std::slice::from_ref(&reference));
+            }
+        }
         // A task renumbered by sync keeps the worktree and branch it recorded.
         let live: std::collections::HashSet<&str> = tasks
             .iter()

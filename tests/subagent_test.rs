@@ -761,6 +761,62 @@ fn readonly_review_rerun_uses_the_retained_checkout_submission() {
     }
 }
 
+fn ref_exists(dir: &Path, reference: &str) -> bool {
+    Command::new("git")
+        .arg("-C")
+        .arg(dir)
+        .args(["show-ref", "--verify", "--quiet", reference])
+        .status()
+        .unwrap()
+        .success()
+}
+
+#[test]
+fn delete_task_removes_retained_review_tree_ref() {
+    let (_store, work, ops) = isolated_ops("mode: required");
+    let task = ops
+        .create_task(NewTask {
+            title: "Retained review".into(),
+            ..Default::default()
+        })
+        .unwrap();
+    let reference = format!("refs/kanban/review-tree/{}", task.id);
+    let head = git(work.path(), &["rev-parse", "HEAD"]);
+    git(work.path(), &["update-ref", &reference, &head]);
+    assert!(ref_exists(work.path(), &reference));
+
+    assert!(ops.delete_task(&task.id).unwrap());
+    assert!(!ref_exists(work.path(), &reference));
+}
+
+#[test]
+fn worktree_gc_removes_orphan_review_tree_refs_only() {
+    let (_store, work, ops) = isolated_ops("mode: required");
+    let live = ops
+        .create_task(NewTask {
+            title: "Live review".into(),
+            ..Default::default()
+        })
+        .unwrap();
+    let orphan = ops
+        .create_task(NewTask {
+            title: "Orphan review".into(),
+            ..Default::default()
+        })
+        .unwrap();
+    let head = git(work.path(), &["rev-parse", "HEAD"]);
+    let live_ref = format!("refs/kanban/review-tree/{}", live.id);
+    let orphan_ref = format!("refs/kanban/review-tree/{}", orphan.id);
+    git(work.path(), &["update-ref", &live_ref, &head]);
+    git(work.path(), &["update-ref", &orphan_ref, &head]);
+    ops.storage.delete_task(&orphan.id).unwrap();
+
+    ops.abandon_stalled_tasks().unwrap();
+
+    assert!(ref_exists(work.path(), &live_ref));
+    assert!(!ref_exists(work.path(), &orphan_ref));
+}
+
 #[test]
 fn from_parent_sees_uncommitted_work_and_merge_reaches_only_the_parent() {
     let (_store, work, ops) = isolated_ops("mode: required");
