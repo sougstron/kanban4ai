@@ -678,6 +678,17 @@ alias of `kanban sub spawn`.
   parent's worktree; the project changes only when the parent lands) or
   `sub discard`. `sub send` reruns a finished subagent with a follow-up;
   `sub cancel` kills it.
+- **Handoff and review.** Each child summarizes changes, decisions and reasons,
+  risks or disputes, and checks and results, citing paths/lines or logs rather
+  than patches or transcripts. The parent starts with the filenames already in
+  `sub output` (optionally per-file stats), without reading the full patch on a
+  clean handoff. After merging implementation, a separate readonly child
+  inspects the complete, untruncated task diff against the parent task baseline,
+  including merged work; its own seed already contains that work and is not the
+  baseline. The parent supplies the baseline and context. The reviewer reports
+  each finding with severity and file:line evidence, or explicitly no findings.
+  For a finding, disputed decision, suspicious file or failed check, the parent
+  uses targeted grep and reads the relevant hunk or failing log.
 - **Prompt (limited context).** A subagent's prompt stays under 2 KB without
   its task text (pinned by `tests/subagent_prompt_test.rs`): its id and
   parent, explicit `subagent` role, focused investigate/verify/report workflow,

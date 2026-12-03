@@ -303,7 +303,7 @@ KANBAN_SESSION={session_id}; use \"$KANBAN_CMD\" for kanban commands.\n",
     }
     prompt.push_str(&format!(
         "- Role: subagent (focused side work for the parent).\n\
-- Workflow: investigate the assigned slice, make only the requested changes, verify them, and report the exact files and remaining uncertainty in the summary. Do not delegate or manage other agents.\n\
+- Workflow: investigate the assigned slice, make only the requested changes, and verify them. In the summary report changes, decisions and reasons, risks or disputes, and checks with results; cite paths/lines or logs, not patches or transcripts. Do not delegate or manage other agents.\n\
 - Run every command in the foreground and wait for it, however long: your session ends with your reply and background jobs die with it.\n\
 - Never ask: nobody answers. Decide unclear points yourself and name them in the summary.\n\
 - Finish, as the final command of your reply, with:\n\
@@ -351,7 +351,7 @@ pub fn build_resume_prompt<'a>(
     if task.is_subagent() {
         let mut prompt = format!(
             "Resume subagent {id}. Role: subagent (focused side work for the parent).\n\
-Workflow: continue the assigned slice, verify it, and report exact files and uncertainty in the required summary; do not delegate.\n\
+Workflow: continue the assigned slice and verify it. Report changes, decisions and reasons, risks or disputes, and checks with results; cite paths/lines or logs, not patches or transcripts. Do not delegate.\n\
 The board session changed; earlier session ids are superseded.\n\
 KANBAN_SESSION={session_id}; KANBAN_CMD is set to the current kanban4ai executable; use \"$KANBAN_CMD\" for callbacks.\n\
 Finish, as the final command of your reply, with: \
@@ -1092,10 +1092,11 @@ Collect existing children and continue at the next incomplete step. This workflo
 Use kanban plan for a static graph of visible tasks.\n\
 - Wait for live children with `\"$KANBAN_CMD\" sub wait --session {session_id}`. On exit 3, end your reply immediately. The board relaunches you when all finish. On exit 0 or 4, continue collecting.\n\
 - Read terminal results with `\"$KANBAN_CMD\" sub output <id>`. Use `\"$KANBAN_CMD\" sub merge <id>` for useful implementation and `\"$KANBAN_CMD\" sub discard <id>` for results you only need to read. Reuse completed steps from this coordination cycle.\n\
+- Start with the changed filenames in sub output (optional per-file stats); on a clean handoff do not read the full patch. For findings, disputed decisions, suspicious files or failed checks, use targeted grep and read only the relevant hunk or failing log.\n\
 - Children start on branches seeded from your worktree and see their description and any `--context <file>` excerpts. For follow-up on a terminal child, use `\"$KANBAN_CMD\" sub send <id> <message>`.\n\
 - If investigation is still missing, run `\"$KANBAN_CMD\" sub spawn --parent {id} <title> --description <instructions> --readonly --from-parent`.\n\
 - If implementation is still needed, run `\"$KANBAN_CMD\" sub spawn --parent {id} <title> --description <instructions> --from-parent` and merge its result before review. All implementation goes through children.\n\
-- If independent review is still needed, run `\"$KANBAN_CMD\" sub spawn --parent {id} <title> --description <instructions> --readonly --from-parent` with a separate child to review the merged work or the research findings. Once collected, run your own final checks. Use helper model `{}`.\n\
+- If independent review is still needed, run `\"$KANBAN_CMD\" sub spawn --parent {id} <title> --description <instructions> --readonly --from-parent` with a separate child. Instruct it to inspect the complete, untruncated task diff including merged work against the parent task baseline (the reviewer's seed is not that baseline), and report each finding with severity and file:line evidence, or explicitly no findings. Give it the baseline and any needed context. For research-only work review the findings instead. Once collected, run your own final checks. Use helper model `{}`.\n\
 Never put waiting --eta on subagents, never redo their work, never run done for them. Your own done is refused while they are live.\n",
                 board.task_subagent_model(task).as_str()
             ));
