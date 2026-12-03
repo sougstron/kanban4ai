@@ -1063,7 +1063,7 @@ Never put waiting --eta on subagents, never redo their work, never run done for 
             let orch = OrchestrationSettings::from_mapping(&board.orchestration);
             let max_children = orch.subagents.max_children.unwrap_or(orch.spawn.max_children);
             prompt.push_str(&format!(
-                "- The child limit is {max_children} total, including collected children. Reserve a slot for independent review before spawning implementation. Two slots cover research-only work. Implementation needs at least three. If the remaining steps cannot fit, report the required increase with `\"$KANBAN_CMD\" fail {id} --session {session_id} \"Raise orchestration.subagents.max_children to <required total>\"`.\n"
+                "- The child limit is {max_children} per attempt. Count every child created during this attempt, including children you already collected. A new attempt after a Review submission starts with all slots available. Reserve a slot for independent review before spawning implementation. Two slots cover research-only work. Implementation needs at least three. If the remaining steps cannot fit, report the required increase with `\"$KANBAN_CMD\" fail {id} --session {session_id} \"Raise orchestration.subagents.max_children to <required total>\"`.\n"
             ));
         }
     }
