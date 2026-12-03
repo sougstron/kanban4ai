@@ -348,6 +348,21 @@ fn helper_pool_and_explicit_override() {
 }
 
 #[test]
+fn legacy_spawn_rejects_reserved_model() {
+    let (_dir, ops, _) = common::ops_with_recorder(false);
+    let parent = parent(&ops);
+    let mut invalid = request(&parent);
+    invalid.model = Some("executor_cheap".into());
+    assert!(
+        ops.spawn_task(invalid, "ses-parent")
+            .unwrap_err()
+            .to_string()
+            .contains("omit --backend/--model/--effort")
+    );
+    assert!(ops.subagents_of(&parent.id).unwrap().is_empty());
+}
+
+#[test]
 fn legacy_wait_records_targets_and_wakes_early_only_after_children_finish() {
     let (dir, ops, _) = common::ops_with_recorder(true);
     let parent = parent(&ops);

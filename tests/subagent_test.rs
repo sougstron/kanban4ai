@@ -58,6 +58,56 @@ fn spawn(ops: &Operations, parent: &Task, title: &str) -> Task {
     .unwrap()
 }
 
+#[test]
+fn spawn_validates_overrides_before_creating_children() {
+    let (_dir, ops, _) = common::ops_with_recorder(false);
+    orchestration(&ops, "roles", "research: [codex/gpt-5]");
+    let parent = parent(&ops);
+    for (backend, model) in [
+        (Some("codex"), Some("same")),
+        (Some("codex"), Some("executor_middle")),
+        (Some("codex"), Some("executor_cheap")),
+        (Some("codex"), Some("middle")),
+        (Some("codex"), Some("cheap")),
+        (Some("codex"), Some("research")),
+        (Some("codex"), Some("claude/haiku")),
+        (Some("unknown"), Some("gpt-5")),
+    ] {
+        let error = ops
+            .sub_spawn(
+                SubSpawnRequest {
+                    parent_id: parent.id.clone(),
+                    title: "Invalid".into(),
+                    backend: backend.map(str::to_owned),
+                    model: model.map(str::to_owned),
+                    ..Default::default()
+                },
+                "ses-parent",
+            )
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("omit --backend/--model/--effort"), "{error}");
+        assert!(error.contains("subagent model (same)"), "{error}");
+        assert!(ops.subagents_of(&parent.id).unwrap().is_empty());
+    }
+    for backend in ["opencode", "pi", "omp", "omo"] {
+        let child = ops
+            .sub_spawn(
+                SubSpawnRequest {
+                    parent_id: parent.id.clone(),
+                    title: backend.into(),
+                    backend: Some(backend.into()),
+                    model: Some("codex/gpt-5".into()),
+                    ..Default::default()
+                },
+                "ses-parent",
+            )
+            .unwrap();
+        assert_eq!(child.ai_model.as_deref(), Some("codex/gpt-5"));
+        ops.sub_cancel(&child.id, "ses-parent").unwrap();
+    }
+}
+
 fn load(ops: &Operations, id: &str) -> Task {
     ops.get_task(id).unwrap().unwrap()
 }

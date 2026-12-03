@@ -9,6 +9,7 @@ mod tmux;
 
 pub use backends::parse_opencode_agent_list;
 pub(crate) use backends::pi_agent_dir;
+pub(crate) use backends::resolve_backend_name;
 pub use backends::{
     AgentBackendConfig, AutoLaunchConfig, BackendCatalog, LaunchPlan, LaunchSettings,
     backend_catalog, backend_config, backend_has_catalog, build_launch_plan,
