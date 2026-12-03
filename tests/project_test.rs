@@ -501,6 +501,7 @@ fn write_live_session(data_root: &Path) {
             wait_exited: false,
             wait_trigger: None,
             pending_usage: None,
+            revert: false,
         })
         .unwrap();
 }
