@@ -229,7 +229,7 @@ const BOARD_DATA: &str = ":(exclude).kanban";
 pub(crate) fn has_project_changes(dir: &Path, base: &str, submitted: Option<&str>) -> bool {
     if let Some(submitted) = submitted
         && let Some(repo) = detect(dir)
-        && let Ok(current) = repo.snapshot_tree("HEAD")
+        && let Ok(current) = repo.checkout_tree()
         && let Some(changed) = project_differs(dir, submitted, current.as_str())
     {
         return changed;
@@ -254,6 +254,10 @@ pub(crate) fn has_project_changes(dir: &Path, base: &str, submitted: Option<&str
 
 pub(crate) fn project_commits_differ(dir: &Path, base: &str, tip: &str) -> bool {
     project_differs(dir, base, tip).unwrap_or(false)
+}
+
+pub(crate) fn review_tree_ref(task_id: &str) -> String {
+    format!("refs/kanban/review-tree/{task_id}")
 }
 
 fn project_differs(dir: &Path, base: &str, tip: &str) -> Option<bool> {
@@ -849,9 +853,29 @@ impl GitRepo {
             fs::write(tmp.path(), b"")?;
             require(run(&self.root, &["read-tree", parent], index)?, "read-tree")?;
         }
-        require(run(&self.root, &["add", "-A"], index)?, "add -A")?;
-        let out = require(run(&self.root, &["write-tree"], index)?, "write-tree")?;
+        self.write_snapshot_tree(tmp.path())
+    }
+
+    fn checkout_tree(&self) -> Result<Oid> {
+        let tmp = NamedTempFile::new()?;
+        if !self.seed_index(tmp.path()) {
+            return Err(KanbanError::Invalid(
+                "could not copy the checkout index".into(),
+            ));
+        }
+        self.write_snapshot_tree(tmp.path())
+    }
+
+    fn write_snapshot_tree(&self, index: &Path) -> Result<Oid> {
+        require(run(&self.root, &["add", "-A"], Some(index))?, "add -A")?;
+        let out = require(run(&self.root, &["write-tree"], Some(index))?, "write-tree")?;
         parse_oid(&String::from_utf8_lossy(&out.stdout))
+    }
+
+    pub(crate) fn capture_review_tree(&self, task_id: &str) -> Result<Oid> {
+        let tree = self.checkout_tree()?;
+        self.set_ref(&review_tree_ref(task_id), &tree)?;
+        Ok(tree)
     }
 
     /// Create a dangling commit from `tree` — never on any branch, so the

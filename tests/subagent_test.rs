@@ -671,7 +671,7 @@ fn isolated_ops(isolation: &str) -> (tempfile::TempDir, tempfile::TempDir, Opera
 #[test]
 fn readonly_review_rerun_uses_the_retained_checkout_submission() {
     for settings in ["land: manual", "cleanup: keep"] {
-        let (_store, _work, ops) = isolated_ops(&format!("mode: required\n{settings}"));
+        let (_store, work, ops) = isolated_ops(&format!("mode: required\n{settings}"));
         let parent = parent(&ops);
         let parent = load(&ops, &parent.id);
         let parent_wt = ops
@@ -690,6 +690,9 @@ fn readonly_review_rerun_uses_the_retained_checkout_submission() {
         // Manual landing leaves these project files dirty across submissions.
         fs::write(parent_wt.join("notes.txt"), "original notes\n").unwrap();
         fs::write(parent_wt.join("committed.txt"), "original update\n").unwrap();
+        fs::write(parent_wt.join(".gitignore"), "*.ignored\n").unwrap();
+        fs::write(parent_wt.join("submitted.ignored"), "staged submission\n").unwrap();
+        git(&parent_wt, &["add", "-f", "submitted.ignored"]);
         ContextManager::new(ops.data_root())
             .append_context(&parent.id, "Original answer.", "agent", &ops.storage)
             .unwrap();
@@ -698,6 +701,19 @@ fn readonly_review_rerun_uses_the_retained_checkout_submission() {
             .unwrap()
             .unwrap();
         assert_eq!(review.status, TaskStatus::Review);
+        assert!(
+            ops.task_diff(&review)
+                .unwrap()
+                .files
+                .iter()
+                .all(|file| file.path != "submitted.ignored")
+        );
+        git(work.path(), &["gc", "--prune=now"]);
+        let tree = review.review_tree.as_deref().unwrap();
+        assert_eq!(
+            git(&parent_wt, &["show", &format!("{tree}:submitted.ignored")]),
+            "staged submission"
+        );
 
         ops.set_review_edits(&parent.id, "Explain the current answer")
             .unwrap();
@@ -719,14 +735,23 @@ fn readonly_review_rerun_uses_the_retained_checkout_submission() {
         finish(&ops, &reader.id, "Explained the answer");
 
         let new_file = parent_wt.join("new.txt");
+        let requires_writable_merge = || {
+            assert!(
+                ops.complete_task(&parent.id, session, true)
+                    .unwrap_err()
+                    .to_string()
+                    .contains("requires a successful merged writable subagent")
+            );
+        };
         fs::write(&new_file, "new parent work\n").unwrap();
-        assert!(
-            ops.complete_task(&parent.id, session, true)
-                .unwrap_err()
-                .to_string()
-                .contains("requires a successful merged writable subagent")
-        );
+        requires_writable_merge();
         fs::remove_file(new_file).unwrap();
+        let ignored_file = parent_wt.join("new.ignored");
+        fs::write(&ignored_file, "new force-staged work\n").unwrap();
+        git(&parent_wt, &["add", "-f", "new.ignored"]);
+        requires_writable_merge();
+        git(&parent_wt, &["reset", "-q", "--", "new.ignored"]);
+        fs::remove_file(ignored_file).unwrap();
         let reviewed_again = ops
             .complete_task(&parent.id, session, true)
             .unwrap()

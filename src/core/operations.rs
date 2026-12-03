@@ -1911,6 +1911,7 @@ impl Operations {
                     return self.start_bot_review(task_id, session_id);
                 }
 
+                self.save_review_tree(&mut task)?;
                 resolver = self.land_on_review(&mut task);
 
                 apply_human_review(&mut task, submitted);
@@ -2294,12 +2295,7 @@ impl Operations {
                     if let Some(patch) = self.read_diff_snapshot(&task) {
                         self.write_diff_snapshot(&task, Some(submitted), &patch)?;
                     }
-                    task.review_tree = self
-                        .task_worktree_path(&task)
-                        .filter(|dir| dir.join(".git").is_file())
-                        .and_then(|dir| vcs::detect(&dir))
-                        .and_then(|repo| repo.snapshot_tree("HEAD").ok())
-                        .map(|tree| tree.to_string());
+                    self.save_review_tree(&mut task)?;
                     resolver = self.land_on_review(&mut task);
                     apply_human_review(&mut task, submitted);
                     if exhausted {
@@ -2816,35 +2812,40 @@ impl Operations {
         Some(patch)
     }
 
+    fn save_review_tree(&self, task: &mut Task) -> Result<()> {
+        task.review_tree = self
+            .task_worktree_path(task)
+            .filter(|dir| dir.join(".git").is_file())
+            .and_then(|dir| vcs::detect(&dir))
+            .map(|repo| repo.capture_review_tree(&task.id))
+            .transpose()?
+            .map(|tree| tree.to_string());
+        Ok(())
+    }
+
     fn save_diff_snapshot(
         &self,
         task: &mut Task,
         submitted: Option<NaiveDateTime>,
     ) -> Result<bool> {
-        let (patch, tree) = if let (Some(base), Some(dir)) =
+        let patch = if let (Some(base), Some(dir)) =
             (task.base_commit.as_deref(), self.task_worktree_path(task))
             && dir.is_dir()
         {
             // The private index includes untracked additions without staging them.
             let repo = crate::core::vcs::detect(&dir)
                 .ok_or_else(|| KanbanError::Invalid("missing task repository".into()))?;
-            let tree = repo.snapshot_tree("HEAD")?;
+            let tree = repo.snapshot_tree(base)?;
             let mut patch = vcs::review_diff(&dir, &[base, tree.as_str(), "--"])
                 .ok_or_else(|| KanbanError::Invalid("could not capture task diff".into()))?;
             patch.push_str(&task_diff::external_patch(&self.external_dir(&task.id)));
-            (patch, Some(tree))
+            patch
         } else {
-            (
-                self.live_task_patch(task)
-                    .map(|(_, patch)| patch)
-                    .unwrap_or_default(),
-                None,
-            )
+            self.live_task_patch(task)
+                .map(|(_, patch)| patch)
+                .unwrap_or_default()
         };
         self.write_diff_snapshot(task, submitted, &patch)?;
-        if submitted.is_some() {
-            task.review_tree = tree.map(|tree| tree.to_string());
-        }
         let marks = task.viewed_files.len();
         if marks != 0 {
             task.viewed_files = task_diff::parse(task_diff::DiffSource::Snapshot, &patch)
@@ -5027,6 +5028,10 @@ impl Operations {
         else {
             return Err(format!("task {} vanished during launch", task.id));
         };
+        if let Some(repo) = vcs::detect(self.work_path()) {
+            repo.delete_local_refs(&[vcs::review_tree_ref(&task.id)])
+                .map_err(|e| e.to_string())?;
+        }
         current.worktree = Some(rel);
         current.branch = Some(branch);
         current.base_commit = Some(base.as_str().to_string());
@@ -7029,6 +7034,11 @@ impl Operations {
         }
         if let Err(err) = repo.delete_branch(&branch, allow_unmerged) {
             problems.push(format!("branch: {err}"));
+        }
+        if problems.is_empty() {
+            if let Err(err) = repo.delete_local_refs(&[vcs::review_tree_ref(&task.id)]) {
+                problems.push(format!("review tree: {err}"));
+            }
         }
         if problems.is_empty() {
             task.worktree = None;
