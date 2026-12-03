@@ -1797,12 +1797,18 @@ impl Operations {
                 if board.agent_role() == AgentRole::Orchestrator
                     && !self.is_current_revert_session(&task, session_id)
                 {
-                    let mut successful = children
-                        .iter()
-                        .filter(|child| child.sub_state == Some(SubState::Done));
+                    // A human Review rerun keeps the last submission timestamp.
+                    let mut successful = children.iter().filter(|child| {
+                        child.sub_state == Some(SubState::Done)
+                            && task.completed_at.is_none_or(|submitted| {
+                                child
+                                    .completed_at
+                                    .is_some_and(|finished| finished > submitted)
+                            })
+                    });
                     if successful.clone().next().is_none() {
                         return Err(KanbanError::Permission(format!(
-                            "orchestrator role requires a successful subagent for {task_id}. \
+                            "orchestrator role requires a successful subagent for {task_id} in this attempt. \
                              Create one with kanban sub spawn --parent {task_id}"
                         )));
                     }

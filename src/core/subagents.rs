@@ -205,7 +205,15 @@ impl Operations {
                 .subagents
                 .max_children
                 .unwrap_or(orch.spawn.max_children);
-            if children.len() >= max_children {
+            let created_this_attempt = children
+                .iter()
+                .filter(|child| {
+                    parent
+                        .completed_at
+                        .is_none_or(|submitted| child.created_at > submitted)
+                })
+                .count();
+            if created_this_attempt >= max_children {
                 return Err(KanbanError::Permission(format!(
                     "{} reached orchestration.subagents.max_children ({max_children})",
                     parent.id

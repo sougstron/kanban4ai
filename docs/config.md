@@ -671,7 +671,7 @@ readonly explicitly.
 subagents:
   max_parallel_per_parent: 3   # reject new children at this live per-parent limit
   max_running_total: 6         # every subagent on the board (machine guard)
-  max_children: 4              # lifetime cap per parent; absent → spawn.max_children
+  max_children: 4              # new children per parent attempt; absent → spawn.max_children
   max_depth: 1                 # 1: a subagent cannot spawn subagents
   stall_timeout: 7200          # seconds without real transcript progress → failed
   context_budget_chars: 4000   # cap of `sub spawn --context` excerpts in the prompt
@@ -711,8 +711,12 @@ are ignored when loading task files.
 
 An Orchestrator can complete its execution phase only after its live
 children have settled and at least one direct subagent has finished
-successfully. Failed children, cancelled children, and ordinary board tasks
-do not satisfy the gate, including when a cap prevents spawning.
+successfully. A rerun from human Review requires a child result newer than
+the previous submission. The child creation cap starts fresh at that
+submission. Live caps and previous child results are retained. Automatic
+resumes keep the same attempt. Failed children, cancelled children, and
+ordinary board tasks do not satisfy the gate, including when a cap prevents
+spawning.
 Agents submit Orchestrator work with `kanban done`. A session explicitly
 launched to restore task backups can finish without delegation.
 

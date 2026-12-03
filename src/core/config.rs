@@ -1165,7 +1165,7 @@ pub struct SubagentSettings {
     pub max_parallel_per_parent: usize,
     /// Subagents running at once on the whole board (machine guard).
     pub max_running_total: usize,
-    /// Subagents one parent may create in total.
+    /// Maximum subagents a parent may create per attempt.
     pub max_children: Option<usize>,
     /// Nesting bound: a task at this subagent depth may not spawn. `1`
     /// means a subagent cannot create subagents.
