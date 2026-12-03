@@ -329,6 +329,12 @@ of package metadata from lagging behind the AUR repositories.
    On CachyOS hosts use a config without `/etc/makepkg.conf.d/rust.conf`
    (`makepkg --config <copy of /etc/makepkg.conf>`), whose
    `-C opt-level=3` disables `debug_assertions` and breaks `check()`.
+   Never build under `/tmp`: it is RAM-backed tmpfs, and the ~12 GB of
+   `src/` build output exhausted RAM and swap until systemd-oomd killed the
+   desktop session. Create the scratch copy under
+   `${XDG_CACHE_HOME:-$HOME/.cache}/kanban4ai-release/` and set `BUILDDIR`
+   to a directory there in the copied config. As soon as the package is built
+   and its `PKGBUILD`/`.SRCINFO` copied out, `rm -rf` the scratch copy.
 3. Commit `Update to VERSION` separately in `kanban4ai`, `kanban4ai-bin`, and
    `kanban4ai-git`, then push each repository's `master` normally. Never force.
 4. Verify each remote tip equals its local commit and, when available, use the
@@ -459,7 +465,9 @@ corrected the request, the version asked for and why it changed:
 Only now revisit the release-input manifest from preflight. Delete only the
 recorded regular `.changes/` files whose paths and SHA-256 values are unchanged;
 leave new or modified logs for the next release, and never recursively delete
-the directory. Remove temporary asset/AUR directories. Confirm the final Git
+the directory. Delete (`rm -rf`) the temporary asset/AUR directories and the
+`kanban4ai-release` cache; never just move them aside. If deletion is
+blocked, stop and report the paths and their sizes. Confirm the final Git
 status is understood.
 
 If this is a delegated kanban task, record the release evidence in task context
