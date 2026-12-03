@@ -350,6 +350,59 @@ fn parent_prompt_teaches_sub_wait_not_waiting_eta() {
 }
 
 #[test]
+fn primary_orchestrator_resume_reuses_finished_investigation() {
+    let (dir, ops, _recorder) = common::ops_with_recorder(true);
+    let parent = parent(&ops);
+    let investigation = spawn_with(
+        &ops,
+        &parent,
+        SubSpawnRequest {
+            title: "Readonly investigation".into(),
+            readonly: true,
+            ..Default::default()
+        },
+    );
+    ops.sub_done(
+        &investigation.id,
+        load(&ops, &investigation.id).session.as_deref(),
+        Some("Found the cache bug"),
+    )
+    .unwrap();
+    ops.sub_discard(&investigation.id).unwrap();
+    let implementation = spawn(&ops, &parent, "Implementation");
+
+    let resume = build_resume_prompt(
+        dir.path(),
+        &parent,
+        "ses-next",
+        "ses-parent",
+        Role::Executor,
+    )
+    .unwrap();
+    assert!(resume.contains(&format!("| {} | done/discarded |", investigation.id)));
+    assert!(resume.contains("Readonly investigation | Found the cache bug"));
+    assert!(resume.contains(&format!("| {} | running |", implementation.id)));
+    for instruction in [
+        "Collect existing children and continue at the next incomplete step",
+        "If investigation is still missing",
+        "If independent review is still needed",
+        "\"$KANBAN_CMD\" sub wait --session ses-next",
+        "On exit 3, end your reply immediately",
+        "\"$KANBAN_CMD\" sub output <id>",
+        "\"$KANBAN_CMD\" sub merge <id>",
+        "\"$KANBAN_CMD\" sub discard <id>",
+        "\"$KANBAN_CMD\" sub spawn --parent TASK-001 <title> --description <instructions> --readonly --from-parent",
+    ] {
+        assert!(
+            resume.contains(instruction),
+            "missing {instruction}:\n{resume}"
+        );
+    }
+    assert!(!resume.contains("first delegate"));
+    assert!(!resume.contains("`kanban plan"));
+}
+
+#[test]
 fn summary_is_required_and_is_the_result_the_parent_reads() {
     let (dir, ops, _recorder) = common::ops_with_recorder(true);
     let parent = parent(&ops);
@@ -400,6 +453,9 @@ fn summary_is_required_and_is_the_result_the_parent_reads() {
     let open = ops.subagent_table(&parent.id, true).unwrap();
     assert!(!open.contains(&first.id));
     assert!(open.contains(&second.id));
+    let mut cfg = ops.config.load_raw().unwrap();
+    cfg.auto_launch.insert("role".into(), "executor".into());
+    ops.config.save(&cfg).unwrap();
     let resume = build_resume_prompt(
         dir.path(),
         &parent,

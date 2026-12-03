@@ -1,6 +1,4 @@
-use crate::core::config::{
-    AgentRole, BoardConfig, Config, OrchestrationSettings, PromptmaxStyle, SpawnHelperModel,
-};
+use crate::core::config::{AgentRole, BoardConfig, Config, OrchestrationSettings, PromptmaxStyle};
 use crate::core::context::result_digest;
 use crate::core::error::Result;
 use crate::core::models::{Message, MessageKind, MessageStatus, Role, Task, TaskStatus};
@@ -210,7 +208,7 @@ context or suggest instead of applying it.\n",
     }
     append_interactive_wait(&mut prompt, task, session_id);
     let primary_role = board.agent_role();
-    append_primary_agent_contract(&mut prompt, primary_role, board.subagent_model());
+    append_primary_agent_contract(roots, task, session_id, &board, &mut prompt)?;
     prompt.push_str(if primary_role == AgentRole::Orchestrator {
         "\nPrimary orchestrator column ownership:\n- Keep this task In Progress while coordinating children.\n- Finish only after investigation, implementation when needed, independent review, collection, and your own final checks.\n"
     } else {
@@ -414,7 +412,7 @@ record each dispute with \"$KANBAN_CMD\" suggest.",
     let prompt_role = if role == Role::Executor {
         let board = Config::new(roots.data_root).load()?;
         let primary_role = board.agent_role();
-        append_primary_agent_contract(&mut prompt, primary_role, board.subagent_model());
+        append_primary_agent_contract(roots, task, session_id, &board, &mut prompt)?;
         if primary_role == AgentRole::Orchestrator {
             Role::Orchestrator
         } else {
@@ -424,8 +422,8 @@ record each dispute with \"$KANBAN_CMD\" suggest.",
         role
     };
     append_role_instructions(roots, prompt_role, &mut prompt);
-    if role == Role::Executor {
-        append_open_subagents(roots, task, &mut prompt)?;
+    if role == Role::Executor && prompt_role == Role::Executor {
+        append_subagent_table(roots, task, &mut prompt, true)?;
     }
     append_thread_delta(roots, task, previous_session_id, &mut prompt)?;
     Ok(prompt)
@@ -1024,24 +1022,46 @@ monitors, and \"notifications\" die with it, so nothing you launch can re-invoke
     Ok(prompt)
 }
 
-/// The column-ownership contract each role is told, and that `move_task`
-/// enforces for designer/reviewer sessions.
+/// The selected primary workflow, shared by fresh and resumed execution.
 fn append_primary_agent_contract(
+    roots: Roots<'_>,
+    task: &Task,
+    session_id: &str,
+    board: &BoardConfig,
     prompt: &mut String,
-    role: AgentRole,
-    helper_model: SpawnHelperModel,
-) {
-    match role {
+) -> Result<()> {
+    let id = &task.id;
+    match board.agent_role() {
         AgentRole::Executor => prompt.push_str(
             "\nRole: executor (solo primary agent)\n\
 Workflow: inspect, implement, verify, and finish the task yourself. Do not delegate subagents; the subagent commands are not part of this role.\n",
         ),
-        AgentRole::Orchestrator => prompt.push_str(&format!(
-            "\nRole: orchestrator (primary execution mode; distinct from the DAG `orchestrate` phase)\n\
-Workflow (mandatory; this selected role overrides conflicting generic solo/executor guidance): first delegate a readonly investigation with `\"$KANBAN_CMD\" sub spawn --parent <task> <title> --description <instructions> --readonly --from-parent`, then run `\"$KANBAN_CMD\" sub wait` and read it with `\"$KANBAN_CMD\" sub output <id>`. Delegate implementation when needed with `\"$KANBAN_CMD\" sub spawn --parent <task> <title> --description <instructions> --from-parent`, merge useful results, then delegate an independent review with `\"$KANBAN_CMD\" sub spawn --parent <task> <title> --description <instructions> --readonly --from-parent`. Collect every prior child even if your current selection changes, and run your own final checks after collection. Do not edit project files directly; all implementation goes through a child. Use helper model `{}`.\n",
-            helper_model.as_str()
-        )),
+        AgentRole::Orchestrator => {
+            prompt.push_str(
+                "\nRole: orchestrator (primary execution mode distinct from the DAG `orchestrate` phase)\n\
+Collect existing children and continue at the next incomplete step. This workflow is mandatory and overrides generic solo guidance. Use child titles that identify investigation, implementation, and review.\n",
+            );
+            append_subagent_table(roots, task, prompt, false)?;
+            prompt.push_str(&format!(
+                "\nSubagents (side work inside this run)\n\
+Use kanban plan for a static graph of visible tasks.\n\
+- Wait for live children with `\"$KANBAN_CMD\" sub wait --session {session_id}`. On exit 3, end your reply immediately. The board relaunches you when all finish. On exit 0 or 4, continue collecting.\n\
+- Read terminal results with `\"$KANBAN_CMD\" sub output <id>`. Use `\"$KANBAN_CMD\" sub merge <id>` for useful implementation and `\"$KANBAN_CMD\" sub discard <id>` for results you only need to read. Reuse completed steps from the child history.\n\
+- Children start on branches seeded from your worktree and see their description and any `--context <file>` excerpts. For follow-up on a terminal child, use `\"$KANBAN_CMD\" sub send <id> <message>`.\n\
+- If investigation is still missing, run `\"$KANBAN_CMD\" sub spawn --parent {id} <title> --description <instructions> --readonly --from-parent`.\n\
+- If implementation is still needed, run `\"$KANBAN_CMD\" sub spawn --parent {id} <title> --description <instructions> --from-parent` and merge its result before review. All implementation goes through children.\n\
+- If independent review is still needed, run `\"$KANBAN_CMD\" sub spawn --parent {id} <title> --description <instructions> --readonly --from-parent` with a separate child to review the merged work or the research findings. Once collected, run your own final checks. Use helper model `{}`.\n\
+Never put waiting --eta on subagents, never redo their work, never run done for them. Your own done is refused while they are live.\n",
+                board.subagent_model().as_str()
+            ));
+            let orch = OrchestrationSettings::from_mapping(&board.orchestration);
+            let max_children = orch.subagents.max_children.unwrap_or(orch.spawn.max_children);
+            prompt.push_str(&format!(
+                "- The child limit is {max_children} total, including collected children. Reserve a slot for independent review before spawning implementation. Two slots cover research-only work. Implementation needs at least three. If the remaining steps cannot fit, report the required increase with `\"$KANBAN_CMD\" fail {id} --session {session_id} \"Raise orchestration.subagents.max_children to <required total>\"`.\n"
+            ));
+        }
     }
+    Ok(())
 }
 
 fn role_column_block(role: Role) -> &'static str {
@@ -1361,39 +1381,26 @@ fn append_spawn_helpers(roots: Roots<'_>, task: &Task, prompt: &mut String) -> R
     if Role::from_phase(task.run_phase) != Role::Executor {
         return Ok(());
     }
-    let board = Config::new(roots.data_root).load()?;
-    append_open_subagents(roots, task, prompt)?;
-    if board.agent_role() == AgentRole::Executor {
-        return append_legacy_helpers(roots, task, prompt);
-    }
-    let orch = Config::new(roots.data_root).get_orchestration()?;
-    let max_children = orch
-        .subagents
-        .max_children
-        .unwrap_or(orch.spawn.max_children);
-    // Only advertise subagents when the configured child cap permits them.
-    if max_children > 0 {
-        prompt.push_str(&format!(
-            "\nSubagents (side work inside your own run; a static graph of visible tasks is kanban plan, not this):\n\
-1. \"$KANBAN_CMD\" sub spawn --parent {id} <title> --description <instructions> [--context <file>]... [--readonly]. \
-It starts at once off the board, on its own branch seeded from your worktree, and sees only the description and the --context excerpts you give it.\n\
-2. \"$KANBAN_CMD\" sub wait declares the wait (exit 3): end your reply. You are relaunched when all of them finish; there is no timer.\n\
-3. \"$KANBAN_CMD\" sub output <id> shows its summary, diffstat and changed files.\n\
-4. \"$KANBAN_CMD\" sub merge <id> into your worktree or \"$KANBAN_CMD\" sub discard <id>; \"$KANBAN_CMD\" sub send <id> <message> asks it a follow-up.\n\
-Never put waiting --eta on subagents, never redo their work, never run done for them. Your own done is refused while they are live.\n",
-            id = task.id
-        ));
+    if Config::new(roots.data_root).load()?.agent_role() == AgentRole::Executor {
+        append_subagent_table(roots, task, prompt, true)?;
     }
     append_legacy_helpers(roots, task, prompt)
 }
 
-/// The parent's subagents it still has to deal with — not merged or
-/// discarded yet, or failed — as the same compact table its wake note shows.
-fn append_open_subagents(roots: Roots<'_>, task: &Task, prompt: &mut String) -> Result<()> {
-    let table =
-        crate::core::operations::Operations::new(roots.data_root).subagent_table(&task.id, true)?;
+fn append_subagent_table(
+    roots: Roots<'_>,
+    task: &Task,
+    prompt: &mut String,
+    open_only: bool,
+) -> Result<()> {
+    let table = crate::core::operations::Operations::new(roots.data_root)
+        .subagent_table(&task.id, open_only)?;
     if !table.is_empty() {
-        prompt.push_str("\nYour subagents still to collect:\n");
+        prompt.push_str(if open_only {
+            "\nYour subagents still to collect:\n"
+        } else {
+            "\nExisting subagents (including collected results):\n"
+        });
         prompt.push_str(&table);
     }
     Ok(())

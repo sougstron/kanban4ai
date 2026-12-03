@@ -1595,14 +1595,16 @@ fn dispatch(cli: Cli) -> Result<ExitCode> {
                 && ops
                     .get_task(&task_id)?
                     .is_some_and(|task| ops.already_completed_by(&task, &session_id));
-            match ops.complete_task(&task_id, &session_id, agent) {
-                Ok(Some(task)) if repeat => println!(
+            match ops.complete_task(&task_id, &session_id, agent)? {
+                Some(task) if repeat => println!(
                     "Task {task_id} was already completed by this session ({}); nothing to do",
                     task.status
                 ),
-                Ok(Some(task)) => println!("Task {task_id} marked as {}", task.status),
-                Ok(None) => eprintln!("Failed to complete task {task_id}"),
-                Err(err) => eprintln!("Error: {err}"),
+                Some(task) => println!("Task {task_id} marked as {}", task.status),
+                None => {
+                    eprintln!("Failed to complete task {task_id}");
+                    return Ok(ExitCode::FAILURE);
+                }
             }
         }
         Command::Fail {
