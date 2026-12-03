@@ -126,6 +126,7 @@ fn task_wire(task: crate::core::models::Task) -> Result<Value> {
         "worktree",
         "branch",
         "base_commit",
+        "review_tree",
         "integration",
         "cleanup_retry_at",
         "context_file",

@@ -581,6 +581,7 @@ impl Operations {
         copied.worktree = None;
         copied.branch = None;
         copied.base_commit = None;
+        copied.review_tree = None;
         copied.continue_from = None;
         copied.integration = IntegrationState::None;
         self.storage.save_task(&copied)?;
@@ -2293,6 +2294,12 @@ impl Operations {
                     if let Some(patch) = self.read_diff_snapshot(&task) {
                         self.write_diff_snapshot(&task, Some(submitted), &patch)?;
                     }
+                    task.review_tree = self
+                        .task_worktree_path(&task)
+                        .filter(|dir| dir.join(".git").is_file())
+                        .and_then(|dir| vcs::detect(&dir))
+                        .and_then(|repo| repo.snapshot_tree("HEAD").ok())
+                        .map(|tree| tree.to_string());
                     resolver = self.land_on_review(&mut task);
                     apply_human_review(&mut task, submitted);
                     if exhausted {
@@ -2814,24 +2821,30 @@ impl Operations {
         task: &mut Task,
         submitted: Option<NaiveDateTime>,
     ) -> Result<bool> {
-        let patch = if let (Some(base), Some(dir)) =
+        let (patch, tree) = if let (Some(base), Some(dir)) =
             (task.base_commit.as_deref(), self.task_worktree_path(task))
             && dir.is_dir()
         {
             // The private index includes untracked additions without staging them.
             let repo = crate::core::vcs::detect(&dir)
                 .ok_or_else(|| KanbanError::Invalid("missing task repository".into()))?;
-            let tree = repo.snapshot_tree(base)?;
+            let tree = repo.snapshot_tree("HEAD")?;
             let mut patch = vcs::review_diff(&dir, &[base, tree.as_str(), "--"])
                 .ok_or_else(|| KanbanError::Invalid("could not capture task diff".into()))?;
             patch.push_str(&task_diff::external_patch(&self.external_dir(&task.id)));
-            patch
+            (patch, Some(tree))
         } else {
-            self.live_task_patch(task)
-                .map(|(_, patch)| patch)
-                .unwrap_or_default()
+            (
+                self.live_task_patch(task)
+                    .map(|(_, patch)| patch)
+                    .unwrap_or_default(),
+                None,
+            )
         };
         self.write_diff_snapshot(task, submitted, &patch)?;
+        if submitted.is_some() {
+            task.review_tree = tree.map(|tree| tree.to_string());
+        }
         let marks = task.viewed_files.len();
         if marks != 0 {
             task.viewed_files = task_diff::parse(task_diff::DiffSource::Snapshot, &patch)
@@ -4881,7 +4894,7 @@ impl Operations {
             .task_worktree_path(task)
             .filter(|path| path.join(".git").is_file())
         {
-            return vcs::has_project_changes(&worktree, base);
+            return vcs::has_project_changes(&worktree, base, task.review_tree.as_deref());
         }
         task.branch
             .as_deref()
@@ -5017,6 +5030,7 @@ impl Operations {
         current.worktree = Some(rel);
         current.branch = Some(branch);
         current.base_commit = Some(base.as_str().to_string());
+        current.review_tree = None;
         current.updated_at = timefmt::now();
         self.storage
             .save_task(&current)
@@ -7020,6 +7034,7 @@ impl Operations {
             task.worktree = None;
             task.branch = None;
             task.base_commit = None;
+            task.review_tree = None;
         }
         problems
     }

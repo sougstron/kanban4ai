@@ -645,8 +645,7 @@ fn readonly_child_can_complete_research_in_a_dirty_shared_checkout() {
     );
 }
 
-#[test]
-fn from_parent_sees_uncommitted_work_and_merge_reaches_only_the_parent() {
+fn isolated_ops(isolation: &str) -> (tempfile::TempDir, tempfile::TempDir, Operations) {
     let store = tempfile::tempdir().unwrap();
     let work = tempfile::tempdir().unwrap();
     git(work.path(), &["init", "-q", "-b", "main"]);
@@ -664,9 +663,82 @@ fn from_parent_sees_uncommitted_work_and_merge_reaches_only_the_parent() {
         .project;
     Storage::new(&project.data_root).init_board().unwrap();
     common::write_quiet_config(&project.data_root, true);
-    let recorder = RecordingLauncher::new();
-    let ops = Operations::for_project_with_launcher(&project, Box::new(recorder.clone()));
-    orchestration(&ops, "isolation", "mode: required");
+    let ops = Operations::for_project_with_launcher(&project, Box::new(RecordingLauncher::new()));
+    orchestration(&ops, "isolation", isolation);
+    (store, work, ops)
+}
+
+#[test]
+fn readonly_review_rerun_uses_the_retained_checkout_submission() {
+    for settings in ["land: manual", "cleanup: keep"] {
+        let (_store, _work, ops) = isolated_ops(&format!("mode: required\n{settings}"));
+        let parent = parent(&ops);
+        let parent = load(&ops, &parent.id);
+        let parent_wt = ops
+            .storage
+            .worktrees_dir
+            .join(parent.worktree.as_deref().unwrap());
+
+        let writer = spawn(&ops, &parent, "Write the original answer");
+        let writer_wt = ops
+            .storage
+            .worktrees_dir
+            .join(load(&ops, &writer.id).worktree.unwrap());
+        fs::write(writer_wt.join("answer.txt"), "child answer\n").unwrap();
+        finish(&ops, &writer.id, "Added the answer");
+        ops.sub_merge(&writer.id).unwrap();
+        // Manual landing leaves these project files dirty across submissions.
+        fs::write(parent_wt.join("notes.txt"), "original notes\n").unwrap();
+        fs::write(parent_wt.join("committed.txt"), "original update\n").unwrap();
+        ContextManager::new(ops.data_root())
+            .append_context(&parent.id, "Original answer.", "agent", &ops.storage)
+            .unwrap();
+        let review = ops
+            .complete_task(&parent.id, "ses-parent", true)
+            .unwrap()
+            .unwrap();
+        assert_eq!(review.status, TaskStatus::Review);
+
+        ops.set_review_edits(&parent.id, "Explain the current answer")
+            .unwrap();
+        let session = "ses-review-retained";
+        ops.rerun_review_task(&parent.id, Some(session), RunMode::Immediate)
+            .unwrap()
+            .unwrap();
+        let reader = ops
+            .sub_spawn(
+                SubSpawnRequest {
+                    parent_id: parent.id.clone(),
+                    title: "Read the current answer".into(),
+                    readonly: true,
+                    ..Default::default()
+                },
+                session,
+            )
+            .unwrap();
+        finish(&ops, &reader.id, "Explained the answer");
+
+        let new_file = parent_wt.join("new.txt");
+        fs::write(&new_file, "new parent work\n").unwrap();
+        assert!(
+            ops.complete_task(&parent.id, session, true)
+                .unwrap_err()
+                .to_string()
+                .contains("requires a successful merged writable subagent")
+        );
+        fs::remove_file(new_file).unwrap();
+        let reviewed_again = ops
+            .complete_task(&parent.id, session, true)
+            .unwrap()
+            .unwrap();
+        assert_eq!(reviewed_again.status, TaskStatus::Review);
+        assert_eq!(reviewed_again.base_commit, parent.base_commit);
+    }
+}
+
+#[test]
+fn from_parent_sees_uncommitted_work_and_merge_reaches_only_the_parent() {
+    let (_store, work, ops) = isolated_ops("mode: required");
     orchestration(&ops, "subagents", "max_children: 8");
 
     let parent = parent(&ops);
@@ -691,7 +763,7 @@ fn from_parent_sees_uncommitted_work_and_merge_reaches_only_the_parent() {
         )
         .unwrap();
     finish(&ops, &reviewer.id, "Reviewed");
-    ContextManager::new(&project.data_root)
+    ContextManager::new(ops.data_root())
         .append_context(&parent.id, "Draft reviewed.", "agent", &ops.storage)
         .unwrap();
     let requires_writable_merge = || {

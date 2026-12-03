@@ -527,6 +527,9 @@ pub struct Task {
     /// explainable after the fact. Omitted while unset.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub base_commit: Option<String>,
+    /// Local tree submitted to human Review from this checkout.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub review_tree: Option<String>,
     /// Where the task's branch stands relative to the integration ref.
     /// Omitted while [`IntegrationState::None`] so legacy boards round-trip
     /// byte-identically.
@@ -706,6 +709,7 @@ impl Task {
             branch: None,
             cleanup_retry_at: None,
             base_commit: None,
+            review_tree: None,
             integration: IntegrationState::None,
             landing_pending: None,
             run_duplicate: false,

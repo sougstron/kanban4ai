@@ -225,8 +225,15 @@ fn run<S: AsRef<OsStr>>(dir: &Path, args: &[S], index: Option<&Path>) -> Result<
 
 const BOARD_DATA: &str = ":(exclude).kanban";
 
-/// Detect dirty project files and isolated commits beyond the task's base.
-pub(crate) fn has_project_changes(dir: &Path, base: &str) -> bool {
+/// A retained checkout compares its current tree with the previous submission.
+pub(crate) fn has_project_changes(dir: &Path, base: &str, submitted: Option<&str>) -> bool {
+    if let Some(submitted) = submitted
+        && let Some(repo) = detect(dir)
+        && let Ok(current) = repo.snapshot_tree("HEAD")
+        && let Some(changed) = project_differs(dir, submitted, current.as_str())
+    {
+        return changed;
+    }
     run(
         dir,
         &[
@@ -246,24 +253,35 @@ pub(crate) fn has_project_changes(dir: &Path, base: &str) -> bool {
 }
 
 pub(crate) fn project_commits_differ(dir: &Path, base: &str, tip: &str) -> bool {
-    base != tip
-        && run(
-            dir,
-            &[
-                "diff",
-                "--quiet",
-                "--no-ext-diff",
-                "--no-textconv",
-                "--ignore-submodules=none",
-                base,
-                tip,
-                "--",
-                ".",
-                BOARD_DATA,
-            ],
-            None,
-        )
-        .is_ok_and(|out| out.status.code() == Some(1))
+    project_differs(dir, base, tip).unwrap_or(false)
+}
+
+fn project_differs(dir: &Path, base: &str, tip: &str) -> Option<bool> {
+    if base == tip {
+        return Some(false);
+    }
+    let out = run(
+        dir,
+        &[
+            "diff",
+            "--quiet",
+            "--no-ext-diff",
+            "--no-textconv",
+            "--ignore-submodules=none",
+            base,
+            tip,
+            "--",
+            ".",
+            BOARD_DATA,
+        ],
+        None,
+    )
+    .ok()?;
+    match out.status.code()? {
+        0 => Some(false),
+        1 => Some(true),
+        _ => None,
+    }
 }
 
 /// Keep full object names for binary changes and raw metadata for changes
