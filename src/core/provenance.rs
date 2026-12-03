@@ -552,6 +552,73 @@ fn error_event_retry_at(value: &Value) -> Option<i64> {
         .filter(|at| *at > now)
 }
 
+/// Message fragments a backend uses when a shared plan quota (ChatGPT/Codex) or
+/// a rate limit is spent. Matched case-insensitively against the error text.
+const QUOTA_MARKERS: &[&str] = &[
+    "usage_limit_reached",
+    "turn_rate_limit_exceeded",
+    "usage limit",
+    "rate limit",
+    "at capacity",
+];
+
+/// Whether an error message says the provider's quota or rate limit is spent.
+/// Such a failure is expected to clear by itself, so it is not a crash.
+pub fn is_quota_exhaustion(message: &str) -> bool {
+    let lower = message.to_ascii_lowercase();
+    QUOTA_MARKERS.iter().any(|marker| lower.contains(marker))
+}
+
+/// When a quota error says it resets, read from its own text: a
+/// `retry-after-ms` delay counted from `now`, or a local `try again at H:MM
+/// [AM|PM]` clock time that rolls to tomorrow when it is already past. `now` is
+/// naive local time, the same clock the scheduler compares against.
+pub fn quota_reset_from_text(message: &str, now: NaiveDateTime) -> Option<NaiveDateTime> {
+    retry_after_ms(message)
+        .map(|ms| now + chrono::Duration::milliseconds(ms))
+        .or_else(|| try_again_at(message, now))
+}
+
+/// The number after a `retry-after-ms` key (`retry-after-ms: 600000`,
+/// `"retry_after_ms":600000`), in milliseconds.
+fn retry_after_ms(message: &str) -> Option<i64> {
+    let lower = message.to_ascii_lowercase();
+    let rest = ["retry-after-ms", "retry_after_ms"]
+        .iter()
+        .find_map(|key| lower.find(key).map(|at| &lower[at + key.len()..]))?;
+    let rest =
+        rest.trim_start_matches(|c: char| c == '"' || c == ':' || c == '=' || c.is_whitespace());
+    let digits: String = rest.chars().take_while(|c| c.is_ascii_digit()).collect();
+    digits.parse::<i64>().ok().filter(|ms| *ms > 0)
+}
+
+/// The clock time after `try again at ` (`9:16 PM`, `21:16`), on the next day
+/// when it has already passed today.
+fn try_again_at(message: &str, now: NaiveDateTime) -> Option<NaiveDateTime> {
+    let lower = message.to_ascii_lowercase();
+    let rest = lower.split("try again at ").nth(1)?;
+    let clock: String = rest
+        .chars()
+        .take_while(|c| c.is_ascii_digit() || *c == ':')
+        .collect();
+    let (hour, minute) = clock.split_once(':')?;
+    let mut hour: u32 = hour.parse().ok()?;
+    let minute: u32 = minute.parse().ok()?;
+    let meridiem = rest[clock.len()..].trim_start();
+    if meridiem.starts_with("pm") && hour < 12 {
+        hour += 12;
+    } else if meridiem.starts_with("am") && hour == 12 {
+        hour = 0;
+    }
+    let time = chrono::NaiveTime::from_hms_opt(hour, minute, 0)?;
+    let today = now.date().and_time(time);
+    Some(if today < now {
+        today + chrono::Duration::days(1)
+    } else {
+        today
+    })
+}
+
 /// A header value as a number. Headers arrive as strings; a backend that
 /// pre-parsed them is accepted too.
 fn header_number(headers: &Value, name: &str) -> Option<i64> {
@@ -1877,5 +1944,109 @@ To resume this session: kimi -r 8aea524a-1ebe-48ea-9a41-e872f227e249
             view(&reader, "TASK-2", (at(50), at(150))),
         ];
         assert!(overlapping_writes(&views).is_empty());
+    }
+
+    fn at_clock(hour: u32, minute: u32) -> NaiveDateTime {
+        chrono::NaiveDate::from_ymd_opt(2026, 12, 3)
+            .unwrap()
+            .and_hms_opt(hour, minute, 0)
+            .unwrap()
+    }
+
+    #[test]
+    fn codex_quota_messages_are_quota_exhaustion() {
+        for message in [
+            "usage_limit_reached",
+            "turn_rate_limit_exceeded",
+            "You've hit your usage limit. Try again at 9:16 PM.",
+            "Selected model is at capacity, please try again later",
+            "Rate limit reached for requests",
+        ] {
+            assert!(is_quota_exhaustion(message), "{message}");
+        }
+        for message in [
+            "agent exited with code 1",
+            "network timeout",
+            "invalid API key",
+        ] {
+            assert!(!is_quota_exhaustion(message), "{message}");
+        }
+    }
+
+    #[test]
+    fn codex_item_error_is_classified_as_quota() {
+        let event: Value = serde_json::from_str(
+            r#"{"type":"item.completed","item":{"type":"error","message":"You've hit your usage limit. Try again at 9:16 PM."}}"#,
+        )
+        .unwrap();
+        let err = stream_error(&event).expect("error item");
+        assert!(err.retryable);
+        assert!(is_quota_exhaustion(&err.message));
+    }
+
+    #[test]
+    fn retry_after_ms_counts_from_now() {
+        let now = at_clock(9, 0);
+        let message = r#"Rate limited, "retry-after-ms": 600000 please wait"#;
+        assert_eq!(quota_reset_from_text(message, now), Some(at_clock(9, 10)));
+        assert_eq!(
+            quota_reset_from_text("retry_after_ms=1500", now),
+            Some(now + chrono::Duration::milliseconds(1500))
+        );
+        // A zero or non-numeric value names no moment.
+        assert_eq!(quota_reset_from_text("retry-after-ms: soon", now), None);
+    }
+
+    #[test]
+    fn try_again_at_reads_12_and_24_hour_clocks() {
+        let now = at_clock(18, 0);
+        assert_eq!(
+            quota_reset_from_text("try again at 9:16 PM", now),
+            Some(at_clock(21, 16))
+        );
+        assert_eq!(
+            quota_reset_from_text("Try again at 12:05 am.", now),
+            Some(
+                chrono::NaiveDate::from_ymd_opt(2026, 12, 4)
+                    .unwrap()
+                    .and_hms_opt(0, 5, 0)
+                    .unwrap()
+            )
+        );
+        assert_eq!(
+            quota_reset_from_text("try again at 21:16", now),
+            Some(at_clock(21, 16))
+        );
+        assert_eq!(
+            quota_reset_from_text("try again at 12:30 PM", now),
+            Some(
+                chrono::NaiveDate::from_ymd_opt(2026, 12, 4)
+                    .unwrap()
+                    .and_hms_opt(12, 30, 0)
+                    .unwrap()
+            )
+        );
+    }
+
+    #[test]
+    fn try_again_at_rolls_to_tomorrow_when_already_past() {
+        let now = at_clock(22, 0);
+        assert_eq!(
+            quota_reset_from_text("try again at 9:16 PM", now),
+            Some(
+                chrono::NaiveDate::from_ymd_opt(2026, 12, 4)
+                    .unwrap()
+                    .and_hms_opt(21, 16, 0)
+                    .unwrap()
+            )
+        );
+    }
+
+    #[test]
+    fn unparseable_reset_text_yields_no_moment() {
+        let now = at_clock(9, 0);
+        assert_eq!(quota_reset_from_text("usage limit reached", now), None);
+        assert_eq!(quota_reset_from_text("try again at tomorrow", now), None);
+        assert_eq!(quota_reset_from_text("try again at 25:99", now), None);
     }
 }

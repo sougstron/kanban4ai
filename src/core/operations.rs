@@ -344,9 +344,10 @@ enum CrashRestart {
     Backoff,
     /// Stay crashed: the backend called the failure non-retryable.
     Skip,
-    /// Wait for a named moment — the provider's usage window rolling over —
-    /// instead of a blind backoff step.
-    After(NaiveDateTime),
+    /// The provider's plan quota or rate limit is spent: restart when it
+    /// resets (or after the fallback delay when the reset is unknown). This
+    /// is not the agent's fault, so it costs no crash-restart attempt.
+    Quota(Option<NaiveDateTime>),
 }
 
 pub(crate) enum RespawnOutcome {
@@ -6487,17 +6488,22 @@ impl Operations {
             );
             return CrashRestart::Skip;
         }
-        let Some(retry_at) = err.retry_at else {
+        let quota = provenance::is_quota_exhaustion(&err.message);
+        if !quota && err.retry_at.is_none() {
             return CrashRestart::Backoff;
-        };
+        }
         // The 429 carries the provider's own usage numbers; record them so the
         // board's limits row shows the spent quota now rather than at its next
         // poll. Only OpenAI (codex) sends them, and only through opencode.
         self.record_provider_usage(&event);
-        let Some(at) = DateTime::from_timestamp(retry_at, 0) else {
-            return CrashRestart::Backoff;
-        };
-        CrashRestart::After(at.with_timezone(&Local).naive_local())
+        let reset = err
+            .retry_at
+            .and_then(|at| DateTime::from_timestamp(at, 0))
+            .map(|at| at.with_timezone(&Local).naive_local())
+            .or_else(|| {
+                provenance::quota_reset_from_text(&err.message, crate::core::timefmt::now())
+            });
+        CrashRestart::Quota(reset)
     }
 
     /// Feed the usage headers on a rate-limit error into the limits cache.
@@ -6564,7 +6570,7 @@ impl Operations {
                         self.schedule_crash_restart(task_id, &cause)
                     };
                 }
-                CrashRestart::After(at) => {
+                CrashRestart::Quota(at) => {
                     let _ = if self
                         .storage
                         .load_task(task_id)?
@@ -6573,11 +6579,11 @@ impl Operations {
                         self.schedule_subagent_restart_for_session(
                             task_id,
                             Some(session_id),
-                            Some(at),
+                            at,
                             &cause,
                         )
                     } else {
-                        self.schedule_crash_restart_at(task_id, Some(at), &cause)
+                        self.schedule_quota_restart(task_id, at, &cause)
                     };
                 }
             }
