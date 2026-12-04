@@ -928,12 +928,14 @@ pub(crate) fn allowed_path(path: &str) -> Result<()> {
             STATUSES.contains(status) && file.ends_with(".md")
         }
         ["projects", _, ".kanban", "threads", file] => file.ends_with(".yaml"),
-        // Decision rule files only: INDEX.md and tags.yaml are derived or
-        // machine-local and never replicate or drift.
-        ["projects", _, ".kanban", "decisions", file] => match file.strip_suffix(".md") {
-            Some(stem) => crate::core::decision::is_id(stem),
-            None => false,
-        },
+        ["projects", _, ".kanban", "decisions", file] => {
+            // tags.yaml replicates (author-written tag purposes); INDEX.md is
+            // derived and machine-local and never replicates or drifts.
+            *file == crate::core::decision::TAGS_FILE
+                || file
+                    .strip_suffix(".md")
+                    .is_some_and(crate::core::decision::is_id)
+        }
         ["projects", _, ".kanban", rest @ ..] => BOARD_TREES.iter().any(|tree| {
             let mut parts = rest.iter().copied();
             tree.split('/').all(|part| parts.next() == Some(part)) && parts.next().is_some()
@@ -1133,9 +1135,11 @@ pub(super) fn board_files(board: &Path) -> Result<Vec<PathBuf>> {
         read_files(&board.join(".kanban/decisions"))?
             .into_iter()
             .filter(|p| {
-                p.file_stem()
-                    .and_then(|stem| stem.to_str())
-                    .is_some_and(crate::core::decision::is_id)
+                let name = p.file_name().and_then(|name| name.to_str());
+                name == Some(crate::core::decision::TAGS_FILE)
+                    || p.file_stem()
+                        .and_then(|stem| stem.to_str())
+                        .is_some_and(crate::core::decision::is_id)
             }),
     );
     for tree in BOARD_TREES {

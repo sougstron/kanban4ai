@@ -667,14 +667,18 @@ fn target(path: &Path) -> Option<Target> {
                 "config"
             } else if text.starts_with(".kanban/tasks/") && text.ends_with(".md") {
                 "task"
+            } else if text == ".kanban/decisions/tags.yaml" {
+                // Author-written tag purposes replicate as per-tag field ops.
+                // INDEX.md stays uncaptured (derived, a raw write already).
+                "decision_tag"
             } else if text.starts_with(".kanban/decisions/")
                 && text.ends_with(".md")
                 && crate::core::decision::is_id(
                     &text[".kanban/decisions/".len()..text.len() - ".md".len()],
                 )
             {
-                // A D-NNN rule file; INDEX.md and tags.yaml are not decisions
-                // and stay uncaptured (INDEX.md is a raw write already).
+                // A D-NNN rule file; INDEX.md is not a decision and stays
+                // uncaptured.
                 "decision"
             } else if text.starts_with(".kanban/threads/") && text.ends_with(".yaml") {
                 "message"
@@ -733,6 +737,12 @@ fn parse(text: &str, entity: &str) -> Result<Value> {
                 Value::String(body.trim().into()),
             );
         Ok(value)
+    } else if entity == "decision_tag" {
+        // The whole file is one map; `fields` keeps its top-level keys as
+        // per-tag fields. An empty file means no purposes, like `read_tags`.
+        let purposes: Option<BTreeMap<String, String>> = serde_yaml_ng::from_str(text)?;
+        Ok(serde_json::to_value(purposes.unwrap_or_default())
+            .map_err(|e| invalid(&e.to_string()))?)
     } else {
         Ok(serde_yaml_ng::from_str(text)?)
     }
@@ -1452,6 +1462,97 @@ mod local_first_tests {
         );
 
         // The derived navigator and uncaptured paths stay out of the journal.
+        for op in journal.operations(None).unwrap() {
+            assert_ne!(op.entity, "file");
+        }
+    }
+
+    #[test]
+    fn tag_purpose_create_edit_remove_are_captured_per_tag() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = dir.path();
+        enable_sync(store).unwrap();
+        let board = store.join("projects/demo");
+        Storage::new(&board).init_board().unwrap();
+        let journal = Journal::open(store).unwrap();
+        let decisions = DecisionStore::new(&board);
+        let tags_path = board.join(".kanban/decisions/tags.yaml");
+
+        let next_tag_op = || {
+            journal
+                .operations(None)
+                .unwrap()
+                .into_iter()
+                .rev()
+                .find(|op| op.entity == "decision_tag")
+                .expect("tag purpose captured")
+        };
+
+        // Create: the whole map lands as per-tag fields, id is the file stem.
+        decisions
+            .set_tag_purpose("lang", "Language choices")
+            .unwrap();
+        let create = next_tag_op();
+        assert_eq!(create.id, "tags");
+        assert_eq!(
+            create.project,
+            journal.state().unwrap().project_uids["demo"].clone()
+        );
+        assert_eq!(
+            create.set.get("lang").and_then(Value::as_str),
+            Some("Language choices")
+        );
+        assert_eq!(create.set.len(), 1);
+        apply::validate(&create, &journal.node.store_id).unwrap();
+
+        // A second tag journals only the new tag: the unrelated tag is absent
+        // from the op, so replicas holding it keep it untouched.
+        decisions.set_tag_purpose("review", "Review gates").unwrap();
+        let second = next_tag_op();
+        assert_eq!(second.set.len(), 1);
+        assert!(!second.set.contains_key("lang"));
+        assert_eq!(
+            second.set.get("review").and_then(Value::as_str),
+            Some("Review gates")
+        );
+        apply::validate(&second, &journal.node.store_id).unwrap();
+
+        // Edit journals only the edited tag.
+        decisions
+            .set_tag_purpose("lang", "Which languages")
+            .unwrap();
+        let edit = next_tag_op();
+        assert_eq!(edit.set.len(), 1);
+        assert_eq!(
+            edit.set.get("lang").and_then(Value::as_str),
+            Some("Which languages")
+        );
+        assert_eq!(
+            fs::read_to_string(&tags_path).unwrap(),
+            "lang: Which languages\nreview: Review gates\n"
+        );
+        let index = fs::read_to_string(board.join(".kanban/decisions/INDEX.md")).unwrap();
+        assert!(index.contains("- lang — Which languages"), "{index}");
+
+        // Removal journals a null for that tag only.
+        assert!(decisions.remove_tag_purpose("lang").unwrap());
+        let removal = next_tag_op();
+        assert_eq!(removal.set.len(), 1);
+        assert_eq!(removal.set.get("lang"), Some(&Value::Null));
+        apply::validate(&removal, &journal.node.store_id).unwrap();
+        assert_eq!(
+            fs::read_to_string(&tags_path).unwrap(),
+            "review: Review gates\n"
+        );
+        let index = fs::read_to_string(board.join(".kanban/decisions/INDEX.md")).unwrap();
+        assert!(!index.contains("lang"), "{index}");
+
+        // Removing a missing tag is a no-op without an operation.
+        let before = journal.operations(None).unwrap().len();
+        assert!(!decisions.remove_tag_purpose("lang").unwrap());
+        assert_eq!(journal.operations(None).unwrap().len(), before);
+
+        // tags.yaml journals as decision_tag ops, never as a file or blob.
         for op in journal.operations(None).unwrap() {
             assert_ne!(op.entity, "file");
         }

@@ -92,6 +92,32 @@ fn restore() -> Operation {
     )
 }
 
+fn tag_op(node: &str, seq: u64, wall: u64, set: Value) -> Operation {
+    op(node, seq, wall, "decision_tag", "tags", set)
+}
+
+fn tag_tombstone() -> Operation {
+    op(
+        "a",
+        7,
+        7,
+        "tombstone",
+        "tags",
+        json!({"entity": "decision_tag", "deleted": true}),
+    )
+}
+
+fn tag_restore() -> Operation {
+    op(
+        "a",
+        8,
+        8,
+        "restore",
+        "tags",
+        json!({"entity": "decision_tag"}),
+    )
+}
+
 fn apply(journal: &Journal, ops: &[Operation]) {
     for original in ops {
         let mut incoming = original.clone();
@@ -117,6 +143,10 @@ fn index_file(root: &std::path::Path) -> std::path::PathBuf {
     root.join(".kanban/decisions/INDEX.md")
 }
 
+fn tags_file(root: &std::path::Path) -> std::path::PathBuf {
+    root.join(".kanban/decisions/tags.yaml")
+}
+
 fn local_ops(journal: &Journal) -> Vec<Operation> {
     journal
         .operations(None)
@@ -124,6 +154,76 @@ fn local_ops(journal: &Journal) -> Vec<Operation> {
         .into_iter()
         .filter(|op| op.hlc.2 == journal.node.node_id)
         .collect()
+}
+
+#[test]
+fn tag_purpose_create_edit_remove_project_and_rebuild_index() {
+    let (dir, journal) = synced_journal();
+    apply(&journal, &[project()]);
+    let root = dir.path().join("projects/demo");
+
+    // Create: the purpose lands and the navigator is regenerated locally.
+    apply(
+        &journal,
+        &[tag_op("a", 5, 5, json!({"lang": "Language choices"}))],
+    );
+    assert_eq!(
+        fs::read_to_string(tags_file(&root)).unwrap(),
+        "lang: Language choices\n"
+    );
+    let index = fs::read_to_string(index_file(&root)).unwrap();
+    assert!(index.contains("- lang — Language choices"), "{index}");
+
+    // Another node adds a different tag; both survive, redelivery is inert.
+    apply(
+        &journal,
+        &[tag_op("b", 1, 6, json!({"review": "Review gates"}))],
+    );
+    apply(
+        &journal,
+        &[tag_op("a", 5, 5, json!({"lang": "Language choices"}))],
+    );
+    let text = fs::read_to_string(tags_file(&root)).unwrap();
+    assert!(text.contains("lang: Language choices"), "{text}");
+    assert!(text.contains("review: Review gates"), "{text}");
+
+    // Edit by HLC; the stale value loses on redelivery, review is untouched.
+    apply(
+        &journal,
+        &[tag_op("a", 6, 10, json!({"lang": "Which languages"}))],
+    );
+    apply(
+        &journal,
+        &[tag_op("a", 5, 5, json!({"lang": "Language choices"}))],
+    );
+    let text = fs::read_to_string(tags_file(&root)).unwrap();
+    assert!(text.contains("lang: Which languages"), "{text}");
+    assert!(text.contains("review: Review gates"), "{text}");
+
+    // Removal drops only that tag's entry.
+    apply(&journal, &[tag_op("b", 2, 11, json!({"review": null}))]);
+    assert_eq!(
+        fs::read_to_string(tags_file(&root)).unwrap(),
+        "lang: Which languages\n"
+    );
+    let index = fs::read_to_string(index_file(&root)).unwrap();
+    assert!(index.contains("lang"), "{index}");
+    assert!(!index.contains("review"), "{index}");
+
+    // A whole-file tombstone removes tags.yaml; restore rebuilds it from the
+    // replicated fields, and the navigator follows both times.
+    apply(&journal, &[tag_tombstone()]);
+    assert!(!tags_file(&root).exists());
+    let index = fs::read_to_string(index_file(&root)).unwrap();
+    assert!(!index.contains("lang"), "{index}");
+    apply(&journal, &[tag_restore()]);
+    assert_eq!(
+        fs::read_to_string(tags_file(&root)).unwrap(),
+        "lang: Which languages\n"
+    );
+
+    // Projection never echoes back as local operations.
+    assert!(local_ops(&journal).is_empty(), "{:?}", local_ops(&journal));
 }
 
 #[test]

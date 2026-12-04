@@ -4,8 +4,9 @@
 //! not by `init_board`):
 //!
 //! - `D-NNN.md` — YAML frontmatter + markdown body (the long description)
-//! - `tags.yaml` — tag → purpose; empty purpose is allowed
-//! - `INDEX.md` — derived tag navigator; not a sync entity
+//! - `tags.yaml` — tag → purpose; empty purpose is allowed; replicated as
+//!   `decision_tag` ops (per-tag fields), not as a file
+//! - `INDEX.md` — derived tag navigator; not a sync entity, rebuilt locally
 //!
 //! Display ids are `D-001`, `D-002`, … (`max(live, historical) + 1`, width 3).
 //! The counter is not the task counter. Allocation calls
@@ -33,6 +34,8 @@ use crate::core::timefmt;
 /// every decision was deleted.
 pub const DIR_NAME: &str = "decisions";
 pub const TAGS_FILE: &str = "tags.yaml";
+/// Sync entity id for [`TAGS_FILE`]: the file stem.
+pub const TAGS_STEM: &str = "tags";
 pub const INDEX_FILE: &str = "INDEX.md";
 /// Sync field for the markdown body. It is not a frontmatter key.
 pub const BODY_FIELD: &str = "body";
@@ -333,6 +336,20 @@ impl DecisionStore {
         Ok(())
     }
 
+    /// Forget a tag's purpose. Missing tag is a no-op (`false`). Does not
+    /// touch decision timestamps.
+    pub fn remove_tag_purpose(&self, tag: &str) -> Result<bool> {
+        let _guard = self.lock()?;
+        let tag = require_tag(tag)?;
+        let mut tags = self.read_tags()?;
+        if tags.remove(&tag).is_none() {
+            return Ok(false);
+        }
+        self.write_tags(&tags)?;
+        self.write_index_locked()?;
+        Ok(true)
+    }
+
     /// Navigator text. Does not create the directory; an empty board is readable.
     pub fn index_text(&self) -> Result<String> {
         Ok(render_index(&self.read_tags()?, &self.load_all()?))
@@ -562,6 +579,16 @@ fn require_tag(tag: &str) -> Result<String> {
         Some(tag) => Ok(tag),
         None => Err(KanbanError::Invalid("decision tag is empty".into())),
     }
+}
+
+/// Strict check for the sync boundary: an incoming tag field must already be
+/// normalized (trimming it must not change it), non-empty, and free of control
+/// characters and path separators. [`normalize_one`] is the lenient writer
+/// side; this is the refuse-at-the-door reader side.
+pub fn is_normalized_tag(tag: &str) -> bool {
+    !tag.is_empty()
+        && tag.trim() == tag
+        && !tag.chars().any(|c| c.is_control() || c == '/' || c == '\\')
 }
 
 fn prepare(decision: &mut Decision) -> Result<()> {

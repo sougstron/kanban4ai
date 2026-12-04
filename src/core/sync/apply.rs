@@ -430,13 +430,10 @@ fn component(value: &str) -> Result<&str> {
     Ok(value)
 }
 
-/// The board a projected decision file belongs to (`…/<board>/.kanban/decisions/D-NNN.md`).
+/// The board a projected decisions write belongs to (`…/<board>/.kanban/decisions/…`):
+/// a D-NNN rule file or tags.yaml. INDEX.md is never projected.
 fn decision_board(path: &Path) -> Option<PathBuf> {
-    let name = path.file_name()?.to_str()?;
-    let stem = name.strip_suffix(".md")?;
-    if !crate::core::decision::is_id(stem)
-        || path.parent()?.file_name()?.to_str()? != crate::core::decision::DIR_NAME
-    {
+    if path.parent()?.file_name()?.to_str()? != crate::core::decision::DIR_NAME {
         return None;
     }
     path.ancestors().nth(3).map(Path::to_path_buf)
@@ -464,6 +461,8 @@ pub(super) fn validate(op: &Operation, store: &str) -> Result<()> {
     };
     if real == "file" {
         drift::validate_file(&op.id, &op.set)?;
+    } else if real == "decision_tag" && op.id != crate::core::decision::TAGS_STEM {
+        return Err(invalid("invalid decision tag op id"));
     } else if real == "message" {
         // A message id lives inside its thread file and never names a path.
         // Conflict notes use `sync-conflict:<conflict JSON>`, which may hold a
@@ -491,6 +490,7 @@ pub(super) fn validate(op: &Operation, store: &str) -> Result<()> {
             | "lease"
             | "run"
             | "decision"
+            | "decision_tag"
     ) {
         return Err(invalid("unsupported sync entity"));
     }
@@ -502,10 +502,22 @@ pub(super) fn validate(op: &Operation, store: &str) -> Result<()> {
     if op.entity == "run" {
         run::validate(op)?;
     }
+    if op.entity == "decision_tag" {
+        // Field names are the tags themselves; a purpose must be a string,
+        // its absence (null) removes the entry.
+        for (field, value) in &op.set {
+            if !crate::core::decision::is_normalized_tag(field) {
+                return Err(invalid("invalid decision tag"));
+            }
+            if !value.is_null() && value.as_str().is_none() {
+                return Err(invalid("invalid decision tag purpose"));
+            }
+        }
+    }
     if (op.entity == "tombstone" || op.entity == "restore")
         && !matches!(
             op.set.get("entity").and_then(Value::as_str),
-            Some("task" | "message" | "project" | "config" | "file" | "decision")
+            Some("task" | "message" | "project" | "config" | "file" | "decision" | "decision_tag")
         )
     {
         return Err(invalid("invalid tombstone/restore entity"));
@@ -925,6 +937,30 @@ fn project_files(
                 // render, not save: save stamps updated_at; replicated fields
                 // must land verbatim.
                 writes.insert(path, Some(crate::core::decision::render(&decision)?));
+                continue;
+            }
+            "decision_tag" => {
+                // fields.values is the whole authoritative map (a full write
+                // always diffs every tag); null entries are removed purposes.
+                // No set_path: a tag may contain dots.
+                let path = root
+                    .join(".kanban/decisions")
+                    .join(crate::core::decision::TAGS_FILE);
+                if deleted(state, &project, "decision_tag", &id) {
+                    writes.insert(path, None);
+                    continue;
+                }
+                let mut tags = BTreeMap::new();
+                for (tag, value) in &fields.values {
+                    if let Some(purpose) = value.as_str() {
+                        tags.insert(tag.clone(), purpose.to_owned());
+                    }
+                }
+                let mut text = serde_yaml_ng::to_string(&tags)?;
+                if !text.ends_with('\n') {
+                    text.push('\n');
+                }
+                writes.insert(path, Some(text));
                 continue;
             }
             _ => continue,
