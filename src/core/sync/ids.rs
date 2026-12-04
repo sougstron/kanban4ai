@@ -340,6 +340,29 @@ pub(crate) fn renamed(board: &Path, id: &str) -> Result<Option<String>> {
         .filter(|display| display != id))
 }
 
+/// Highest `D-N` this store has ever known for the board.
+///
+/// Signature contract for [`crate::core::decision::DecisionStore::allocate_id`],
+/// analogous to [`historical_max`]: `&Storage` in, `Result<u64>` out. Unsynced
+/// boards and paths the sync target resolver does not recognize return `Ok(0)`
+/// — they must not error, and they must not consult the task counter.
+/// The sync slice replaces this body; do not add a second definition.
+pub(crate) fn decision_historical_max(board: &Storage) -> Result<u64> {
+    let _ = board;
+    Ok(0)
+}
+
+/// Retired decision display id (`D-N` before collision renumbering) -> current
+/// display id.
+///
+/// Analogous to [`renamed`]: `(board, id) -> Result<Option<String>>`. `None`
+/// when the board is not synced or `id` was never renamed. The sync slice
+/// replaces this body; do not add a second definition.
+pub(crate) fn resolve_decision_alias(board: &Path, id: &str) -> Result<Option<String>> {
+    let _ = (board, id);
+    Ok(None)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

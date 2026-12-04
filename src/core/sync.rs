@@ -31,7 +31,9 @@ pub use format::{
     MIN_SYNC_PROTOCOL, OP_FORMAT, STORE_FORMAT, SYNC_PROTOCOL, accept_store_protocol, enable_sync,
     enabled, max_op_version, negotiate, node_role, protocol_bounds,
 };
-pub(crate) use ids::{historical_max, renamed as renamed_task};
+pub(crate) use ids::{
+    decision_historical_max, historical_max, renamed as renamed_task, resolve_decision_alias,
+};
 pub use ids::{task_display, task_uid};
 pub(crate) use projection::apply_meta;
 pub use projection::{Claim, Lifecycle};

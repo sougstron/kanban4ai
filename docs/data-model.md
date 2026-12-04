@@ -11,6 +11,7 @@ auto-loaded into every agent session. Read it when the task/thread file format, 
 - **Message**: thread entry with `id` (MSG-NNN), role, kind, status, body, `parent_id`, `variants`, author, timestamps, and resolution metadata. Answered questions also store `answer` and `answered_by_role`; open questions may carry a `draft` (the human's in-progress typed answer, stashed by the TUI when the detail closes — cleared when the question is answered).
 - **Thread**: sidecar per-task conversation state with `task_id`, `rev`, and ordered `messages`.
 - **BoardConfig**: columns, rules, thresholds (all configurable per-project).
+- **Decision**: id (`D-NNN`), title, summary, reason, status (`draft`/`active`/`superseded`), tags, `created_at`, `updated_at`, and a markdown body (the long description). Not a task. See **Decisions**.
 
 ## Storage Format
 ```markdown
@@ -143,6 +144,7 @@ inside `.kanban/` is unchanged (see **Projects & Store** for where
 tree at `<work>/.kanban/`.
 
 - `tasks/<status>/` - task Markdown files (status = subdirectory)
+- `decisions/` - decision Markdown (`D-NNN.md`), `tags.yaml` purposes, derived `INDEX.md`. Created on the first decision write, not by `init`. See **Decisions**
 - `threads/` - per-task YAML threads with optimistic `rev` merge
 - `context/` - legacy: large context from older boards (read-only back-compat)
 - `sessions/` - per-session YAML (metadata + heartbeat)
@@ -156,6 +158,70 @@ tree at `<work>/.kanban/`.
 - `backups/<task_id>/` - pre-edit file backups for revert
 - `assets/images/` - pasted image attachments
 - `.lock` - board-wide flock serializing read-modify-write cycles
+
+## Decisions
+
+Project rules agents are expected to read before they work. They are not tasks
+and they are not instruction blobs: their own directory, their own id counter,
+their own sync identity.
+
+```markdown
+---
+id: D-001
+title: Quote timestamps
+summary: Task files quote datetime scalars
+reason: The Python loader keeps quoted scalars as strings
+status: active
+tags:
+- storage
+- yaml
+created_at: '2026-12-04T16:00:00'
+updated_at: '2026-12-04T16:00:00'
+---
+Long description. This body is not a frontmatter field.
+```
+
+Frontmatter keys, in this order: `id`, `title`, `summary`, `reason`, `status`,
+`tags`, `created_at`, `updated_at`. Timestamps use the same quoted naive-local
+dialect as tasks. `tags` is a YAML sequence (empty `tags: []`), unique, first-seen
+order. The markdown after the closing `---` is the long description; sync
+flattens it as the field `body` (not `description`). Status is exactly
+`draft`, `active`, or `superseded` — the misspelling `suspeeded` is rejected.
+Agents see every status and follow only `active`.
+
+`D-NNN` is `max(live files, sync historical) + 1`, zero-padded to 3
+(`D-1000` once the counter passes 999). The counter is not `TASK-NNN`.
+Allocation holds the board lock (`.kanban/.lock`) through the write. An
+unsynced board may reuse a deleted number, the same way tasks do; a synced
+board must not, because deleted and renumbered claims stay in the decision
+history. A retired display id resolves to the current one when the old file
+is gone.
+
+`tags.yaml` is a mapping of tag → purpose. An empty purpose is allowed. Tag
+names are trimmed, case-sensitive, and must not contain `/`, `\`, or control
+characters. Editing a purpose does not stamp decision `updated_at`.
+
+`INDEX.md` is a derived navigator, regenerated under the board lock on every
+local write and by `core::decision::rebuild_index(board)` after sync apply.
+It lists tags and purposes in tag-name order, plus an `Untagged:` line when
+any decision has no tag. It is not a sync entity (`target()` must ignore it)
+and is written with a raw atomic replace so capture never journals it. An
+empty board has no `decisions/` directory; `index_text()` still returns a
+readable navigator (`No decision tags yet.`). Reads do not create the
+directory and do not change `updated_at`. `updated_at` moves only on a local
+save (or when sync replicates a newer value).
+
+Writes of `D-NNN.md` and `tags.yaml` go through `atomic_write_text`, so an
+armed store captures them. Delete calls `capture(path, None)` before unlink,
+so a synced delete becomes a tombstone rather than a missing file. Confirming
+a delete is a UI concern; the store does not prompt and does not use task
+abandon or project trash.
+
+Backup must copy the whole `decisions/` directory with the board
+(`BOARD_DIRS` and the snapshot walk in `src/core/backup.rs`). Leaving it out
+makes a restore look like every decision was deleted, and sync then tombstones
+them. `INDEX.md` is included in that directory copy even though it is not
+replicated; apply rebuilds it.
 
 Provider limit snapshots are machine-wide, not per board: they live in
 `<store>/limits.json`, next to the claude statusline bridge's
