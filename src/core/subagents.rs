@@ -16,6 +16,7 @@
 
 use std::fs;
 
+use crate::agent::{backend_config, resolve_backend_name, stored_backend_models};
 use crate::core::config::{AgentRole, OrchestrationSettings, SpawnHelperModel};
 use crate::core::error::{KanbanError, Result};
 use crate::core::models::{
@@ -210,6 +211,46 @@ impl Operations {
                 ));
             }
             let orch = OrchestrationSettings::from_mapping(&board.orchestration);
+            let guidance = format!(
+                "omit --backend/--model/--effort to use the board's subagent model ({}); to override use e.g. --backend claude --model haiku",
+                board.task_subagent_model(&parent).as_str()
+            );
+            if let Some(backend) = request.backend.as_deref()
+                && !board.agents.contains_key(backend)
+            {
+                return Err(KanbanError::Invalid(format!(
+                    "unknown backend '{backend}'; {guidance}"
+                )));
+            }
+            let backend = request
+                .backend
+                .clone()
+                .unwrap_or_else(|| resolve_backend_name(&board, &parent));
+            if let Some(model) = request.model.as_deref() {
+                let profile = matches!(
+                    model,
+                    "same" | "executor_middle" | "executor_cheap" | "middle" | "cheap"
+                ) || orch.roles.contains_key(model);
+                let backend_prefix = model
+                    .split_once('/')
+                    .is_some_and(|(prefix, _)| board.agents.contains_key(prefix));
+                if profile
+                    || (backend_prefix
+                        && !matches!(backend.as_str(), "opencode" | "pi" | "omp" | "omo"))
+                {
+                    return Err(KanbanError::Invalid(format!(
+                        "invalid subagent model '{model}'; {guidance}"
+                    )));
+                }
+                let command = backend_config(&board, &backend)?.command;
+                if let Some(models) = stored_backend_models(&backend, &command)
+                    && !models.iter().any(|known| known == model)
+                {
+                    eprintln!(
+                        "warning: model '{model}' is absent from the cached {backend} catalog"
+                    );
+                }
+            }
             let max_depth = orch.subagents.max_depth;
             if self.subagent_depth(&parent)? >= max_depth {
                 return Err(KanbanError::Permission(format!(

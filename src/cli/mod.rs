@@ -4,11 +4,13 @@
 mod backup;
 mod bridge;
 mod daemon;
+mod guide;
 mod init;
 mod net;
 mod project;
 mod resolve;
 pub(crate) mod serve;
+mod skill;
 
 use std::fs;
 #[cfg(unix)]
@@ -69,6 +71,16 @@ impl Toggle {
 
 #[derive(Subcommand)]
 enum Command {
+    /// Print a version-matched role or TUI guide.
+    Guide {
+        #[arg(value_enum, default_value = "agent")]
+        topic: guide::Topic,
+    },
+    /// Install agent skills.
+    Skill {
+        #[command(subcommand)]
+        command: skill::SkillCommand,
+    },
     /// Create a new task.
     Create {
         title: String,
@@ -1124,8 +1136,14 @@ fn env_session(explicit: Option<String>) -> String {
 
 pub fn run() -> ExitCode {
     let cli = Cli::parse();
-    let startup =
-        crate::core::project::store_root().and_then(|root| crate::core::sync::prepare(&root));
+    let startup = if matches!(
+        &cli.command,
+        Some(Command::Guide { .. } | Command::Skill { .. })
+    ) {
+        Ok(())
+    } else {
+        crate::core::project::store_root().and_then(|root| crate::core::sync::prepare(&root))
+    };
     match startup.and_then(|()| dispatch(cli)) {
         Ok(code) => code,
         Err(err) => {
@@ -1298,6 +1316,8 @@ fn print_update_report(status: &update::UpdateStatus) {
 fn dispatch(cli: Cli) -> Result<ExitCode> {
     let command = cli.command.unwrap_or(Command::Tui);
     match command {
+        Command::Guide { topic } => return guide::run(topic),
+        Command::Skill { command } => return skill::run(command),
         Command::Init { path, copy, force } => return init::init(&path, copy, force),
         Command::Project(command) => return project::run(command),
         Command::Backup {
@@ -2478,6 +2498,8 @@ fn dispatch(cli: Cli) -> Result<ExitCode> {
             }
         }
         Command::Tui
+        | Command::Guide { .. }
+        | Command::Skill { .. }
         | Command::Net { .. }
         | Command::Limits { .. }
         | Command::Stats { .. }

@@ -2158,6 +2158,69 @@ fn opencode_parent(env: &Env) -> kanban4ai::core::models::Task {
 }
 
 #[test]
+fn warmed_catalog_is_used_by_spawn_processes() {
+    if let Some(command) = std::env::var_os("KANBAN_TEST_CATALOG_COMMAND") {
+        assert!(kanban4ai::agent::backend_catalog("opencode", command.to_str().unwrap()).is_some());
+        return;
+    }
+    use std::os::unix::fs::PermissionsExt;
+    let env = board();
+    let parent = opencode_parent(&env);
+    let script = env.work().join("catalog.sh");
+    let calls = env.work().join("calls");
+    std::fs::write(
+        &script,
+        format!(
+            "#!/bin/sh\necho called >> '{}'\necho provider/known\n",
+            calls.display()
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+    fake_subagent_backend(&env, false);
+    let config = format!(
+        "notifications:\n  enabled: false\nauto_launch:\n  enabled: false\n  role: orchestrator\nagents:\n  opencode:\n    command: {}\n",
+        script.display()
+    );
+    write_board_config(&env, &config);
+    assert!(
+        std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "warmed_catalog_is_used_by_spawn_processes"])
+            .env("KANBAN_HOME", env.store())
+            .env("KANBAN_TEST_CATALOG_COMMAND", &script)
+            .status()
+            .unwrap()
+            .success()
+    );
+    for (args, warned) in [
+        (
+            vec!["sub", "spawn", "Known", "--model", "provider/known"],
+            false,
+        ),
+        (
+            vec!["sub", "spawn", "Unknown", "--model", "provider/missing"],
+            true,
+        ),
+        (vec!["spawn", "Legacy", "--model", "provider/missing"], true),
+    ] {
+        let output = kanban(&env)
+            .env("KANBAN_SESSION", "ses-parent")
+            .env("KANBAN_TASK_ID", &parent.id)
+            .args(args)
+            .assert()
+            .success()
+            .get_output()
+            .stderr
+            .clone();
+        assert_eq!(
+            String::from_utf8_lossy(&output).contains("absent from the cached"),
+            warned
+        );
+    }
+    assert_eq!(std::fs::read_to_string(calls).unwrap().lines().count(), 1);
+}
+
+#[test]
 fn fanout_cli_spawn_output_wait_and_role() {
     let env = board();
     let ops = Operations::new(env.data_root());
@@ -2410,4 +2473,48 @@ fn edit_toggles_the_per_task_bot_opt_ins() {
         .args(["edit", "TASK-404", "--promptmax", "on"])
         .assert()
         .failure();
+}
+
+#[test]
+fn guides_work_outside_a_board_and_include_live_help() {
+    let env = Env::new();
+    for (topic, expected) in [
+        ("agent", "Executor lifecycle"),
+        ("subagent", "subagent"),
+        ("orchestrator", "Orchestrator lifecycle"),
+        ("planner", "depends_on"),
+        ("controls", "TUI Keyboard Shortcuts"),
+    ] {
+        kanban(&env)
+            .args(["guide", topic])
+            .assert()
+            .success()
+            .stdout(predicate::str::contains(expected));
+    }
+    kanban(&env)
+        .args(["guide", "subagent"])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("--summary"))
+        .stdout(predicate::str::contains("--from-project"))
+        .stdout(predicate::str::contains(
+            "readonly children use the project checkout by default",
+        ));
+    kanban(&env)
+        .args(["guide", "orchestrator"])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("--readonly --from-parent"));
+    kanban(&env)
+        .args(["guide", "agent"])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("heartbeat periodically"))
+        .stdout(predicate::str::contains("Update session heartbeat"));
+    kanban(&env)
+        .arg("guide")
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("Executor lifecycle"));
+    kanban(&env).args(["guide", "unknown"]).assert().failure();
 }
