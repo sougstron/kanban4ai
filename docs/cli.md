@@ -3,6 +3,8 @@
 Reference detail split out of [AGENTS.md](../AGENTS.md) so it is not
 auto-loaded into every agent session. Read it when you need the exact flags of a `kanban` subcommand (`kanban <cmd> --help` is authoritative).
 
+`kanban decision` (index, list, show) is not in this binary yet. The stale-age contract those commands must follow, and the `decision_stale_days` store-config key, are in `docs/decisions.md`.
+
 ## CLI Commands (implemented)
 - `kanban guide [agent|subagent|orchestrator|planner|controls]` - Print the installed version’s role guidance, live command help, or embedded TUI reference. Defaults to `agent`; works outside a board.
 - `kanban skill install [--codex|--agents|--claude]` - Install the bundled skill outside a board. By default installs for both agent and Claude locations; `--codex` / `--agents` select `~/.agents/skills`, and `--claude` selects `~/.claude/skills`.

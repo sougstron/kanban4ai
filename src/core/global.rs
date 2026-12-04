@@ -30,6 +30,10 @@ pub const PROJECT_SORT_SMART: &str = "smart";
 /// Projects-list ordering: like [`PROJECT_SORT_SMART`] but the final stage is
 /// alphabetical by display name instead of recency.
 pub const PROJECT_SORT_SMART_NAME: &str = "smart_name";
+/// Whole days after which an active project decision is stale. `0` disables the warning.
+pub const DEFAULT_DECISION_STALE_DAYS: u32 = 60;
+/// Word `decision list` appends, and the JSON `"stale"` key, when a rule is stale.
+pub const DECISION_STALE_MARK: &str = "stale";
 
 /// Default `kanban daemon` tick interval when the store config omits one.
 pub const DEFAULT_DAEMON_INTERVAL_SECS: u64 = 60;
@@ -162,6 +166,11 @@ pub struct GlobalConfig {
     pub backup: Mapping,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub archive_retention_days: Option<u32>,
+    /// Whole days after `updated_at` at which an active project decision is stale.
+    /// Missing is [`DEFAULT_DECISION_STALE_DAYS`]. `0` disables the warning.
+    /// Replicated like [`Self::archive_retention_days`]: not a local-config section.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub decision_stale_days: Option<u32>,
     /// Project trash (`trash.retention_days`). Machine-local like `backup`.
     #[serde(default, skip_serializing_if = "Mapping::is_empty")]
     pub trash: Mapping,
@@ -509,6 +518,13 @@ impl GlobalConfig {
         self.archive_retention_days.unwrap_or(30)
     }
 
+    /// `decision_stale_days`. Missing is [`DEFAULT_DECISION_STALE_DAYS`].
+    /// `0` disables the stale warning.
+    pub fn decision_stale_days(&self) -> u32 {
+        self.decision_stale_days
+            .unwrap_or(DEFAULT_DECISION_STALE_DAYS)
+    }
+
     /// `backup:` with missing or unusable keys replaced by [`BackupPolicy::default`].
     pub fn backup_policy(&self) -> BackupPolicy {
         BackupPolicy::from_mapping(&self.backup)
@@ -639,6 +655,20 @@ pub fn order_backends(names: &mut [String], order: &[String]) {
             .position(|known| known == name)
             .unwrap_or(order.len())
     });
+}
+
+/// Whether a decision last updated at `updated_at` is stale at `now`.
+///
+/// `stale_days == 0` is never stale. Otherwise the decision is stale when
+/// `(now - updated_at).num_days() >= stale_days`: the same whole-day truncation
+/// archive expiry uses (`>=`, not `>`). A future `updated_at` is not stale.
+/// An age equal to the threshold is stale.
+pub fn decision_age_is_stale(
+    updated_at: chrono::NaiveDateTime,
+    now: chrono::NaiveDateTime,
+    stale_days: u32,
+) -> bool {
+    stale_days > 0 && (now - updated_at).num_days() >= i64::from(stale_days)
 }
 
 fn positive_u64(value: &Value) -> Option<u64> {
@@ -961,5 +991,54 @@ mod tests {
         let raw = std::fs::read_to_string(store.global_config_path()).expect("raw");
         assert!(raw.contains("keep-me"), "{raw}");
         assert!(raw.contains("extra_root"), "{raw}");
+    }
+
+    #[test]
+    fn decision_stale_days_defaults_round_trip_and_age_threshold() {
+        let dir = tempfile::tempdir().expect("store");
+        let store = ProjectStore::at(dir.path());
+        let config = store.load_global_config().unwrap();
+        assert_eq!(config.decision_stale_days(), DEFAULT_DECISION_STALE_DAYS);
+        assert!(
+            !crate::core::sync::local_config_sections().contains(&"decision_stale_days"),
+            "decision_stale_days must replicate like archive_retention_days"
+        );
+
+        let updated =
+            chrono::NaiveDateTime::parse_from_str("2026-01-01T00:00:00", "%Y-%m-%dT%H:%M:%S")
+                .unwrap();
+        let exactly = updated + chrono::Duration::days(60);
+        let one_second_under = exactly - chrono::Duration::seconds(1);
+        let future = updated + chrono::Duration::days(1);
+        assert!(decision_age_is_stale(updated, exactly, 60));
+        assert!(!decision_age_is_stale(updated, one_second_under, 60));
+        assert!(!decision_age_is_stale(updated, future, 60));
+        assert!(!decision_age_is_stale(updated, exactly, 0));
+        assert!(!decision_age_is_stale(future, updated, 60));
+
+        let mut config = store.load_global_config().unwrap();
+        config.decision_stale_days = Some(0);
+        config.archive_retention_days = Some(30);
+        store.save_global_config(&config).unwrap();
+        let loaded = store.load_global_config().unwrap();
+        assert_eq!(loaded.decision_stale_days(), 0);
+        assert_eq!(loaded.archive_retention_days(), 30);
+        let raw = std::fs::read_to_string(store.global_config_path()).unwrap();
+        assert!(
+            raw.lines().any(|line| line == "decision_stale_days: 0"),
+            "key must be top-level so sync replicates it: {raw}"
+        );
+
+        config.decision_stale_days = Some(45);
+        store.save_global_config(&config).unwrap();
+        assert_eq!(
+            store.load_global_config().unwrap().decision_stale_days(),
+            45
+        );
+        let at_45 = updated + chrono::Duration::days(45);
+        let under_45 = at_45 - chrono::Duration::seconds(1);
+        assert!(decision_age_is_stale(updated, at_45, 45));
+        assert!(!decision_age_is_stale(updated, under_45, 45));
+        assert!(decision_age_is_stale(updated, exactly, 45));
     }
 }

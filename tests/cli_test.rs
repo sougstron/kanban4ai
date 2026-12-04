@@ -2510,7 +2510,25 @@ fn guides_work_outside_a_board_and_include_live_help() {
         .assert()
         .success()
         .stdout(predicate::str::contains("heartbeat periodically"))
-        .stdout(predicate::str::contains("Update session heartbeat"));
+        .stdout(predicate::str::contains("Update session heartbeat"))
+        .stdout(predicate::str::contains("decision index"))
+        .stdout(predicate::str::contains("decision show <D-ID>"));
+    kanban(&env)
+        .args(["guide", "subagent"])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("decision index"))
+        .stdout(predicate::str::contains("Do not use kanban ask"));
+    kanban(&env)
+        .args(["guide", "orchestrator"])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("decision index"));
+    kanban(&env)
+        .args(["guide", "planner"])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("decision index"));
     kanban(&env)
         .arg("guide")
         .assert()
