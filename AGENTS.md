@@ -47,6 +47,7 @@ Load only what the task touches:
 | `docs/sync.md` | Multi-node sync spec (star via sync server, laptop / server / mobile, Tailscale): replication, HLC/LWW, local task IDs, `serve` protocol 3, error codes |
 | `docs/sync-server.md` | How to run the sync server, connect machines, reverse proxy/TLS, migrate from 0.8 peers/relay |
 | `docs/backup.md` | `kanban backup`: store snapshots, restore modes, retention |
+| `docs/decisions.md` | Project decision stale age (`decision_stale_days`), prompt and skill contract |
 | [docs/android.md](docs/android.md) | Phone setup (aarch64 Arch/proot), Android process survival, managed Tailscale and offline workflow |
 | `docs/token-profile.md` | Measured token cost of the board, and where to cut |
 

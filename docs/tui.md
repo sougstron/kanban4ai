@@ -222,7 +222,9 @@ The Diff tab does not count; the thread itself has to be showing that end.
   Settings"): the same tabs minus Prompt and the inherit checkboxes, project
   name, theme and isolation row — they edit the global values the projects
   inherit. Its Common tab adds the machine-only settings (Updates section,
-  Esc-from-board, project sorting, update check on open). Its **Auto** tab
+  Esc-from-board, project sorting, update check on open) and the replicated
+  store keys **Archive retention, days (0 = off)** and **Decision stale, days
+  (0 = off)** (`decision_stale_days`, default 60; see `docs/decisions.md`). Its **Auto** tab
   edits auto mode (`docs/config.md`, "Auto mode"): the on/off switch,
   **Questions** (ticked: an arbiter agent answers; unticked: the agent
   decides itself), the arbiter's agent settings (same picker as the

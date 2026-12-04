@@ -179,6 +179,9 @@ fn subagent_instructions_reach_only_subagents_and_project_ones_never_do() {
     assert!(!sub_resume.contains("PROJECT-WIDE RULE"));
     assert!(!sub_resume.contains("suggest"));
     assert!(!sub_resume.contains("heartbeat"));
+    assert!(sub_resume.contains("decision index"));
+    assert!(sub_resume.contains("decision show <D-ID>"));
+    assert!(sub_resume.contains("Name it in the summary"));
 
     let parent_prompt =
         build_agent_prompt(dir.path(), &parent, "ses-parent", false, Role::Executor).unwrap();

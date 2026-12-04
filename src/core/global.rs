@@ -30,6 +30,10 @@ pub const PROJECT_SORT_SMART: &str = "smart";
 /// Projects-list ordering: like [`PROJECT_SORT_SMART`] but the final stage is
 /// alphabetical by display name instead of recency.
 pub const PROJECT_SORT_SMART_NAME: &str = "smart_name";
+/// Whole days after which an active project decision is stale. `0` disables the warning.
+pub const DEFAULT_DECISION_STALE_DAYS: u32 = 60;
+/// Word `decision list` appends, and the JSON `"stale"` key, when a rule is stale.
+pub const DECISION_STALE_MARK: &str = "stale";
 
 /// Default `kanban daemon` tick interval when the store config omits one.
 pub const DEFAULT_DAEMON_INTERVAL_SECS: u64 = 60;
@@ -162,6 +166,11 @@ pub struct GlobalConfig {
     pub backup: Mapping,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub archive_retention_days: Option<u32>,
+    /// Whole days after `updated_at` at which an active project decision is stale.
+    /// Missing is [`DEFAULT_DECISION_STALE_DAYS`]. `0` disables the warning.
+    /// Replicated like [`Self::archive_retention_days`]: not a local-config section.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub decision_stale_days: Option<u32>,
     /// Project trash (`trash.retention_days`). Machine-local like `backup`.
     #[serde(default, skip_serializing_if = "Mapping::is_empty")]
     pub trash: Mapping,
@@ -509,6 +518,13 @@ impl GlobalConfig {
         self.archive_retention_days.unwrap_or(30)
     }
 
+    /// `decision_stale_days`. Missing is [`DEFAULT_DECISION_STALE_DAYS`].
+    /// `0` disables the stale warning.
+    pub fn decision_stale_days(&self) -> u32 {
+        self.decision_stale_days
+            .unwrap_or(DEFAULT_DECISION_STALE_DAYS)
+    }
+
     /// `backup:` with missing or unusable keys replaced by [`BackupPolicy::default`].
     pub fn backup_policy(&self) -> BackupPolicy {
         BackupPolicy::from_mapping(&self.backup)
@@ -639,6 +655,20 @@ pub fn order_backends(names: &mut [String], order: &[String]) {
             .position(|known| known == name)
             .unwrap_or(order.len())
     });
+}
+
+/// Whether a decision last updated at `updated_at` is stale at `now`.
+///
+/// `stale_days == 0` is never stale. Otherwise the decision is stale when
+/// `(now - updated_at).num_days() >= stale_days`: the same whole-day truncation
+/// archive expiry uses (`>=`, not `>`). A future `updated_at` is not stale.
+/// An age equal to the threshold is stale.
+pub fn decision_age_is_stale(
+    updated_at: chrono::NaiveDateTime,
+    now: chrono::NaiveDateTime,
+    stale_days: u32,
+) -> bool {
+    stale_days > 0 && (now - updated_at).num_days() >= i64::from(stale_days)
 }
 
 fn positive_u64(value: &Value) -> Option<u64> {

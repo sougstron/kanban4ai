@@ -743,3 +743,12 @@ The background store pump or serve checks hourly. In a paired store the
 server expires tasks and sync delivers deletions when clients reconnect.
 Restoring and rearchiving starts a fresh period. Older archived tasks use
 their last update as a conservative estimate of when they entered Archive.
+
+Global settings → Common → **Decision stale, days (0 = off)** controls
+`decision_stale_days` in the same store config. The default is 60 whole days.
+`0` disables the warning. An active decision is stale when `updated_at` is at
+least that many whole days before now (`>=`, the same truncation archive
+expiry uses). A future `updated_at` is not stale. `kanban decision list` and
+`decision show` mark those rules with the word `stale` (JSON key `"stale"`).
+The key is top-level, like `archive_retention_days`, so sync replicates it
+and it is not part of `local_config_sections`. See `docs/decisions.md`.

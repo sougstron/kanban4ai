@@ -5827,6 +5827,8 @@ impl App {
         modal.escape_to_projects = config.escape_to_projects();
         *modal.archive_retention_days =
             super::dialogs::one_line(&config.archive_retention_days().to_string());
+        *modal.decision_stale_days =
+            super::dialogs::one_line(&config.decision_stale_days().to_string());
         *modal.project_sort = super::dialogs::one_line(config.project_sort());
         modal.update_check_on_open = config.update_check_on_open();
         *modal.theme = TextArea::new(vec![
@@ -8287,6 +8289,20 @@ impl App {
                                 )
                             })?,
                     );
+                    config.decision_stale_days = Some(
+                        modal
+                            .decision_stale_days
+                            .lines()
+                            .join("")
+                            .trim()
+                            .parse()
+                            .map_err(|_| {
+                                KanbanError::Invalid(
+                                    "Decision stale days must be a non-negative number of days"
+                                        .into(),
+                                )
+                            })?,
+                    );
                     config.set_project_sort(
                         &modal
                             .project_sort_text()
@@ -9979,6 +9995,7 @@ fn selector_index(modal: &ModalState, field: DialogField) -> Option<usize> {
         | DialogField::InheritDesigner
         | DialogField::InheritReviewer
         | DialogField::ArchiveRetentionDays
+        | DialogField::DecisionStaleDays
         | DialogField::SpawnMaxDepth
         | DialogField::SpawnMaxChildren
         | DialogField::InheritExecutor

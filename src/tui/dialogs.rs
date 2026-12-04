@@ -178,6 +178,8 @@ pub enum DialogField {
     HideKanbanMessages,
     EscapeToProjects,
     ArchiveRetentionDays,
+    /// Global Settings Common: `decision_stale_days`. `0` disables the warning.
+    DecisionStaleDays,
     ProjectSort,
     UpdateCheckOnOpen,
     ProjectVisibility,
@@ -441,11 +443,12 @@ const SETTINGS_PAGE_INSTRUCTIONS_FIELDS: [DialogField; 4] = [
 /// The Global Settings Common page: the machine-only settings first, then
 /// the global half of every inheritable group on that tab. The other tabs
 /// are the project pages minus their inherit checkbox.
-const GLOBAL_SETTINGS_PAGE_COMMON_FIELDS: [DialogField; 21] = [
+const GLOBAL_SETTINGS_PAGE_COMMON_FIELDS: [DialogField; 22] = [
     DialogField::Theme,
     DialogField::FollowHyprlandTheme,
     DialogField::EscapeToProjects,
     DialogField::ArchiveRetentionDays,
+    DialogField::DecisionStaleDays,
     DialogField::UpdateCheckOnOpen,
     DialogField::AgentSettings,
     DialogField::TaskSort,
@@ -576,6 +579,7 @@ pub(crate) fn tab_for_field(field: DialogField) -> Option<SettingsTab> {
         | DialogField::InheritDetailTab
         | DialogField::EscapeToProjects
         | DialogField::ArchiveRetentionDays
+        | DialogField::DecisionStaleDays
         | DialogField::UpdateCheckOnOpen => Some(SettingsTab::Common),
         DialogField::InheritDesigner
         | DialogField::DesignerEnabled
@@ -957,6 +961,7 @@ pub struct ModalState {
     /// self-update may replace the binary.
     pub update_upgrade_command: Option<String>,
     pub archive_retention_days: Box<TextArea<'static>>,
+    pub decision_stale_days: Box<TextArea<'static>>,
     pub project_sort: Box<TextArea<'static>>,
     pub form_scroll: usize,
     pub error: Option<String>,
@@ -1125,6 +1130,7 @@ impl ModalState {
             update_check_error: None,
             update_upgrade_command: None,
             archive_retention_days: Box::new(one_line("30")),
+            decision_stale_days: Box::new(one_line("60")),
             project_sort: Box::new(one_line("name")),
             form_scroll: 0,
             error: None,
@@ -1473,6 +1479,7 @@ impl ModalState {
             DialogField::SubagentInstructions => &mut self.subagent_instructions,
             DialogField::Answer => &mut self.answer,
             DialogField::ArchiveRetentionDays => &mut self.archive_retention_days,
+            DialogField::DecisionStaleDays => &mut self.decision_stale_days,
             DialogField::SpawnMaxDepth => &mut self.spawn_max_depth,
             DialogField::SpawnMaxChildren => &mut self.spawn_max_children,
             DialogField::SubagentMaxParallel => &mut self.subagent_max_parallel,
@@ -2559,6 +2566,7 @@ impl ModalState {
                 | DialogField::AutoModeArbiterTimeout
                 | DialogField::AutoModeMaxResolverRuns
                 | DialogField::ArchiveRetentionDays
+                | DialogField::DecisionStaleDays
                 | DialogField::ExecutorWeekThreshold
                 | DialogField::ExecutorFiveHourThreshold
         )
@@ -2656,6 +2664,7 @@ impl ModalState {
             DialogField::Agent => &mut self.agent,
             DialogField::ChainTo => &mut self.chain_to,
             DialogField::ArchiveRetentionDays => &mut self.archive_retention_days,
+            DialogField::DecisionStaleDays => &mut self.decision_stale_days,
             DialogField::SpawnMaxDepth => &mut self.spawn_max_depth,
             DialogField::SpawnMaxChildren => &mut self.spawn_max_children,
             DialogField::SubagentMaxParallel => &mut self.subagent_max_parallel,
@@ -3385,6 +3394,7 @@ impl ModalState {
             self.escape_to_projects.to_string(),
             self.update_check_on_open.to_string(),
             raw_textarea_text(&self.archive_retention_days),
+            raw_textarea_text(&self.decision_stale_days),
             raw_textarea_text(&self.project_sort),
             self.project_sort_selected.to_string(),
             self.project_visibility
@@ -4737,6 +4747,7 @@ fn task_field_min_height(field: DialogField) -> u16 {
         | DialogField::AutoModeArbiterTimeout
         | DialogField::AutoModeMaxResolverRuns
         | DialogField::ArchiveRetentionDays
+        | DialogField::DecisionStaleDays
         | DialogField::MaxRunningTotal
         | DialogField::MaxRunningDesigner
         | DialogField::MaxRunningReviewer
@@ -5775,6 +5786,15 @@ fn render_selector_field(
             &modal.archive_retention_days,
             area,
             "Archive retention, days (0 = off)",
+            modal.active_field() == field,
+            app.is_hovered(HitAction::ModalField(field)),
+        ),
+        DialogField::DecisionStaleDays => render_textarea(
+            frame,
+            app,
+            &modal.decision_stale_days,
+            area,
+            "Decision stale, days (0 = off)",
             modal.active_field() == field,
             app.is_hovered(HitAction::ModalField(field)),
         ),
