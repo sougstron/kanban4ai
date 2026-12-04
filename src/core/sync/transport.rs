@@ -928,6 +928,12 @@ pub(crate) fn allowed_path(path: &str) -> Result<()> {
             STATUSES.contains(status) && file.ends_with(".md")
         }
         ["projects", _, ".kanban", "threads", file] => file.ends_with(".yaml"),
+        // Decision rule files only: INDEX.md and tags.yaml are derived or
+        // machine-local and never replicate or drift.
+        ["projects", _, ".kanban", "decisions", file] => match file.strip_suffix(".md") {
+            Some(stem) => crate::core::decision::is_id(stem),
+            None => false,
+        },
         ["projects", _, ".kanban", rest @ ..] => BOARD_TREES.iter().any(|tree| {
             let mut parts = rest.iter().copied();
             tree.split('/').all(|part| parts.next() == Some(part)) && parts.next().is_some()
@@ -1122,6 +1128,15 @@ pub(super) fn board_files(board: &Path) -> Result<Vec<PathBuf>> {
         read_files(&board.join(".kanban/threads"))?
             .into_iter()
             .filter(|p| p.extension().is_some_and(|e| e == "yaml")),
+    );
+    files.extend(
+        read_files(&board.join(".kanban/decisions"))?
+            .into_iter()
+            .filter(|p| {
+                p.file_stem()
+                    .and_then(|stem| stem.to_str())
+                    .is_some_and(crate::core::decision::is_id)
+            }),
     );
     for tree in BOARD_TREES {
         let path = board.join(".kanban").join(tree);

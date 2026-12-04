@@ -969,7 +969,10 @@ fn plan_capture(
             state,
             &project,
             &target.id,
-            before.is_null(),
+            // Only the write hook can observe a creation: a folded file
+            // (drift scan, reconcile) predates its capture, so a decision
+            // created outside sync keeps its display id as uid.
+            before.is_null() && before_override.is_none(),
         )?)
     } else {
         None

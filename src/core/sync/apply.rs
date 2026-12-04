@@ -391,6 +391,20 @@ impl Journal {
         atomic_write_text_raw(&path, &json(&pending)?)?;
         finish(&self.root, &pending)?;
         fs::remove_file(path)?;
+        // Decision files landed under locks held since the transaction start;
+        // rebuild the derived navigator. Every project board is locked here,
+        // so the rebuild takes its board lock reentrantly and keeps the
+        // board-before-sync lock order. INDEX.md is a raw write: it never
+        // journals and never drifts.
+        let mut decision_boards = BTreeSet::new();
+        for write in pending.writes.keys() {
+            if let Some(board) = decision_board(write) {
+                decision_boards.insert(board);
+            }
+        }
+        for board in &decision_boards {
+            crate::core::decision::rebuild_index(board)?;
+        }
         state.vector = segments::heads(&self.root, &state.compacted)?;
         projection::note_ops(&self.root, pending.operations.len() as u64)?;
         let pruned = if projection::checkpoint(&self.root, &state, &prune_meta, false)?
@@ -414,6 +428,18 @@ fn component(value: &str) -> Result<&str> {
         return Err(invalid("invalid sync path component"));
     }
     Ok(value)
+}
+
+/// The board a projected decision file belongs to (`…/<board>/.kanban/decisions/D-NNN.md`).
+fn decision_board(path: &Path) -> Option<PathBuf> {
+    let name = path.file_name()?.to_str()?;
+    let stem = name.strip_suffix(".md")?;
+    if !crate::core::decision::is_id(stem)
+        || path.parent()?.file_name()?.to_str()? != crate::core::decision::DIR_NAME
+    {
+        return None;
+    }
+    path.ancestors().nth(3).map(Path::to_path_buf)
 }
 
 fn journal_compacted(root: &Path, node: &str) -> u64 {
@@ -676,6 +702,7 @@ fn project_files(
 ) -> Result<()> {
     let mut include_all = scope.include_all;
     let renames = ids::reassign(state);
+    ids::bind_decisions(state);
     if !renames.renamed().is_empty() {
         include_all = true;
     }
@@ -860,6 +887,39 @@ fn project_files(
                     continue;
                 }
                 path
+            }
+            "decision" => {
+                let Some(display) = ids::decision_display_for(state, &project, &id) else {
+                    continue;
+                };
+                component(&display)?;
+                let path = root.join(".kanban/decisions").join(format!("{display}.md"));
+                if deleted(state, &project, "decision", &id) {
+                    writes.insert(path, None);
+                    continue;
+                }
+                let old_path = old_root.join(
+                    path.strip_prefix(&root)
+                        .map_err(|e| invalid(&e.to_string()))?,
+                );
+                let mut value = object_at(&old_path, "decision")?;
+                if old_path != path {
+                    writes.entry(old_path).or_insert(None);
+                }
+                for (field, new) in &fields.values {
+                    set_path(&mut value, field, new);
+                }
+                set_path(&mut value, "id", &Value::String(display.clone()));
+                // Deltas can arrive before creation: only publish a complete
+                // decision, a later op re-projects once the create landed.
+                let Ok(decision) = serde_json::from_value::<crate::core::decision::Decision>(value)
+                else {
+                    continue;
+                };
+                // render, not save: save stamps updated_at; replicated fields
+                // must land verbatim.
+                writes.insert(path, Some(crate::core::decision::render(&decision)?));
+                continue;
             }
             _ => continue,
         };

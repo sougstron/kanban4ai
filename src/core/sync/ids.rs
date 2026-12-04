@@ -108,6 +108,63 @@ pub(super) fn capture_decision_uid(
     Ok(uid)
 }
 
+/// The display id a decision UID projects under on this node: its existing
+/// binding, else the replicated claim from the creation op, else the UID
+/// itself when it is a decision id. `None` when the UID has no display yet,
+/// e.g. a delta that outran its create op from another node.
+pub(super) fn decision_display_for(
+    state: &JournalState,
+    project: &str,
+    uid: &str,
+) -> Option<String> {
+    state
+        .decision_uids
+        .iter()
+        .find_map(|(k, value)| {
+            let (p, _, display): (String, String, String) = serde_json::from_str(k).ok()?;
+            (p == project && value == uid).then_some(display)
+        })
+        .or_else(|| {
+            state
+                .lifecycle
+                .get(&key(project, "decision", uid))?
+                .claim
+                .as_ref()
+                .map(|claim| claim.id.clone())
+        })
+        .or_else(|| crate::core::decision::is_id(uid).then(|| uid.to_owned()))
+}
+
+/// Bind every known decision UID to its display id so projection can name
+/// files and later local captures reuse the replicated UID. Decisions never
+/// renumber here: collision allocation is a later slice, so a display id held
+/// by another UID is left untouched instead of rebound.
+pub(super) fn bind_decisions(state: &mut JournalState) {
+    let decisions: Vec<(String, String)> = state
+        .fields
+        .keys()
+        .filter_map(|k| {
+            serde_json::from_str::<(String, String, String)>(k)
+                .ok()
+                .filter(|(_, entity, _)| entity == "decision")
+                .map(|(project, _, uid)| (project, uid))
+        })
+        .collect();
+    for (project, uid) in decisions {
+        let Some(display) = decision_display_for(state, &project, &uid) else {
+            continue;
+        };
+        match state.decision_uids.get(&decision_key(&project, &display)) {
+            Some(bound) if bound != &uid => continue,
+            _ => {
+                state
+                    .decision_uids
+                    .insert(decision_key(&project, &display), uid);
+            }
+        }
+    }
+}
+
 fn map_references(set: &mut Fields, map: impl Fn(&str) -> String) {
     for field in REFERENCES {
         match set.get_mut(field) {
