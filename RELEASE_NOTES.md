@@ -1,3 +1,15 @@
+# kanban4ai 0.8.37
+
+Notes are from the reviewed diff since 0.8.36. There were no `.changes/` logs.
+
+- **`kanban guide` prints role guidance for this install.** `guide` defaults to `agent`. Topics are `agent`, `subagent`, `orchestrator`, `planner`, and `controls`. Each topic prints a short lifecycle and the live `--help` text of the commands it names. `controls` includes the embedded `docs/tui.md`. `guide` and `skill` run outside a board and do not open the store.
+- **`kanban skill install` installs the bundled skill.** With no flag it writes `SKILL.md` to both `~/.agents/skills/kanban4ai` and `~/.claude/skills/kanban4ai`. `--codex` and `--agents` select only the agents directory; `--claude` selects only Claude. The skill points the agent at `"$KANBAN_CMD" guide` for the executor, designer, promptmaxer, reviewer, subagent, orchestrator, planner, and TUI controls.
+- **Subagent spawn rejects profile names passed as models.** `sub spawn` and legacy `spawn` reject `--model` values `same`, `executor_middle`, `executor_cheap`, `middle`, `cheap`, an orchestration role name, and a `backend/model` prefix unless the backend is opencode, pi, omp, or omo. An unknown `--backend` is rejected. The error tells the caller to omit `--backend`, `--model`, and `--effort` and names the board's subagent model. A model missing from the cached catalog prints a warning and the child is still created.
+- **A fetched backend catalog is saved for that check.** After a non-empty catalog fetch, the model list is stored at `backend-catalogs/<sha256>.json` under the store root. Spawn validation reads the in-memory cache or that file and does not run the backend again.
+- **Prompts describe the handoff.** A subagent summary must report changes, decisions and reasons, risks or disputes, and checks with results, citing paths, lines, or logs rather than patches or transcripts. Orchestrator prompts say not to pass `--backend`, `--model`, or `--effort`, to start from the filenames in `sub output`, and to read a hunk or log only for a finding, disputed decision, suspicious file, or failed check. The readonly review child is told to inspect the full task diff, including merged work, against the parent task baseline.
+
+No task-file, `config.yaml`, sync-journal, or protocol changes. `backend-catalogs/` is a local cache and is not journaled.
+
 # kanban4ai 0.8.36
 
 Notes are from the reviewed diff since 0.8.35. There were no `.changes/` logs.
@@ -1758,72 +1770,5 @@ silently.
   `.agents/skills/` with `docs/releasing.md` aligned, AGENTS.md/CLAUDE.md are
   trimmed, and the tracked AUR packaging metadata catches up to the published
   0.6.3-1.
-# kanban4ai 0.6.3
-
-Codex CLI joins the board as a first-class agent backend — non-interactive
-launch, reply capture, token telemetry, and native conversation resume — and
-the board gets sharper about what it remembers: usage stats split by model
-provider, tasks saved as "Default" pin the launch settings they resolved to,
-and the TUI keeps every registered board moving, not just the one on screen.
-
-## Added
-
-- **Codex CLI agent backend** (`agent/backends.rs`, `agent/prompt.rs`,
-  `agent/tmux.rs`, `core/provenance.rs`, `core/reply.rs`, `core/telemetry.rs`,
-  `core/operations.rs`, `docs/agent-io.md`, `docs/config.md`). Codex runs
-  non-interactively as `codex exec --json` with the prompt file as the last
-  argument, `-c model_reasoning_effort=E` carrying the task's reasoning
-  effort and `--model` its model. Replies are captured from completed
-  `agent_message` items (`item.completed` events; streamed `item.updated`
-  partials are skipped), and token telemetry reads the cumulative
-  `input_tokens`/`output_tokens`/`total_tokens` of `turn.completed`, with
-  completed command executions providing last activity. Provenance
-  harvesting records the Codex thread id, so automatic relaunches reopen the
-  native conversation with `codex exec resume <thread-id> --json` instead of
-  re-briefing a fresh one. `auto_launch.max_running_per_backend` gains a
-  `codex` slot, the launch wrapper closes stdin for it (Codex may read extra
-  prompt text from stdin even with a positional prompt), and the limits row,
-  CLI docs, and README name the backend everywhere.
-- **Provider breakdown in usage stats** (`core/stats.rs`, `docs/stats.md`).
-  The Tokens, Time, and Tasks sections aggregate by provider next to
-  backend, model, and project. Providers are derived at report time from the
-  model id — the segment before its first slash (`openai/gpt-5.5` →
-  `openai`, `zai/glm-4.7` → `zai`); a bare model id has no provider and
-  lands in `unknown`. Nothing new is stored in the events file — existing
-  logs report providers without re-recording.
-
-## Changed
-
-- **Saving "Default" pins the resolved launch settings** (`agent/mod.rs`,
-  `core/operations.rs`, `docs/config.md`, `docs/tui.md`). Creating or saving
-  a task with Default backend/model/effort/agent selected snapshots the
-  board's current defaults onto the task — including the selected backend's
-  configured model, effort, and agent — so a later change to the board
-  defaults never silently rewrites an existing task's launch.
-- **The TUI pumps every registered board** (`tui/app.rs`,
-  `docs/orchestration.md`). `App::tick` now drives the daemon's store-wide
-  tick — queue dispatch, crash-restart deadlines — across all registered
-  projects from any screen, not only the board in view; an unregistered
-  in-place board keeps the local throttled dispatch fallback. With no TUI
-  open, the `kanban daemon` looping form remains the headless clock.
-
-## Verification coverage
-
-- codex launch plan, reasoning-effort wiring, and native-thread relaunch
-  (`tests/agent_test.rs`: `codex_launch_plan_uses_exec_json_and_reasoning_effort`,
-  `codex_auto_relaunch_resumes_native_thread`)
-- default snapshot on create and update, including the selected backend's
-  configured model/effort/agent (`tests/operations_test.rs`:
-  `create_and_update_snapshot_default_launch_settings`,
-  `default_snapshot_uses_the_selected_backend_config`,
-  `default_snapshot_picks_up_configured_effort_and_agent`)
-- store-wide tick advances retry deadlines on registered boards from the
-  Projects screen (`src/tui/tests.rs`:
-  `projects_screen_ticks_retry_deadlines_on_registered_boards`)
-- provider derivation from model ids (`src/core/stats.rs`:
-  `model_provider_is_the_first_slash_segment`)
-- full `cargo test --locked`, `cargo clippy --all-targets -- -D warnings`,
-  `cargo build --release --locked`, `sh scripts/test-packaging.sh`,
-  `sh scripts/token-budget.sh`
 
 Older notes: docs/release-history.md
