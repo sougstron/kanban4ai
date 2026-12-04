@@ -464,6 +464,7 @@ pub(super) fn validate(op: &Operation, store: &str) -> Result<()> {
             | "restore"
             | "lease"
             | "run"
+            | "decision"
     ) {
         return Err(invalid("unsupported sync entity"));
     }
@@ -478,7 +479,7 @@ pub(super) fn validate(op: &Operation, store: &str) -> Result<()> {
     if (op.entity == "tombstone" || op.entity == "restore")
         && !matches!(
             op.set.get("entity").and_then(Value::as_str),
-            Some("task" | "message" | "project" | "config" | "file")
+            Some("task" | "message" | "project" | "config" | "file" | "decision")
         )
     {
         return Err(invalid("invalid tombstone/restore entity"));

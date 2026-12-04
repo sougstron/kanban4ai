@@ -233,8 +233,8 @@ Hybrid Logical Clock — это тройка `(wall_ms, counter, node_id)`, и �
  "hlc": [1760207776986, 3, "6f1c…"],
  "store": "2b9e…",
  "project": "<project uid>",
- "entity": "task",                    // task | message | project | config | instructions | blob | run | tombstone
- "id": "0b7e…",                       // UID задачи (раздел 6); для message — uid сообщения
+ "entity": "task",                    // task | message | thread | project | config | file | decision | run | tombstone | restore | lease
+ "id": "0b7e…",                       // UID задачи (раздел 6); для message — uid сообщения; для decision — uid правила
  "set": {"status": "review", "updated_at": "…"},
  "prev": {"status": [1760207000000, 0, "a1b2…"]},   // HLC значения, которое перезаписали
  "actor": "agent"}                    // human | agent | kanban: роль автора записи
@@ -482,6 +482,15 @@ relay удалены в TASK-514.
 - File-op (`entity=file` и захват drift): `set = {path, blob, size}`. `size` —
   необязательное число. Байты в операцию не кладутся; blob уходит отдельно и
   только если у получателя его нет.
+- Decision-op (`entity=decision`, TASK-672): `set` несёт поля frontmatter
+  правила (`id`, `title`, `summary`, `reason`, `status`, `tags`, `created_at`,
+  `updated_at`) плюс `body` — markdown-тело, не поле frontmatter. `id`
+  операции — UID решения (`D-NNN` для правила, созданного вне sync; иначе
+  UUID), таблицы `decision_uids`/`decision_aliases` в проектных uid-файлах.
+  Удаление — обычный tombstone с `set.entity = "decision"`; `set.id` несёт
+  display-claim `D-NNN` для будущего переименования коллизий. `INDEX.md` и
+  `tags.yaml` не синкаются (индекс производный). Старый бинарник отвергает
+  операцию целиком: `unsupported sync entity` — обновлять узлы вместе.
 - Протокол 3 (TASK-514): заголовок `x-kanban-sync-protocol: 3` обязателен,
   иначе `426 SYNC_PROTOCOL_MISMATCH` с текстом «обновите kanban4ai на всех
   узлах». Старые эндпоинты `/sync/vector`, `/sync/ops`, `/sync/ack`,

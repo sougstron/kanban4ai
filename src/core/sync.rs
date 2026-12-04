@@ -170,6 +170,12 @@ pub struct JournalState {
     /// Retired display ids of renumbered tasks -> task UID, for old references.
     #[serde(default)]
     pub task_aliases: BTreeMap<String, String>,
+    /// Local `(project, "decision", display id)` -> replicated decision UID.
+    #[serde(default)]
+    pub decision_uids: BTreeMap<String, String>,
+    /// Retired display ids of renumbered decisions -> decision UID.
+    #[serde(default)]
+    pub decision_aliases: BTreeMap<String, String>,
     pub compacted: VersionVector,
     /// Commutative creation / claim / tombstone clocks. Delivery order does not matter.
     #[serde(default)]
@@ -661,6 +667,15 @@ fn target(path: &Path) -> Option<Target> {
                 "config"
             } else if text.starts_with(".kanban/tasks/") && text.ends_with(".md") {
                 "task"
+            } else if text.starts_with(".kanban/decisions/")
+                && text.ends_with(".md")
+                && crate::core::decision::is_id(
+                    &text[".kanban/decisions/".len()..text.len() - ".md".len()],
+                )
+            {
+                // A D-NNN rule file; INDEX.md and tags.yaml are not decisions
+                // and stay uncaptured (INDEX.md is a raw write already).
+                "decision"
             } else if text.starts_with(".kanban/threads/") && text.ends_with(".yaml") {
                 "message"
             } else if text.starts_with(".kanban/sessions/") && text.ends_with(".yaml") {
@@ -705,6 +720,18 @@ fn parse(text: &str, entity: &str) -> Result<Value> {
             .as_object_mut()
             .ok_or_else(|| invalid("task is not a mapping"))?
             .insert("description".into(), Value::String(body.trim().into()));
+        Ok(value)
+    } else if entity == "decision" {
+        let (frontmatter, body) =
+            split_task_file(text).ok_or_else(|| invalid("missing decision frontmatter"))?;
+        let mut value: Value = serde_yaml_ng::from_str(frontmatter)?;
+        value
+            .as_object_mut()
+            .ok_or_else(|| invalid("decision is not a mapping"))?
+            .insert(
+                crate::core::decision::BODY_FIELD.into(),
+                Value::String(body.trim().into()),
+            );
         Ok(value)
     } else {
         Ok(serde_yaml_ng::from_str(text)?)
@@ -937,6 +964,16 @@ fn plan_capture(
     } else {
         None
     };
+    let decision_uid = if target.entity == "decision" {
+        Some(ids::capture_decision_uid(
+            state,
+            &project,
+            &target.id,
+            before.is_null(),
+        )?)
+    } else {
+        None
+    };
     run::capture(
         journal,
         target,
@@ -1019,7 +1056,10 @@ fn plan_capture(
             .checked_add(1)
             .ok_or_else(|| invalid("operation sequence exhausted"))?;
         let op_id = format!("{}:{seq}", journal.node.node_id);
-        let mut id = task_uid.clone().unwrap_or_else(|| display_id.clone());
+        let mut id = task_uid
+            .clone()
+            .or(decision_uid.clone())
+            .unwrap_or_else(|| display_id.clone());
         if target.entity == "task" {
             ids::references_to_uids(state, &project, &mut set);
         }
@@ -1282,10 +1322,145 @@ fn capture_batch(journal: &Journal, files: Vec<Observed>) -> Result<()> {
 #[cfg(test)]
 mod local_first_tests {
     use super::*;
+    use crate::core::decision::{BODY_FIELD, DecisionStatus, DecisionStore, NewDecision};
+    use crate::core::storage::Storage;
     use std::path::Path;
 
     fn task_path(store: &Path) -> std::path::PathBuf {
         store.join("projects/demo/.kanban/tasks/todo/TASK-001.md")
+    }
+
+    fn decision_path(store: &Path) -> std::path::PathBuf {
+        store.join("projects/demo/.kanban/decisions/D-001.md")
+    }
+
+    #[test]
+    fn decision_create_edit_delete_are_captured_with_stable_identity() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = dir.path();
+        enable_sync(store).unwrap();
+        let board = store.join("projects/demo");
+        Storage::new(&board).init_board().unwrap();
+
+        let decisions = DecisionStore::new(&board);
+        let created = decisions
+            .create(NewDecision {
+                title: "Use Rust".into(),
+                summary: "Rust only".into(),
+                body: "All services are written in Rust.".into(),
+                reason: "Team choice".into(),
+                status: DecisionStatus::Active,
+                tags: vec!["lang".into()],
+            })
+            .unwrap();
+        assert_eq!(created.id, "D-001");
+
+        let journal = Journal::open(store).unwrap();
+        let state = journal.task_state("demo", &[]).unwrap();
+        let project = state
+            .project_uids
+            .get("demo")
+            .expect("project registered")
+            .clone();
+        let uid = state
+            .decision_uids
+            .get(&key(&project, "decision", "D-001"))
+            .expect("display id bound to a uid")
+            .clone();
+        let create = journal
+            .operations(None)
+            .unwrap()
+            .into_iter()
+            .find(|op| op.entity == "decision")
+            .expect("decision create captured");
+        assert_eq!(create.id, uid, "op id is the uid, not the display id");
+        assert_eq!(
+            create.set.get("title").and_then(Value::as_str),
+            Some("Use Rust")
+        );
+        assert_eq!(
+            create.set.get("id").and_then(Value::as_str),
+            Some("D-001"),
+            "display claim rides in set"
+        );
+        assert_eq!(
+            create.set.get(BODY_FIELD).and_then(Value::as_str),
+            Some("All services are written in Rust.")
+        );
+        apply::validate(&create, &journal.node.store_id).unwrap();
+
+        // An edit journals only the changed fields.
+        let mut edited = created.clone();
+        edited.title = "Use Rust everywhere".into();
+        decisions.save(&edited).unwrap();
+        let update = journal
+            .operations(None)
+            .unwrap()
+            .into_iter()
+            .rev()
+            .find(|op| op.entity == "decision")
+            .unwrap();
+        assert_eq!(update.id, uid);
+        assert!(update.set.contains_key("title"));
+        assert!(!update.set.contains_key(BODY_FIELD));
+        assert!(!update.set.contains_key("id"));
+        apply::validate(&update, &journal.node.store_id).unwrap();
+
+        // A decision created before sync keeps its display id as uid.
+        let legacy = store.join("projects/demo/.kanban/decisions/D-003.md");
+        fs::write(
+            &legacy,
+            "---\nid: D-003\ntitle: Legacy\nsummary: \"\"\nreason: \"\"\nstatus: active\ntags: []\ncreated_at: '2026-01-01T00:00:00'\nupdated_at: '2026-01-01T00:00:00'\n---\nold body\n",
+        )
+        .unwrap();
+        let mut rule = crate::core::decision::parse(&fs::read_to_string(&legacy).unwrap()).unwrap();
+        rule.title = "Legacy edited".into();
+        decisions.save(&rule).unwrap();
+        let state = journal.task_state("demo", &[]).unwrap();
+        assert_eq!(
+            state
+                .decision_uids
+                .get(&key(&project, "decision", "D-003"))
+                .map(String::as_str),
+            Some("D-003"),
+            "legacy decision keeps its display id"
+        );
+
+        assert!(decisions.delete("D-001").unwrap());
+        assert!(!decision_path(store).exists());
+        let tombstone = journal
+            .operations(None)
+            .unwrap()
+            .into_iter()
+            .find(|op| op.entity == "tombstone")
+            .expect("delete captured");
+        assert_eq!(tombstone.id, uid);
+        assert_eq!(
+            tombstone.set.get("entity").and_then(Value::as_str),
+            Some("decision")
+        );
+        apply::validate(&tombstone, &journal.node.store_id).unwrap();
+        assert_eq!(decision_historical_max(&Storage::new(&board)).unwrap(), 3);
+
+        let again = decisions.create(NewDecision::titled("Second")).unwrap();
+        assert_eq!(
+            again.id, "D-004",
+            "max(live, historical) + 1: D-001 stays deleted, D-003 is live"
+        );
+
+        // The derived navigator and uncaptured paths stay out of the journal.
+        for op in journal.operations(None).unwrap() {
+            assert_ne!(op.entity, "file");
+        }
+    }
+
+    #[test]
+    fn decision_capture_when_disabled_does_not_create_sync() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = decision_path(dir.path());
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        assert!(!capture(&path, Some("---\nid: D-001\ntitle: x\n---\n")).unwrap());
+        assert!(!dir.path().join("sync").exists());
     }
 
     #[test]

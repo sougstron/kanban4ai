@@ -18,6 +18,10 @@ fn display_key(project: &str, display: &str) -> String {
     key(project, "task", display)
 }
 
+fn decision_key(project: &str, display: &str) -> String {
+    key(project, "decision", display)
+}
+
 /// Replicated identity behind a local display id. Unknown ids are returned
 /// unchanged, which also maps legacy UIDs and already-translated UIDs.
 pub fn task_uid(state: &JournalState, project: &str, display: &str) -> String {
@@ -64,6 +68,43 @@ pub(super) fn capture_uid(
         display.to_owned()
     };
     state.task_uids.insert(k, uid.clone());
+    Ok(uid)
+}
+
+/// Current display id for a decision UID; unknown UIDs are returned unchanged.
+fn decision_display(state: &JournalState, project: &str, uid: &str) -> String {
+    state
+        .decision_uids
+        .iter()
+        .find_map(|(k, value)| {
+            let (p, _, display): (String, String, String) = serde_json::from_str(k).ok()?;
+            (p == project && value == uid).then_some(display)
+        })
+        .unwrap_or_else(|| uid.to_owned())
+}
+
+/// Bind a captured decision display id to its UID, minting one for a new
+/// decision. Mirrors [`capture_uid`]: a decision the journal has never seen
+/// keeps its display id as UID (legacy or created with sync off).
+pub(super) fn capture_decision_uid(
+    state: &mut JournalState,
+    project: &str,
+    display: &str,
+    created: bool,
+) -> Result<String> {
+    let k = decision_key(project, display);
+    if let Some(uid) = state.decision_uids.get(&k) {
+        return Ok(uid.clone());
+    }
+    let legacy = state
+        .fields
+        .contains_key(&key(project, "decision", display));
+    let uid = if created && !legacy {
+        uuid()?
+    } else {
+        display.to_owned()
+    };
+    state.decision_uids.insert(k, uid.clone());
     Ok(uid)
 }
 
@@ -348,8 +389,45 @@ pub(crate) fn renamed(board: &Path, id: &str) -> Result<Option<String>> {
 /// — they must not error, and they must not consult the task counter.
 /// The sync slice replaces this body; do not add a second definition.
 pub(crate) fn decision_historical_max(board: &Storage) -> Result<u64> {
-    let _ = board;
-    Ok(0)
+    let path = board
+        .tasks_dir
+        .with_file_name(crate::core::decision::DIR_NAME)
+        .join("D-001.md");
+    let Some(target) = target(&path) else {
+        return Ok(0);
+    };
+    if !enabled(&target.store) {
+        return Ok(0);
+    }
+    // Every decision creation allocates here, so a cold process must not read
+    // the store: the uid tables already hold each display id, uid and retired
+    // claim, plus the misc shard's lifecycle (deleted decisions keep theirs).
+    let state = Journal::open(&target.store)?.task_state(&target.project, &[])?;
+    let Some(project) = state.project_uids.get(&target.project) else {
+        return Ok(0);
+    };
+    let number = |id: &str| crate::core::decision::number(id).unwrap_or(0);
+    let mut max = 0;
+    for (k, uid) in state.decision_uids.iter().chain(&state.decision_aliases) {
+        let (p, _, display): (String, String, String) =
+            serde_json::from_str(k).map_err(|e| invalid(&e.to_string()))?;
+        if p == *project {
+            max = max.max(number(&display)).max(number(uid));
+        }
+    }
+    for (k, life) in &state.lifecycle {
+        let Ok((p, entity, id)) = serde_json::from_str::<(String, String, String)>(k) else {
+            continue;
+        };
+        if p != *project || entity != "decision" {
+            continue;
+        }
+        max = max.max(number(&id));
+        if let Some(claim) = &life.claim {
+            max = max.max(number(&claim.id));
+        }
+    }
+    Ok(max)
 }
 
 /// Retired decision display id (`D-N` before collision renumbering) -> current
@@ -359,8 +437,27 @@ pub(crate) fn decision_historical_max(board: &Storage) -> Result<u64> {
 /// when the board is not synced or `id` was never renamed. The sync slice
 /// replaces this body; do not add a second definition.
 pub(crate) fn resolve_decision_alias(board: &Path, id: &str) -> Result<Option<String>> {
-    let _ = (board, id);
-    Ok(None)
+    let Some(store) = run::store_for_board(board) else {
+        return Ok(None);
+    };
+    if !enabled(store) {
+        return Ok(None);
+    }
+    let alias = board
+        .file_name()
+        .and_then(|n| n.to_str())
+        .ok_or_else(|| invalid("invalid board"))?;
+    // Decision reads resolve through the uid tables only: a cold process must
+    // not read the store. Empty until decision collision renumbering lands.
+    let state = Journal::open(store)?.task_state(alias, &[])?;
+    let Some(project) = state.project_uids.get(alias) else {
+        return Ok(None);
+    };
+    Ok(state
+        .decision_aliases
+        .get(&decision_key(project, id))
+        .map(|uid| decision_display(&state, project, uid))
+        .filter(|display| display != id))
 }
 
 #[cfg(test)]
