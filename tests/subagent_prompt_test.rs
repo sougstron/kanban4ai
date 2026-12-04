@@ -87,6 +87,11 @@ fn subagent_prompt_is_short_and_carries_no_board_rules() {
     ] {
         assert!(!prompt.contains(banned), "{banned:?} in:\n{prompt}");
     }
+    assert!(prompt.contains("decision index"), "{prompt}");
+    assert!(prompt.contains("decision list --all --tag <tag>"));
+    assert!(prompt.contains("decision show <D-ID>"));
+    assert!(prompt.contains("Name it in the summary so the parent can ask the human."));
+    assert!(!prompt.contains("decision show D-"));
     assert!(prompt.contains(&format!(
         "\"$KANBAN_CMD\" sub done {} --session {session} --summary",
         child.id

@@ -11333,6 +11333,95 @@ fn projects_screen_global_settings_project_sort_persists_to_the_store() {
 }
 
 #[test]
+fn global_settings_decision_stale_days_round_trips() {
+    let work = std::path::PathBuf::from("/tmp/k4ai-decision-stale");
+    let _ = std::fs::remove_dir_all(&work);
+    let (store_dir, mut app) = projects_app(&work, None);
+    app.handle_key(key(KeyCode::Char('s')))
+        .expect("open global settings");
+    assert_eq!(
+        app.modal
+            .as_ref()
+            .expect("modal")
+            .decision_stale_days
+            .lines(),
+        &["60"]
+    );
+    app.modal
+        .as_mut()
+        .unwrap()
+        .focus_field(DialogField::DecisionStaleDays);
+    let rendered = render_snapshot(&mut app);
+    assert!(
+        rendered.contains("Decision stale, days (0 = off)"),
+        "{rendered}"
+    );
+
+    *app.modal.as_mut().unwrap().decision_stale_days = super::dialogs::one_line("nope");
+    app.modal
+        .as_mut()
+        .unwrap()
+        .focus_field(DialogField::Confirm);
+    app.handle_key(key(KeyCode::Enter)).expect("reject");
+    assert!(
+        app.modal.is_some(),
+        "invalid input must keep the dialog open"
+    );
+    assert!(
+        app.status
+            .contains("Decision stale days must be a non-negative number of days"),
+        "{}",
+        app.status
+    );
+    *app.modal.as_mut().unwrap().decision_stale_days = super::dialogs::one_line("-1");
+    app.modal
+        .as_mut()
+        .unwrap()
+        .focus_field(DialogField::Confirm);
+    app.handle_key(key(KeyCode::Enter))
+        .expect("reject negative");
+    assert!(app.modal.is_some());
+    assert!(
+        app.status
+            .contains("Decision stale days must be a non-negative number of days"),
+        "{}",
+        app.status
+    );
+
+    *app.modal.as_mut().unwrap().decision_stale_days = super::dialogs::one_line("0");
+    app.modal
+        .as_mut()
+        .unwrap()
+        .focus_field(DialogField::Confirm);
+    app.handle_key(key(KeyCode::Enter)).expect("save 0");
+    assert!(app.modal.is_none());
+    let store = ProjectStore::at(store_dir.path());
+    assert_eq!(store.load_global_config().unwrap().decision_stale_days(), 0);
+    let raw = std::fs::read_to_string(store.global_config_path()).unwrap();
+    assert!(
+        raw.lines().any(|line| line == "decision_stale_days: 0"),
+        "{raw}"
+    );
+
+    app.handle_key(key(KeyCode::Char('s'))).expect("reopen");
+    assert_eq!(
+        app.modal.as_ref().unwrap().decision_stale_days.lines(),
+        &["0"]
+    );
+    *app.modal.as_mut().unwrap().decision_stale_days = super::dialogs::one_line("45");
+    app.modal
+        .as_mut()
+        .unwrap()
+        .focus_field(DialogField::Confirm);
+    app.handle_key(key(KeyCode::Enter)).expect("save 45");
+    assert_eq!(
+        store.load_global_config().unwrap().decision_stale_days(),
+        45
+    );
+    let _ = std::fs::remove_dir_all(&work);
+}
+
+#[test]
 fn board_app_ignores_stale_per_project_escape_to_projects() {
     let dir = tempfile::tempdir().expect("tempdir");
     Storage::new(dir.path()).init_board().expect("init board");

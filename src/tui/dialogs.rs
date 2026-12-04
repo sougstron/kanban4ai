@@ -2396,6 +2396,7 @@ impl ModalState {
             DialogField::ArchiveRetentionDays => {
                 input_single_line(&mut self.archive_retention_days, key)
             }
+            DialogField::DecisionStaleDays => input_single_line(&mut self.decision_stale_days, key),
             DialogField::SpawnMaxDepth => input_single_line(&mut self.spawn_max_depth, key),
             DialogField::SpawnMaxChildren => input_single_line(&mut self.spawn_max_children, key),
             DialogField::SubagentMaxParallel => {
@@ -2600,6 +2601,9 @@ impl ModalState {
             DialogField::ArchiveRetentionDays => {
                 self.archive_retention_days
                     .insert_str(text.replace('\n', " "));
+            }
+            DialogField::DecisionStaleDays => {
+                self.decision_stale_days.insert_str(text.replace('\n', " "));
             }
             DialogField::MaxRunningTotal => {
                 self.max_running_total.insert_str(text.replace('\n', " "));

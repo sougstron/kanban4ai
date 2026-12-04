@@ -992,4 +992,53 @@ mod tests {
         assert!(raw.contains("keep-me"), "{raw}");
         assert!(raw.contains("extra_root"), "{raw}");
     }
+
+    #[test]
+    fn decision_stale_days_defaults_round_trip_and_age_threshold() {
+        let dir = tempfile::tempdir().expect("store");
+        let store = ProjectStore::at(dir.path());
+        let config = store.load_global_config().unwrap();
+        assert_eq!(config.decision_stale_days(), DEFAULT_DECISION_STALE_DAYS);
+        assert!(
+            !crate::core::sync::local_config_sections().contains(&"decision_stale_days"),
+            "decision_stale_days must replicate like archive_retention_days"
+        );
+
+        let updated =
+            chrono::NaiveDateTime::parse_from_str("2026-01-01T00:00:00", "%Y-%m-%dT%H:%M:%S")
+                .unwrap();
+        let exactly = updated + chrono::Duration::days(60);
+        let one_second_under = exactly - chrono::Duration::seconds(1);
+        let future = updated + chrono::Duration::days(1);
+        assert!(decision_age_is_stale(updated, exactly, 60));
+        assert!(!decision_age_is_stale(updated, one_second_under, 60));
+        assert!(!decision_age_is_stale(updated, future, 60));
+        assert!(!decision_age_is_stale(updated, exactly, 0));
+        assert!(!decision_age_is_stale(future, updated, 60));
+
+        let mut config = store.load_global_config().unwrap();
+        config.decision_stale_days = Some(0);
+        config.archive_retention_days = Some(30);
+        store.save_global_config(&config).unwrap();
+        let loaded = store.load_global_config().unwrap();
+        assert_eq!(loaded.decision_stale_days(), 0);
+        assert_eq!(loaded.archive_retention_days(), 30);
+        let raw = std::fs::read_to_string(store.global_config_path()).unwrap();
+        assert!(
+            raw.lines().any(|line| line == "decision_stale_days: 0"),
+            "key must be top-level so sync replicates it: {raw}"
+        );
+
+        config.decision_stale_days = Some(45);
+        store.save_global_config(&config).unwrap();
+        assert_eq!(
+            store.load_global_config().unwrap().decision_stale_days(),
+            45
+        );
+        let at_45 = updated + chrono::Duration::days(45);
+        let under_45 = at_45 - chrono::Duration::seconds(1);
+        assert!(decision_age_is_stale(updated, at_45, 45));
+        assert!(!decision_age_is_stale(updated, under_45, 45));
+        assert!(decision_age_is_stale(updated, exactly, 45));
+    }
 }
