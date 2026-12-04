@@ -702,7 +702,6 @@ fn project_files(
 ) -> Result<()> {
     let mut include_all = scope.include_all;
     let renames = ids::reassign(state);
-    ids::bind_decisions(state);
     if !renames.renamed().is_empty() {
         include_all = true;
     }
@@ -889,23 +888,30 @@ fn project_files(
                 path
             }
             "decision" => {
-                let Some(display) = ids::decision_display_for(state, &project, &id) else {
+                // Move the decision's own file when renumbering rebound it;
+                // a collision winner keeps the display, so the file at the
+                // new path belongs to another UID and must not seed the
+                // merge. Deleted decisions are removed through the same
+                // previous-file cleanup.
+                let mut existing = None;
+                if let Some(old) = renames.previous(&project, &id) {
+                    let candidate = old_root.join(".kanban/decisions").join(format!("{old}.md"));
+                    if candidate.is_file() {
+                        existing = Some(candidate.clone());
+                        writes.entry(candidate).or_insert(None);
+                    }
+                }
+                if deleted(state, &project, "decision", &id) {
                     continue;
-                };
+                }
+                let display = renames.display(&project, &id);
                 component(&display)?;
                 let path = root.join(".kanban/decisions").join(format!("{display}.md"));
-                if deleted(state, &project, "decision", &id) {
-                    writes.insert(path, None);
-                    continue;
-                }
-                let old_path = old_root.join(
-                    path.strip_prefix(&root)
-                        .map_err(|e| invalid(&e.to_string()))?,
-                );
-                let mut value = object_at(&old_path, "decision")?;
-                if old_path != path {
-                    writes.entry(old_path).or_insert(None);
-                }
+                let mut value = if let Some(old) = existing {
+                    object_at(&old, "decision")?
+                } else {
+                    serde_json::json!({})
+                };
                 for (field, new) in &fields.values {
                     set_path(&mut value, field, new);
                 }
