@@ -2497,7 +2497,9 @@ fn guides_work_outside_a_board_and_include_live_help() {
         .success()
         .stdout(predicate::str::contains("--summary"))
         .stdout(predicate::str::contains("--from-project"))
-        .stdout(predicate::str::contains("readonly children use the project checkout by default"));
+        .stdout(predicate::str::contains(
+            "readonly children use the project checkout by default",
+        ));
     kanban(&env)
         .args(["guide", "orchestrator"])
         .assert()

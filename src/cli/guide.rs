@@ -29,8 +29,20 @@ Designer: record a plan with context and finish with done; do not implement or m
 "#
             );
             &[
-                "show", "take", "context", "ask", "ask-form", "suggest", "track", "result",
-                "waiting", "detach", "heartbeat", "fail", "done", "verdict",
+                "show",
+                "take",
+                "context",
+                "ask",
+                "ask-form",
+                "suggest",
+                "track",
+                "result",
+                "waiting",
+                "detach",
+                "heartbeat",
+                "fail",
+                "done",
+                "verdict",
             ]
         }
         Topic::Subagent => {
