@@ -3,11 +3,14 @@
 Reference detail split out of [AGENTS.md](../AGENTS.md) so it is not
 auto-loaded into every agent session. Read it when you need the exact flags of a `kanban` subcommand (`kanban <cmd> --help` is authoritative).
 
-`kanban decision` (index, list, show) is not in this binary yet. The stale-age contract those commands must follow, and the `decision_stale_days` store-config key, are in `docs/decisions.md`.
+`kanban decision` reads project rules (`index`, `list`, `show`). The stale-age contract and the `decision_stale_days` store-config key are in `docs/decisions.md`.
 
 ## CLI Commands (implemented)
 - `kanban guide [agent|subagent|orchestrator|planner|controls]` - Print the installed version’s role guidance, live command help, or embedded TUI reference. Defaults to `agent`; works outside a board.
 - `kanban skill install [--codex|--agents|--claude]` - Install the bundled skill outside a board. By default installs for both agent and Claude locations; `--codex` / `--agents` select `~/.agents/skills`, and `--claude` selects `~/.claude/skills`.
+- `kanban decision index` - Print the tag navigator. Does not create a decisions directory
+- `kanban decision list [--all] [--tag TAG ...] [--json]` - List decisions. Active only unless `--all`. Repeated `--tag` keeps a rule that has any of those tags. Text rows append `stale` when an active rule is past the store threshold; JSON sets `"stale": true` or `false` on every rule
+- `kanban decision show <D-ID> [--json]` - Show one decision, including its body. Same stale mark as list. A retired id resolves to the current file
 - Global `--project <id|name|path>` on every subcommand (overrides cwd / `$KANBAN_PROJECT`)
 - `kanban init [--path P] [--copy] [--force]` - Register the folder in the store and create the board there (never a local `.kanban/`). Migrates an existing `<P>/.kanban` into the store. Repeat init is a no-op exit 0
 - `kanban project list [--format table|json]` - List registered projects

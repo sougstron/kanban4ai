@@ -44,7 +44,7 @@ Global Settings → Common, directly under **Archive retention, days (0 = off)**
 
 ## CLI contract for `decision list` / `decision show`
 
-Those commands are not in this binary yet. When they land they must:
+`decision list` and `decision show` must:
 
 - read the threshold from the store global config, not from the project config
 - mark an **active** rule stale when `decision_age_is_stale(updated_at, now, threshold)` is true
@@ -54,9 +54,9 @@ Those commands are not in this binary yet. When they land they must:
 - treat `0` as never stale
 
 `kanban guide` names `decision` in the command list for agent, subagent,
-orchestrator, and planner only once that subcommand exists. Until then the
-prose still tells the role to run `decision index`, `decision list --all --tag`,
-and `decision show`.
+orchestrator, and planner because that subcommand exists. The prose also tells
+the role to run `decision index`, `decision list --all --tag`, and
+`decision show`.
 
 ## Agent contract
 

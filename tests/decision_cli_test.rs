@@ -1,0 +1,319 @@
+//! User-facing output of `kanban decision index|list|show`.
+
+mod common;
+
+use std::path::{Path, PathBuf};
+
+use assert_cmd::Command;
+use kanban4ai::core::decision::{Decision, DecisionStatus, DecisionStore, NewDecision, render};
+use kanban4ai::core::project::ProjectStore;
+use kanban4ai::core::timefmt;
+
+struct Env {
+    work: tempfile::TempDir,
+    store: tempfile::TempDir,
+}
+
+impl Env {
+    fn new() -> Self {
+        Self {
+            work: tempfile::tempdir().unwrap(),
+            store: tempfile::tempdir().unwrap(),
+        }
+    }
+
+    fn work(&self) -> &Path {
+        self.work.path()
+    }
+
+    fn store(&self) -> &Path {
+        self.store.path()
+    }
+
+    fn data_root(&self) -> PathBuf {
+        ProjectStore::at(self.store())
+            .resolve_from_cwd(self.work())
+            .expect("resolve store")
+            .expect("cwd is a registered project")
+            .data_root
+    }
+}
+
+fn kanban(env: &Env) -> Command {
+    let mut cmd = Command::cargo_bin("kanban4ai").expect("binary builds");
+    cmd.current_dir(env.work());
+    cmd.env("KANBAN_HOME", env.store());
+    cmd.env_remove("KANBAN_SESSION");
+    cmd.env_remove("KANBAN_PROJECT");
+    cmd
+}
+
+fn board() -> Env {
+    let env = Env::new();
+    kanban(&env).arg("init").assert().success();
+    common::write_quiet_config(&env.data_root(), false);
+    env
+}
+
+fn add(root: &Path, title: &str, status: DecisionStatus, tags: &[&str]) -> Decision {
+    DecisionStore::new(root)
+        .create(NewDecision {
+            title: title.into(),
+            summary: format!("{title} summary"),
+            body: format!("{title} body"),
+            reason: format!("because {title}"),
+            status,
+            tags: tags.iter().map(|tag| (*tag).to_string()).collect(),
+        })
+        .unwrap()
+}
+
+fn rewind(root: &Path, decision: &Decision, days: i64) {
+    let mut decision = decision.clone();
+    decision.updated_at = timefmt::now() - chrono::Duration::days(days);
+    let path = root
+        .join(".kanban/decisions")
+        .join(format!("{}.md", decision.id));
+    std::fs::write(&path, render(&decision).unwrap()).unwrap();
+}
+
+fn set_store_days(env: &Env, days: u32) {
+    let store = ProjectStore::at(env.store());
+    let mut config = store.load_global_config().unwrap();
+    config.decision_stale_days = Some(days);
+    store.save_global_config(&config).unwrap();
+}
+
+fn set_project_days(env: &Env, days: u32) {
+    let path = env.data_root().join(".kanban/config.yaml");
+    let config = std::fs::read_to_string(&path).unwrap();
+    let mut lines: Vec<String> = config
+        .lines()
+        .filter(|line| !line.starts_with("decision_stale_days:"))
+        .map(str::to_string)
+        .collect();
+    lines.push(format!("decision_stale_days: {days}"));
+    std::fs::write(path, lines.join("\n") + "\n").unwrap();
+}
+
+fn stdout(cmd: &mut Command) -> String {
+    let output = cmd.assert().success().get_output().stdout.clone();
+    String::from_utf8(output).unwrap()
+}
+
+fn row<'a>(text: &'a str, id: &str) -> &'a str {
+    text.lines()
+        .find(|line| line.split_whitespace().next() == Some(id))
+        .unwrap_or_else(|| panic!("{id} missing in {text}"))
+}
+
+fn json_rows(cmd: &mut Command) -> Vec<serde_json::Value> {
+    let text = stdout(cmd);
+    serde_json::from_str(&text).unwrap_or_else(|err| panic!("{err}: {text}"))
+}
+
+#[test]
+fn help_names_read_commands_only() {
+    let env = Env::new();
+    let help = stdout(kanban(&env).args(["decision", "--help"]));
+    for name in ["index", "list", "show"] {
+        assert!(help.contains(name), "{help}");
+    }
+    assert!(!help.contains("create"));
+    assert!(!help.contains("delete"));
+    let list = stdout(kanban(&env).args(["decision", "list", "--help"]));
+    assert!(list.contains("--all"));
+    assert!(list.contains("--tag"));
+    assert!(list.contains("--json"));
+}
+
+#[test]
+fn index_is_readable_without_creating_files() {
+    let env = board();
+    let text = stdout(kanban(&env).args(["decision", "index"]));
+    assert!(text.contains("Follow active decisions only."));
+    assert!(text.contains("No decision tags yet."));
+    assert!(!env.data_root().join(".kanban/decisions").exists());
+
+    let listed = stdout(kanban(&env).args(["decision", "list"]));
+    assert_eq!(listed, "No decisions found.\n");
+    let json = json_rows(kanban(&env).args(["decision", "list", "--json"]));
+    assert!(json.is_empty());
+    assert!(!env.data_root().join(".kanban/decisions").exists());
+}
+
+#[test]
+fn outside_a_board_is_refused() {
+    let env = Env::new();
+    kanban(&env)
+        .args(["decision", "index"])
+        .assert()
+        .failure()
+        .stderr(predicates::str::contains("not inside a kanban project"));
+}
+
+#[test]
+fn list_is_active_by_default_and_tags_are_a_union() {
+    let env = board();
+    let root = env.data_root();
+    let alpha = add(&root, "Alpha rule", DecisionStatus::Active, &["alpha"]);
+    let beta = add(&root, "Beta rule", DecisionStatus::Active, &["beta"]);
+    let both = add(
+        &root,
+        "Both rule",
+        DecisionStatus::Active,
+        &["alpha", "beta"],
+    );
+    let gamma = add(&root, "Gamma rule", DecisionStatus::Active, &["gamma"]);
+    let draft = add(&root, "Draft rule", DecisionStatus::Draft, &["alpha"]);
+    let bare = add(&root, "Bare rule", DecisionStatus::Active, &[]);
+
+    let index = stdout(kanban(&env).args(["decision", "index"]));
+    assert!(index.contains("- alpha —"));
+    assert!(index.contains("- beta —"));
+    assert!(index.contains(&bare.id));
+
+    let active = stdout(kanban(&env).args(["decision", "list"]));
+    assert!(active.contains(&alpha.id));
+    assert!(active.contains(&beta.id));
+    assert!(active.contains(&both.id));
+    assert!(active.contains(&gamma.id));
+    assert!(active.contains(&bare.id));
+    assert!(!active.contains(&draft.id));
+    assert!(active.contains("[alpha, beta]"));
+    assert!(row(&active, &bare.id).contains("  -"));
+    assert!(!row(&active, &alpha.id).contains("stale"));
+
+    let union = stdout(kanban(&env).args(["decision", "list", "--tag", "alpha", "--tag", "beta"]));
+    assert!(union.contains(&alpha.id));
+    assert!(union.contains(&beta.id));
+    assert!(union.contains(&both.id));
+    assert!(!union.contains(&gamma.id));
+    assert!(!union.contains(&draft.id));
+    assert_eq!(
+        union.lines().filter(|line| line.contains("rule")).count(),
+        3
+    );
+
+    let all = stdout(kanban(&env).args(["decision", "list", "--all", "--tag", "alpha"]));
+    assert!(all.contains(&alpha.id));
+    assert!(all.contains(&both.id));
+    assert!(all.contains(&draft.id));
+    assert!(row(&all, &draft.id).contains("draft"));
+    assert!(!all.contains(&beta.id));
+}
+
+#[test]
+fn stale_mark_follows_store_threshold_not_project_config() {
+    let env = board();
+    let root = env.data_root();
+    let aged = add(&root, "Aged rule", DecisionStatus::Active, &["alpha"]);
+    let almost = add(&root, "Almost rule", DecisionStatus::Active, &["alpha"]);
+    let fresh = add(&root, "Fresh rule", DecisionStatus::Active, &["alpha"]);
+    let future = add(&root, "Future rule", DecisionStatus::Active, &["alpha"]);
+    let old_draft = add(&root, "Old draft", DecisionStatus::Draft, &["alpha"]);
+    let old_super = add(
+        &root,
+        "Old superseded",
+        DecisionStatus::Superseded,
+        &["alpha"],
+    );
+    rewind(&root, &aged, 60);
+    rewind(&root, &almost, 59);
+    rewind(&root, &future, -1);
+    rewind(&root, &old_draft, 400);
+    rewind(&root, &old_super, 400);
+    // Project file must not win, in either direction.
+    set_project_days(&env, 0);
+
+    let text = stdout(kanban(&env).args(["decision", "list", "--all"]));
+    assert!(row(&text, &aged.id).ends_with(" stale"), "{text}");
+    assert!(!row(&text, &almost.id).contains("stale"), "{text}");
+    assert!(!row(&text, &fresh.id).contains("stale"), "{text}");
+    assert!(!row(&text, &future.id).contains("stale"), "{text}");
+    assert!(!row(&text, &old_draft.id).contains("stale"), "{text}");
+    assert!(!row(&text, &old_super.id).contains("stale"), "{text}");
+
+    let rows = json_rows(kanban(&env).args(["decision", "list", "--all", "--json"]));
+    let by_id = |id: &str| {
+        rows.iter()
+            .find(|row| row["id"] == id)
+            .unwrap_or_else(|| panic!("{id} missing in {rows:?}"))
+            .clone()
+    };
+    assert_eq!(by_id(&aged.id)["stale"], true);
+    assert_eq!(by_id(&aged.id)["status"], "active");
+    assert_eq!(by_id(&almost.id)["stale"], false);
+    assert_eq!(by_id(&fresh.id)["stale"], false);
+    assert_eq!(by_id(&future.id)["stale"], false);
+    assert_eq!(by_id(&old_draft.id)["stale"], false);
+    assert_eq!(by_id(&old_super.id)["stale"], false);
+    assert!(by_id(&aged.id).get("stale").is_some());
+
+    set_project_days(&env, 1);
+    set_store_days(&env, 0);
+    let off = json_rows(kanban(&env).args(["decision", "list", "--all", "--json"]));
+    assert!(off.iter().all(|row| row["stale"] == false), "{off:?}");
+    let off_text = stdout(kanban(&env).args(["decision", "list", "--all"]));
+    assert!(!off_text.contains("stale"), "{off_text}");
+}
+
+#[test]
+fn show_prints_the_rule_and_the_same_stale_mark() {
+    let env = board();
+    let root = env.data_root();
+    let aged = add(
+        &root,
+        "Aged rule",
+        DecisionStatus::Active,
+        &["alpha", "beta"],
+    );
+    let fresh = add(&root, "Fresh rule", DecisionStatus::Active, &["alpha"]);
+    let old_draft = add(&root, "Old draft", DecisionStatus::Draft, &[]);
+    rewind(&root, &aged, 60);
+    rewind(&root, &old_draft, 400);
+
+    let text = stdout(kanban(&env).args(["decision", "show", &aged.id]));
+    assert!(text.contains(&format!("ID: {}\n", aged.id)));
+    assert!(text.contains("Title: Aged rule\n"));
+    assert!(text.contains("Status: active\n"));
+    assert!(text.contains("Tags: alpha, beta\n"));
+    assert!(text.contains("Summary: Aged rule summary\n"));
+    assert!(text.contains("Reason: because Aged rule\n"));
+    assert!(text.lines().any(|line| line == "stale"), "{text}");
+    assert!(text.contains("\nAged rule body\n"));
+
+    let fresh_text = stdout(kanban(&env).args(["decision", "show", &fresh.id]));
+    assert!(
+        !fresh_text.lines().any(|line| line == "stale"),
+        "{fresh_text}"
+    );
+    assert!(fresh_text.contains("Fresh rule body"));
+
+    let draft_text = stdout(kanban(&env).args(["decision", "show", &old_draft.id]));
+    assert!(draft_text.contains("Status: draft\n"));
+    assert!(draft_text.contains("Tags: -\n"));
+    assert!(!draft_text.lines().any(|line| line == "stale"));
+
+    let json = stdout(kanban(&env).args(["decision", "show", &aged.id, "--json"]));
+    let value: serde_json::Value = serde_json::from_str(&json).unwrap();
+    assert_eq!(value["id"], aged.id);
+    assert_eq!(value["stale"], true);
+    assert_eq!(value["body"], "Aged rule body");
+    assert_eq!(value["tags"], serde_json::json!(["alpha", "beta"]));
+
+    let fresh_json = stdout(kanban(&env).args(["decision", "show", &fresh.id, "--json"]));
+    let fresh_value: serde_json::Value = serde_json::from_str(&fresh_json).unwrap();
+    assert_eq!(fresh_value["stale"], false);
+
+    kanban(&env)
+        .args(["decision", "show", "D-999"])
+        .assert()
+        .failure()
+        .stderr(predicates::str::contains("decision not found: D-999"));
+    kanban(&env)
+        .args(["decision", "show", "nope"])
+        .assert()
+        .failure()
+        .stderr(predicates::str::contains("invalid decision id"));
+}
