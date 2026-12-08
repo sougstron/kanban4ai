@@ -237,7 +237,8 @@ fn index_lists_tags_and_purposes_in_stable_order() {
     assert!(text.contains("- alpha — How requests are shaped."));
     assert!(text.contains("- zeta —\n"));
     assert!(text.contains("- middle — Kept even with no decision."));
-    assert!(text.contains("Untagged: D-002"));
+    assert!(text.contains("Untagged (inspect these even when no tag matches):"));
+    assert!(text.contains("- D-002 — Loose\n"));
     assert!(dir.path().join(".kanban/decisions/tags.yaml").is_file());
 
     let purposes = store.tags().unwrap();
@@ -252,6 +253,19 @@ fn index_lists_tags_and_purposes_in_stable_order() {
         fs::read_to_string(dir.path().join(".kanban/decisions/INDEX.md")).unwrap(),
         text
     );
+}
+
+#[test]
+fn index_lists_untagged_title_and_summary() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = store_at(dir.path());
+    let mut new = NewDecision::titled("No tag rule");
+    new.summary = "first line\n\nsecond   line".into();
+    store.create(new).unwrap();
+
+    let text = fs::read_to_string(dir.path().join(".kanban/decisions/INDEX.md")).unwrap();
+    assert!(text.contains("Untagged (inspect these even when no tag matches):"));
+    assert!(text.contains("- D-001 — No tag rule — first line second line\n"));
 }
 
 #[test]

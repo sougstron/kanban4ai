@@ -687,19 +687,19 @@ fn is_decision_file(path: &Path) -> bool {
 
 fn render_index(purposes: &BTreeMap<String, String>, decisions: &[Decision]) -> String {
     let mut tags = BTreeSet::new();
-    let mut untagged = Vec::new();
+    let mut untagged: Vec<&Decision> = decisions
+        .iter()
+        .filter(|decision| decision.tags.is_empty())
+        .collect();
     for tag in purposes.keys() {
         tags.insert(tag.clone());
     }
     for decision in decisions {
-        if decision.tags.is_empty() {
-            untagged.push(decision.id.clone());
-        }
         for tag in &decision.tags {
             tags.insert(tag.clone());
         }
     }
-    untagged.sort_by_key(|id| number(id).unwrap_or(0));
+    untagged.sort_by_key(|decision| number(&decision.id).unwrap_or(0));
 
     let mut out = String::from("# Decisions\n\nFollow active decisions only.\n");
     if tags.is_empty() {
@@ -720,9 +720,22 @@ fn render_index(purposes: &BTreeMap<String, String>, decisions: &[Decision]) -> 
     }
     if !untagged.is_empty() {
         out.push('\n');
-        out.push_str("Untagged: ");
-        out.push_str(&untagged.join(", "));
-        out.push('\n');
+        out.push_str("Untagged (inspect these even when no tag matches):\n");
+        for decision in &untagged {
+            let summary = decision
+                .summary
+                .split_whitespace()
+                .collect::<Vec<_>>()
+                .join(" ");
+            if summary.is_empty() {
+                out.push_str(&format!("- {} — {}\n", decision.id, decision.title));
+            } else {
+                out.push_str(&format!(
+                    "- {} — {} — {summary}\n",
+                    decision.id, decision.title
+                ));
+            }
+        }
     }
     out
 }

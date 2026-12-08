@@ -26,7 +26,7 @@ Correct: kanban take TASK-1 --session "$KANBAN_SESSION" --agent
 Correct: kanban done TASK-1 --session "$KANBAN_SESSION" --agent
 Incorrect: kanban move TASK-1 done --agent
 Designer: record a plan with context and finish with done; do not implement or move. Promptmaxer: write .kanban/prompts/<id>.md then done. Reviewer: do not edit or move; finish with verdict.
-Project decisions: before work run decision index, then decision list --all --tag <tag> for each relevant tag, then decision show <D-ID> for each rule that applies. Follow active rules only. If list or show marks an active rule stale, ask the human before using it. In silence mode, do not use it and record the skip with suggest.
+Project decisions: before work run decision index, then decision list --all --tag <tag> for each relevant tag, then decision show <D-ID> for each rule that applies. Read the untagged rule summaries in the index even when no tag matches. Follow active rules only. If list or show marks an active rule stale, ask the human before using it. In silence mode, do not use it and record the skip with suggest.
 "#
             );
             &[
@@ -54,7 +54,7 @@ Correct: kanban sub done TASK-1-1 --session "$KANBAN_SESSION" --summary 'Changed
 Incorrect: kanban done TASK-1-1 --agent
 Correct: kanban sub output TASK-1-1
 Incorrect: merge a child before inspecting its result.
-Project decisions: before work run decision index, then decision list --all --tag <tag> for each relevant tag, then decision show <D-ID> for each rule that applies. Follow active rules only. If list or show marks an active rule stale, do not use it; name it in the summary so the parent can ask the human. Do not use kanban ask.
+Project decisions: before work run decision index, then decision list --all --tag <tag> for each relevant tag, then decision show <D-ID> for each rule that applies. Read the untagged rule summaries in the index even when no tag matches. Follow active rules only. If list or show marks an active rule stale, do not use it; name it in the summary so the parent can ask the human. Do not use kanban ask.
 "#
             );
             &["sub"]
@@ -67,7 +67,7 @@ Correct: kanban sub spawn 'Review merged work' --description 'Report findings' -
 Correct: kanban sub wait
 Incorrect: kanban done TASK-1 --agent while children are live.
 For a board task graph use guide planner; subagents are separate child runs.
-Project decisions: before work run decision index, then decision list --all --tag <tag> and decision show <D-ID> for rules that apply. Follow active only; ask before using a stale active rule. In silence mode record the skip with suggest instead of asking.
+Project decisions: before work run decision index, then decision list --all --tag <tag> and decision show <D-ID> for rules that apply. Read the untagged rule summaries in the index even when no tag matches. Follow active only; ask before using a stale active rule. In silence mode record the skip with suggest instead of asking.
 "#
             );
             &["sub", "done", "output"]
@@ -89,7 +89,7 @@ Correct plan:
 Correct: kanban plan TASK-1 --file plan.yaml --session "$KANBAN_SESSION" --agent
 Incorrect: depends_on: [missing_key]
 Incorrect: use a chain to wait for several tasks.
-Project decisions: before work run decision index, then decision list --all --tag <tag> and decision show <D-ID> for rules that apply. Follow active only; ask before using a stale active rule. In silence mode record the skip with suggest instead of asking.
+Project decisions: before work run decision index, then decision list --all --tag <tag> and decision show <D-ID> for rules that apply. Read the untagged rule summaries in the index even when no tag matches. Follow active only; ask before using a stale active rule. In silence mode record the skip with suggest instead of asking.
 "#
             );
             &["plan", "depends", "chain", "create"]

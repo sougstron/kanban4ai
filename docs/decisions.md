@@ -65,9 +65,10 @@ before other work. Prompts name the commands. They do not embed rule bodies.
 
 1. `"$KANBAN_CMD" decision index`
 2. `"$KANBAN_CMD" decision list --all --tag <tag>` for each relevant tag
-3. `"$KANBAN_CMD" decision show <D-ID>` for each rule that applies
-4. Follow active rules only
-5. A stale active rule is not used until a human confirms it
+3. Read the untagged rule summaries in the index even when no tag matches
+4. `"$KANBAN_CMD" decision show <D-ID>` for each rule that applies
+5. Follow active rules only
+6. A stale active rule is not used until a human confirms it
 
 Board roles (executor, designer, promptmaxer, reviewer, orchestrator) ask
 with `"$KANBAN_CMD" ask <id> <question> --agent`. In silence mode they do not

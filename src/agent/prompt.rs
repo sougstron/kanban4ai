@@ -327,6 +327,7 @@ fn append_project_decisions(prompt: &mut String, ask: DecisionAsk<'_>) {
         "\nProject decisions (mandatory, before work; active only):\n\
 - \"$KANBAN_CMD\" decision index\n\
 - matching tags: \"$KANBAN_CMD\" decision list --all --tag <tag>\n\
+- untagged rules: read their summaries in the index even when no tag matches\n\
 - each applicable rule: \"$KANBAN_CMD\" decision show <D-ID>\n",
     );
     match ask {

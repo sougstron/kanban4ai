@@ -2704,7 +2704,8 @@ mod tests {
         );
         let index = fs::read_to_string(fix.data_root.join(".kanban/decisions/INDEX.md")).unwrap();
         assert!(
-            index.contains("release — Rules about shipping") && index.contains("Untagged: D-002"),
+            index.contains("release — Rules about shipping")
+                && index.contains("- D-002 — Old rule\n"),
             "{index}"
         );
     }
