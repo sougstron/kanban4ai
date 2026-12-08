@@ -1,15 +1,16 @@
-//! `kanban decision`: read project decisions.
+//! `kanban decision`: read and write project decisions.
 //!
-//! Further variants of [`DecisionCommand`] (create, edit, retire, tag purpose)
-//! are the extension point. Dispatch them from [`run`]; do not add a second
-//! top-level command.
+//! Writes go through [`DecisionStore`] (`create`, `save`, `delete`,
+//! `set_tag_purpose`, `remove_tag_purpose`), which journal sync ops, stamp the
+//! timestamps, and rebuild the navigator. This module never writes a decision
+//! file itself, and never adds a second top-level command.
 
 use std::process::ExitCode;
 
 use clap::Subcommand;
 use serde::Serialize;
 
-use crate::core::decision::{Decision, DecisionFilter, DecisionStore};
+use crate::core::decision::{Decision, DecisionFilter, DecisionStatus, DecisionStore, NewDecision};
 use crate::core::error::{KanbanError, Result};
 use crate::core::global::{DECISION_STALE_MARK, decision_age_is_stale};
 use crate::core::project::ProjectStore;
@@ -41,6 +42,76 @@ pub(super) enum DecisionCommand {
         #[arg(long)]
         json: bool,
     },
+    /// Create a decision rule. The id and both timestamps are assigned.
+    Create {
+        /// Single-line title.
+        title: String,
+        /// Short description (the summary field).
+        #[arg(long, default_value = "")]
+        summary: String,
+        /// Long description; the markdown body of the rule file.
+        #[arg(long, default_value = "")]
+        body: String,
+        /// Why the rule exists.
+        #[arg(long, default_value = "")]
+        reason: String,
+        /// Start status: draft, active, or superseded. Default: active.
+        #[arg(long)]
+        status: Option<String>,
+        /// Tag the rule. Repeat for several tags.
+        #[arg(long = "tag")]
+        tag: Vec<String>,
+        /// Print the created rule as JSON (like `show --json`).
+        #[arg(long)]
+        json: bool,
+    },
+    /// Edit a decision rule. Omitted fields keep their values.
+    Edit {
+        /// Decision id (`D-NNN`). A retired id resolves to the current file.
+        id: String,
+        /// Replace the title.
+        #[arg(long)]
+        title: Option<String>,
+        /// Replace the short description.
+        #[arg(long)]
+        summary: Option<String>,
+        /// Replace the long description.
+        #[arg(long)]
+        body: Option<String>,
+        /// Replace the reason.
+        #[arg(long)]
+        reason: Option<String>,
+        /// Set the status: draft, active, or superseded.
+        #[arg(long)]
+        status: Option<String>,
+        /// Replace the whole tag list. Repeat for several tags.
+        #[arg(long = "tag")]
+        tag: Vec<String>,
+        /// Add one tag, keeping the others. Repeatable.
+        #[arg(long = "add-tag")]
+        add_tag: Vec<String>,
+        /// Remove one tag. Repeatable.
+        #[arg(long = "remove-tag")]
+        remove_tag: Vec<String>,
+        /// Print the updated rule as JSON (like `show --json`).
+        #[arg(long)]
+        json: bool,
+    },
+    /// Delete a decision rule. A synced board records a tombstone.
+    Delete {
+        /// Decision id (`D-NNN`). A retired id resolves to the current file.
+        id: String,
+    },
+    /// Set what a tag is for; `decision index` shows the purpose.
+    Tag {
+        /// Tag name.
+        tag: String,
+        /// Purpose text; omit to store an empty purpose.
+        purpose: Vec<String>,
+        /// Remove the tag entry instead of setting a purpose.
+        #[arg(long, conflicts_with = "purpose")]
+        remove: bool,
+    },
 }
 
 pub(super) fn run(project: Option<&str>, command: DecisionCommand) -> Result<ExitCode> {
@@ -56,6 +127,57 @@ pub(super) fn run(project: Option<&str>, command: DecisionCommand) -> Result<Exi
         }
         DecisionCommand::List { all, tag, json } => list(&store, all, tag, json),
         DecisionCommand::Show { id, json } => show(&store, &id, json),
+        DecisionCommand::Create {
+            title,
+            summary,
+            body,
+            reason,
+            status,
+            tag,
+            json,
+        } => {
+            let new = NewDecision {
+                title,
+                summary,
+                body,
+                reason,
+                status: parse_status(status)?,
+                tags: tag,
+            };
+            create(&store, new, json)
+        }
+        DecisionCommand::Edit {
+            id,
+            title,
+            summary,
+            body,
+            reason,
+            status,
+            tag,
+            add_tag,
+            remove_tag,
+            json,
+        } => edit(
+            &store,
+            &id,
+            DecisionEdits {
+                title,
+                summary,
+                body,
+                reason,
+                status,
+                tag,
+                add_tag,
+                remove_tag,
+            },
+            json,
+        ),
+        DecisionCommand::Delete { id } => delete(&store, &id),
+        DecisionCommand::Tag {
+            tag,
+            purpose,
+            remove,
+        } => tag_purpose(&store, &tag, &purpose, remove),
     }
 }
 
@@ -101,6 +223,124 @@ fn show(store: &DecisionStore, id: &str, json: bool) -> Result<ExitCode> {
         return Ok(ExitCode::SUCCESS);
     }
     print_show(&decision, stale);
+    Ok(ExitCode::SUCCESS)
+}
+
+fn create(store: &DecisionStore, new: NewDecision, json: bool) -> Result<ExitCode> {
+    let decision = store.create(new)?;
+    emit(&decision, "Created", json)
+}
+
+struct DecisionEdits {
+    title: Option<String>,
+    summary: Option<String>,
+    body: Option<String>,
+    reason: Option<String>,
+    status: Option<String>,
+    tag: Vec<String>,
+    add_tag: Vec<String>,
+    remove_tag: Vec<String>,
+}
+
+impl DecisionEdits {
+    fn is_empty(&self) -> bool {
+        self.title.is_none()
+            && self.summary.is_none()
+            && self.body.is_none()
+            && self.reason.is_none()
+            && self.status.is_none()
+            && self.tag.is_empty()
+            && self.add_tag.is_empty()
+            && self.remove_tag.is_empty()
+    }
+}
+
+fn edit(store: &DecisionStore, id: &str, edits: DecisionEdits, json: bool) -> Result<ExitCode> {
+    if edits.is_empty() {
+        return Err(KanbanError::Invalid(
+            "nothing to edit: pass a field flag such as --title".into(),
+        ));
+    }
+    let mut decision = store
+        .get(id)?
+        .ok_or_else(|| KanbanError::Invalid(format!("decision not found: {id}")))?;
+    if let Some(title) = edits.title {
+        decision.title = title;
+    }
+    if let Some(summary) = edits.summary {
+        decision.summary = summary;
+    }
+    if let Some(body) = edits.body {
+        decision.body = body;
+    }
+    if let Some(reason) = edits.reason {
+        decision.reason = reason;
+    }
+    if let Some(status) = edits.status {
+        decision.status = status.parse::<DecisionStatus>()?;
+    }
+    if !edits.tag.is_empty() {
+        decision.tags = edits.tag;
+    }
+    decision.tags.extend(edits.add_tag);
+    for tag in edits.remove_tag {
+        let tag = tag.trim();
+        decision.tags.retain(|existing| existing != tag);
+    }
+    let decision = store.save(&decision)?;
+    emit(&decision, "Updated", json)
+}
+
+fn delete(store: &DecisionStore, id: &str) -> Result<ExitCode> {
+    let id = store.resolve_alias(id)?;
+    if store.delete(&id)? {
+        println!("Deleted {id}");
+    } else {
+        return Err(KanbanError::Invalid(format!("decision not found: {id}")));
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
+fn tag_purpose(
+    store: &DecisionStore,
+    tag: &str,
+    purpose: &[String],
+    remove: bool,
+) -> Result<ExitCode> {
+    if remove {
+        if store.remove_tag_purpose(tag)? {
+            println!("Tag purpose removed: {tag}");
+        } else {
+            return Err(KanbanError::Invalid(format!(
+                "decision tag not found: {tag}"
+            )));
+        }
+    } else {
+        store.set_tag_purpose(tag, &purpose.join(" "))?;
+        println!("Tag purpose set: {tag}");
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
+fn parse_status(status: Option<String>) -> Result<DecisionStatus> {
+    match status {
+        Some(status) => status.parse::<DecisionStatus>(),
+        None => Ok(DecisionStatus::Active),
+    }
+}
+
+/// One confirmation line, or the full rule as JSON (`show --json` shape).
+fn emit(decision: &Decision, verb: &str, json: bool) -> Result<ExitCode> {
+    if json {
+        let (now, days) = clock()?;
+        let stale = is_stale(decision, now, days);
+        println!(
+            "{}",
+            to_json(&DecisionJson::from_decision(decision, stale))?
+        );
+    } else {
+        println!("{verb} {}", decision.id);
+    }
     Ok(ExitCode::SUCCESS)
 }
 

@@ -82,7 +82,7 @@ enum Command {
         #[command(subcommand)]
         command: skill::SkillCommand,
     },
-    /// Read project decisions.
+    /// Read and write project decisions.
     #[command(subcommand)]
     Decision(decision::DecisionCommand),
     /// Create a new task.

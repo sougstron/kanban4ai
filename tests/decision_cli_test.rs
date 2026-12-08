@@ -113,18 +113,40 @@ fn json_rows(cmd: &mut Command) -> Vec<serde_json::Value> {
 }
 
 #[test]
-fn help_names_read_commands_only() {
+fn help_names_read_and_write_commands() {
     let env = Env::new();
     let help = stdout(kanban(&env).args(["decision", "--help"]));
-    for name in ["index", "list", "show"] {
+    for name in ["index", "list", "show", "create", "edit", "delete", "tag"] {
         assert!(help.contains(name), "{help}");
     }
-    assert!(!help.contains("create"));
-    assert!(!help.contains("delete"));
     let list = stdout(kanban(&env).args(["decision", "list", "--help"]));
     assert!(list.contains("--all"));
     assert!(list.contains("--tag"));
     assert!(list.contains("--json"));
+    let create = stdout(kanban(&env).args(["decision", "create", "--help"]));
+    for flag in [
+        "--summary",
+        "--body",
+        "--reason",
+        "--status",
+        "--tag",
+        "--json",
+    ] {
+        assert!(create.contains(flag), "{create}");
+    }
+    let edit = stdout(kanban(&env).args(["decision", "edit", "--help"]));
+    for flag in [
+        "--title",
+        "--summary",
+        "--body",
+        "--reason",
+        "--status",
+        "--tag",
+        "--add-tag",
+        "--remove-tag",
+    ] {
+        assert!(edit.contains(flag), "{edit}");
+    }
 }
 
 #[test]
@@ -316,4 +338,165 @@ fn show_prints_the_rule_and_the_same_stale_mark() {
         .assert()
         .failure()
         .stderr(predicates::str::contains("invalid decision id"));
+}
+
+#[test]
+fn create_edit_delete_round_trip_preserves_untouched_fields() {
+    let env = board();
+
+    let created = stdout(kanban(&env).args([
+        "decision",
+        "create",
+        "API rule",
+        "--summary",
+        "Rate limits for the public API",
+        "--body",
+        "Long description of the rule.\n\nSecond paragraph.",
+        "--reason",
+        "Because callers dropped requests",
+        "--status",
+        "draft",
+        "--tag",
+        "api",
+        "--tag",
+        "limits",
+    ]));
+    assert!(created.contains("Created D-001"), "{created}");
+
+    let shown = stdout(kanban(&env).args(["decision", "show", "D-001", "--json"]));
+    let value: serde_json::Value = serde_json::from_str(&shown).unwrap();
+    assert_eq!(value["id"], "D-001");
+    assert_eq!(value["title"], "API rule");
+    assert_eq!(value["summary"], "Rate limits for the public API");
+    assert_eq!(
+        value["body"],
+        "Long description of the rule.\n\nSecond paragraph."
+    );
+    assert_eq!(value["reason"], "Because callers dropped requests");
+    assert_eq!(value["status"], "draft");
+    assert_eq!(value["tags"], serde_json::json!(["api", "limits"]));
+    assert_eq!(value["stale"], false);
+    let created_at = value["created_at"].as_str().unwrap().to_string();
+    let updated_at = value["updated_at"].as_str().unwrap().to_string();
+
+    // Partial edit: title only. Everything else, including created_at, survives.
+    let edited = stdout(kanban(&env).args([
+        "decision",
+        "edit",
+        "D-001",
+        "--title",
+        "Renamed rule",
+        "--json",
+    ]));
+    let value: serde_json::Value = serde_json::from_str(&edited).unwrap();
+    assert_eq!(value["title"], "Renamed rule");
+    assert_eq!(value["summary"], "Rate limits for the public API");
+    assert_eq!(
+        value["body"],
+        "Long description of the rule.\n\nSecond paragraph."
+    );
+    assert_eq!(value["reason"], "Because callers dropped requests");
+    assert_eq!(value["status"], "draft");
+    assert_eq!(value["tags"], serde_json::json!(["api", "limits"]));
+    assert_eq!(
+        value["created_at"], created_at,
+        "created_at must survive an edit"
+    );
+    assert!(
+        value["updated_at"].as_str().unwrap() >= updated_at.as_str(),
+        "updated_at must be restamped"
+    );
+
+    // Status and tag edits compose.
+    let promoted = stdout(kanban(&env).args(["decision", "edit", "D-001", "--status", "active"]));
+    assert_eq!(promoted, "Updated D-001\n");
+    let tags_edited = stdout(kanban(&env).args([
+        "decision",
+        "edit",
+        "D-001",
+        "--add-tag",
+        "web",
+        "--remove-tag",
+        "limits",
+        "--json",
+    ]));
+    let value: serde_json::Value = serde_json::from_str(&tags_edited).unwrap();
+    assert_eq!(value["status"], "active");
+    assert_eq!(value["tags"], serde_json::json!(["api", "web"]));
+
+    // --tag replaces the whole list.
+    let replaced = stdout(kanban(&env).args([
+        "decision", "edit", "D-001", "--tag", "web", "--tag", "api", "--json",
+    ]));
+    let value: serde_json::Value = serde_json::from_str(&replaced).unwrap();
+    assert_eq!(value["tags"], serde_json::json!(["web", "api"]));
+
+    // The id counter is its own sequence.
+    let second = stdout(kanban(&env).args(["decision", "create", "Second rule"]));
+    assert!(second.contains("Created D-002"), "{second}");
+
+    // A no-field edit is refused: it would stamp updated_at for nothing.
+    kanban(&env)
+        .args(["decision", "edit", "D-001"])
+        .assert()
+        .failure()
+        .stderr(predicates::str::contains("nothing to edit"));
+    kanban(&env)
+        .args(["decision", "edit", "D-999", "--title", "x"])
+        .assert()
+        .failure()
+        .stderr(predicates::str::contains("decision not found: D-999"));
+    kanban(&env)
+        .args(["decision", "edit", "D-001", "--status", "archived"])
+        .assert()
+        .failure()
+        .stderr(predicates::str::contains("invalid decision status"));
+
+    let deleted = stdout(kanban(&env).args(["decision", "delete", "D-001"]));
+    assert_eq!(deleted, "Deleted D-001\n");
+    kanban(&env)
+        .args(["decision", "show", "D-001"])
+        .assert()
+        .failure()
+        .stderr(predicates::str::contains("decision not found: D-001"));
+    kanban(&env)
+        .args(["decision", "delete", "D-001"])
+        .assert()
+        .failure()
+        .stderr(predicates::str::contains("decision not found: D-001"));
+    let listed = stdout(kanban(&env).args(["decision", "list", "--all"]));
+    assert!(listed.contains("Second rule"));
+    assert!(!listed.contains("Renamed rule"));
+}
+
+#[test]
+fn tag_purpose_sets_reads_and_removes() {
+    let env = board();
+
+    let set =
+        stdout(kanban(&env).args(["decision", "tag", "api", "rules about", "the public API"]));
+    assert_eq!(set, "Tag purpose set: api\n");
+    let index = stdout(kanban(&env).args(["decision", "index"]));
+    assert!(
+        index.contains("- api — rules about the public API"),
+        "{index}"
+    );
+
+    // Omitting the purpose stores an empty one.
+    stdout(kanban(&env).args(["decision", "tag", "api"]));
+    let index = stdout(kanban(&env).args(["decision", "index"]));
+    assert!(index.contains("- api —"), "{index}");
+
+    // Purpose writes never create or stamp a decision file.
+    assert!(!env.data_root().join(".kanban/decisions/D-001.md").exists());
+
+    kanban(&env)
+        .args(["decision", "tag", "--remove", "missing"])
+        .assert()
+        .failure()
+        .stderr(predicates::str::contains("decision tag not found: missing"));
+    let removed = stdout(kanban(&env).args(["decision", "tag", "--remove", "api"]));
+    assert_eq!(removed, "Tag purpose removed: api\n");
+    let index = stdout(kanban(&env).args(["decision", "index"]));
+    assert!(index.contains("No decision tags yet."), "{index}");
 }
