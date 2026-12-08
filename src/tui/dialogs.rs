@@ -7108,10 +7108,14 @@ fn render_list_in(
     let selected = selected.min(items.len().saturating_sub(1));
     state.select(highlight.then_some(selected));
     let chrome = if block.is_some() { 2 } else { 0 };
+    // Rows may span several lines (the Decisions list renders two per
+    // decision); count the viewport in rows, the way the row hitboxes in
+    // `register_options` do, so a scrolled list stays click-aligned.
+    let row_height = items.first().map_or(1, ListItem::height);
     *state.offset_mut() = list_viewport_start(
         selected,
         items.len(),
-        area.height.saturating_sub(chrome) as usize,
+        (area.height.saturating_sub(chrome) as usize) / row_height,
     );
     let highlight_style = if coloured {
         Style::default()
@@ -7314,7 +7318,8 @@ fn register_options(
     count: usize,
     selected: usize,
 ) {
-    let visible = area.height.saturating_sub(2) as usize;
+    let row_height = option_row_height(field);
+    let visible = area.height.saturating_sub(2) as usize / row_height;
     let start = list_viewport_start(selected, count, visible);
     for index in start..(start + visible).min(count) {
         hitboxes.insert(
@@ -7322,13 +7327,27 @@ fn register_options(
             Hitbox {
                 area: Rect {
                     x: area.x.saturating_add(1),
-                    y: area.y.saturating_add(1 + (index - start) as u16),
+                    y: area
+                        .y
+                        .saturating_add(1 + ((index - start) * row_height) as u16),
                     width: area.width.saturating_sub(2),
-                    height: 1,
+                    height: row_height as u16,
                 },
                 action: HitAction::ModalOption { field, index },
             },
         );
+    }
+}
+
+/// Terminal lines one option-list row occupies. The Decisions list renders
+/// two lines per decision (title with date, then summary — see
+/// `render_decision_list`); every other option list renders one. The row
+/// hitboxes must span the full row and step by it, so a click on either
+/// line of a decision selects that decision.
+fn option_row_height(field: DialogField) -> usize {
+    match field {
+        DialogField::DecisionList => 2,
+        _ => 1,
     }
 }
 

@@ -2561,6 +2561,214 @@ fn settings_decisions_tab_resets_filter_when_settings_reopen() {
     assert!(render_at(&mut app, 100, 40).contains("Postgres queue"));
 }
 
+/// Click on either line of a two-line decision row — the title line or the
+/// summary line — selects that decision, not its neighbour.
+#[test]
+fn settings_decisions_tab_clicks_select_the_clicked_two_line_row() {
+    let (_dir, mut app) = decisions_settings_app();
+    open_decisions_tab(&mut app);
+    let modal = app.modal.as_mut().unwrap();
+    modal.focus_field(DialogField::DecisionList);
+
+    let buffer = rendered_buffer(&mut app, 100, 40);
+    let row_hitbox = |app: &App, index: usize| {
+        app.hitboxes
+            .iter()
+            .find(|hitbox| {
+                matches!(
+                    hitbox.action,
+                    HitAction::ModalOption {
+                        field: DialogField::DecisionList,
+                        index: found,
+                    } if found == index
+                )
+            })
+            .copied()
+            .expect("decision row hitbox")
+    };
+    let click = |app: &mut App, x: u16, y: u16| {
+        app.handle_mouse(MouseEvent {
+            kind: MouseEventKind::Down(MouseButton::Left),
+            column: x,
+            row: y,
+            modifiers: KeyModifiers::NONE,
+        })
+        .expect("click decision row");
+    };
+
+    // Each row hitbox spans both lines of its decision...
+    let hit = row_hitbox(&app, 0);
+    assert_eq!(hit.area.height, 2);
+    assert!(row_text(&buffer, hit.area.y).contains("Rust everywhere"));
+    click(&mut app, hit.area.x, hit.area.y);
+    {
+        let modal = app.modal.as_ref().unwrap();
+        assert_eq!(modal.decision_selected, 0);
+        assert_eq!(
+            modal
+                .selected_decision()
+                .map(|decision| decision.title.as_str()),
+            Some("Rust everywhere")
+        );
+    }
+
+    // ...so the summary line of the first row still selects the first
+    // decision instead of bleeding into the second one.
+    let hit = row_hitbox(&app, 0);
+    assert!(row_text(&buffer, hit.area.y + 1).contains("Core tooling stays Rust"));
+    click(&mut app, hit.area.x, hit.area.y + 1);
+    {
+        let modal = app.modal.as_ref().unwrap();
+        assert_eq!(modal.decision_selected, 0);
+        assert_eq!(
+            modal
+                .selected_decision()
+                .map(|decision| decision.title.as_str()),
+            Some("Rust everywhere")
+        );
+    }
+
+    // And the summary line of the second row selects the second decision.
+    let hit = row_hitbox(&app, 1);
+    assert_eq!(hit.area.height, 2);
+    click(&mut app, hit.area.x, hit.area.y + 1);
+    {
+        let modal = app.modal.as_ref().unwrap();
+        assert_eq!(modal.decision_selected, 1);
+        assert_eq!(
+            modal
+                .selected_decision()
+                .map(|decision| decision.title.as_str()),
+            Some("Postgres queue")
+        );
+    }
+}
+
+/// The row hitboxes follow the tag filter: a click lands on the filtered
+/// row under the pointer, not on the slot the unfiltered list would have.
+#[test]
+fn settings_decisions_tab_clicks_select_through_the_tag_filter() {
+    let (_dir, mut app) = decisions_settings_app();
+    open_decisions_tab(&mut app);
+    {
+        let modal = app.modal.as_mut().unwrap();
+        modal.focus_field(DialogField::DecisionTags);
+        assert!(modal.enter_block());
+    }
+    app.handle_key(key(KeyCode::Down)).unwrap(); // lang
+    app.handle_key(key(KeyCode::Down)).unwrap(); // storage
+    app.handle_key(key(KeyCode::Char(' '))).unwrap();
+    let modal = app.modal.as_mut().unwrap();
+    modal.focus_field(DialogField::DecisionList);
+
+    let buffer = rendered_buffer(&mut app, 100, 40);
+    let hit = app
+        .hitboxes
+        .iter()
+        .find(|hitbox| {
+            matches!(
+                hitbox.action,
+                HitAction::ModalOption {
+                    field: DialogField::DecisionList,
+                    index: 0,
+                }
+            )
+        })
+        .copied()
+        .expect("filtered decision row hitbox");
+    assert_eq!(hit.area.height, 2);
+    assert!(row_text(&buffer, hit.area.y).contains("Postgres queue"));
+    app.handle_mouse(MouseEvent {
+        kind: MouseEventKind::Down(MouseButton::Left),
+        column: hit.area.x,
+        row: hit.area.y + 1,
+        modifiers: KeyModifiers::NONE,
+    })
+    .expect("click filtered row");
+    let modal = app.modal.as_ref().unwrap();
+    assert_eq!(modal.decision_selected, 0);
+    assert_eq!(
+        modal
+            .selected_decision()
+            .map(|decision| decision.title.as_str()),
+        Some("Postgres queue")
+    );
+}
+
+/// With more decisions than the viewport shows, the row hitboxes follow the
+/// scroll: every visible row's two lines match the rule rendered there.
+#[test]
+fn settings_decisions_tab_clicks_track_a_scrolled_two_line_list() {
+    let (dir, mut app) = settings_app();
+    let store = crate::core::decision::DecisionStore::new(dir.path());
+    for n in 1..=7 {
+        store
+            .create(crate::core::decision::NewDecision {
+                title: format!("Rule {n}"),
+                summary: format!("Summary {n}"),
+                body: "body".into(),
+                reason: "because".into(),
+                status: crate::core::decision::DecisionStatus::Active,
+                tags: Vec::new(),
+            })
+            .expect("create decision");
+    }
+    open_decisions_tab(&mut app);
+    {
+        let modal = app.modal.as_mut().unwrap();
+        modal.focus_field(DialogField::DecisionList);
+        assert!(modal.enter_block());
+    }
+    app.handle_key(key(KeyCode::End)).unwrap(); // scroll to the last row
+
+    // Walk the visible rows bottom-up so every click leaves the next row
+    // on screen, re-rendering between clicks the way the live TUI does.
+    for index in (2..7).rev() {
+        let expected_title = format!("Rule {}", index + 1);
+        let buffer = rendered_buffer(&mut app, 100, 40);
+        let hit = app
+            .hitboxes
+            .iter()
+            .find(|hitbox| {
+                matches!(
+                    hitbox.action,
+                    HitAction::ModalOption {
+                        field: DialogField::DecisionList,
+                        index: found,
+                    } if found == index
+                )
+            })
+            .copied()
+            .expect("scrolled decision row hitbox");
+        assert_eq!(hit.area.height, 2);
+        // Both lines of the hitbox sit on the rule it selects: the title
+        // line and the summary line beneath it.
+        assert!(
+            row_text(&buffer, hit.area.y).contains(&format!("Rule {}", index + 1)),
+            "row hitbox {index} must start on its own title line"
+        );
+        assert!(
+            row_text(&buffer, hit.area.y + 1).contains(&format!("Summary {}", index + 1)),
+            "row hitbox {index} must cover its own summary line"
+        );
+        app.handle_mouse(MouseEvent {
+            kind: MouseEventKind::Down(MouseButton::Left),
+            column: hit.area.x,
+            row: hit.area.y + 1,
+            modifiers: KeyModifiers::NONE,
+        })
+        .expect("click scrolled row");
+        let modal = app.modal.as_ref().unwrap();
+        assert_eq!(modal.decision_selected, index);
+        assert_eq!(
+            modal
+                .selected_decision()
+                .map(|decision| decision.title.as_str()),
+            Some(expected_title.as_str()),
+        );
+    }
+}
+
 #[test]
 fn decisions_popup_opens_on_enter_and_n_and_cancels_without_changes() {
     let (dir, mut app) = decisions_settings_app();
