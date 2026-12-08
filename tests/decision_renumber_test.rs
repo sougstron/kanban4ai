@@ -161,6 +161,7 @@ fn offline_decisions_colliding_on_one_number_converge_and_stay_editable() {
     assert_eq!(view(a.path()), view(b.path()));
 
     // Deleting the winner removes only the winner everywhere.
+    let mut stale_winner = da.get("D-001").unwrap().unwrap();
     assert!(da.delete("D-001").unwrap());
     exchange(&[&ja, &jb, &jc]);
     for root in [a.path(), b.path(), c.path()] {
@@ -176,10 +177,23 @@ fn offline_decisions_colliding_on_one_number_converge_and_stay_editable() {
         );
     }
 
-    // The retired number resolves to its decision everywhere once it no
-    // longer names a live file, and new allocations never reuse it.
-    assert_eq!(db.get("D-001").unwrap().unwrap().title, "from b, edited");
-    assert_eq!(da.get("D-001").unwrap().unwrap().title, "from b, edited");
+    // The deleted winner still owns D-001; its competing alias must not
+    // redirect stale operations to the surviving D-002.
+    stale_winner.title = "stale edit".into();
+    for decisions in [&da, &db] {
+        assert!(decisions.get("D-001").unwrap().is_none());
+        assert_eq!(decisions.resolve_alias("D-001").unwrap(), "D-001");
+        assert!(!decisions.delete("D-001").unwrap());
+        assert!(decisions.save(&stale_winner).is_err());
+        assert_eq!(
+            decisions.get("D-002").unwrap().unwrap().title,
+            "from b, edited"
+        );
+    }
+    exchange(&[&ja, &jb, &jc]);
+    assert_eq!(view(a.path()), view(b.path()));
+    assert_eq!(view(c.path()), view(b.path()));
+    assert_eq!(da.get("D-002").unwrap().unwrap().title, "from b, edited");
     assert_eq!(db.create(NewDecision::titled("next")).unwrap().id, "D-003");
     exchange(&[&ja, &jb, &jc]);
     assert_eq!(view(a.path()), view(b.path()));

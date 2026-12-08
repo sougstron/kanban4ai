@@ -560,6 +560,11 @@ pub(crate) fn resolve_decision_alias(board: &Path, id: &str) -> Result<Option<St
     let Some(project) = state.project_uids.get(alias) else {
         return Ok(None);
     };
+    // An assigned display remains reserved for its UID after deletion.
+    // A competing claim's alias must never take over that identity.
+    if state.decision_uids.contains_key(&decision_key(project, id)) {
+        return Ok(None);
+    }
     Ok(state
         .decision_aliases
         .get(&decision_key(project, id))
