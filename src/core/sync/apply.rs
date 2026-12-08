@@ -120,6 +120,9 @@ pub(super) fn recover_remote(root: &Path) -> Result<()> {
     durable(|| {
         flush_store(store)?;
         finish(root, &pending)?;
+        // The intent file outlives the rebuild: a crash or a navigator error
+        // here must leave the batch replayable.
+        refresh_decision_navigators(&pending)?;
         fs::remove_file(path)?;
         fs::File::open(root)?.sync_all()?;
         Ok(())
@@ -390,21 +393,15 @@ impl Journal {
         let path = self.root.join("remote-pending.json");
         atomic_write_text_raw(&path, &json(&pending)?)?;
         finish(&self.root, &pending)?;
-        fs::remove_file(path)?;
         // Decision files landed under locks held since the transaction start;
-        // rebuild the derived navigator. Every project board is locked here,
+        // rebuild the derived navigator BEFORE dropping the intent, so a
+        // rebuild error (or a crash before it) leaves remote-pending.json in
+        // place for recovery to replay. Every project board is locked here,
         // so the rebuild takes its board lock reentrantly and keeps the
         // board-before-sync lock order. INDEX.md is a raw write: it never
         // journals and never drifts.
-        let mut decision_boards = BTreeSet::new();
-        for write in pending.writes.keys() {
-            if let Some(board) = decision_board(write) {
-                decision_boards.insert(board);
-            }
-        }
-        for board in &decision_boards {
-            crate::core::decision::rebuild_index(board)?;
-        }
+        refresh_decision_navigators(&pending)?;
+        fs::remove_file(path)?;
         state.vector = segments::heads(&self.root, &state.compacted)?;
         projection::note_ops(&self.root, pending.operations.len() as u64)?;
         let pruned = if projection::checkpoint(&self.root, &state, &prune_meta, false)?
@@ -428,6 +425,22 @@ fn component(value: &str) -> Result<&str> {
         return Err(invalid("invalid sync path component"));
     }
     Ok(value)
+}
+
+/// Boards whose derived decisions navigator must be refreshed once a batch
+/// lands its decision files, one rebuild per affected board. INDEX.md is
+/// never projected, so it is only ever derived here.
+fn refresh_decision_navigators(pending: &RemotePending) -> Result<()> {
+    let mut boards = BTreeSet::new();
+    for write in pending.writes.keys() {
+        if let Some(board) = decision_board(write) {
+            boards.insert(board);
+        }
+    }
+    for board in &boards {
+        crate::core::decision::rebuild_index(board)?;
+    }
+    Ok(())
 }
 
 /// The board a projected decisions write belongs to (`…/<board>/.kanban/decisions/…`):

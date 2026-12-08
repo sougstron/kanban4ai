@@ -396,3 +396,39 @@ fn local_create_after_remote_create_claims_the_next_number() {
         .collect();
     assert_eq!(bound.len(), 1, "one fresh uid for the local decision");
 }
+
+#[test]
+fn interrupted_navigator_rebuild_stays_replayable_and_recovery_refreshes() {
+    let (dir, journal) = synced_journal();
+    apply(&journal, &[project(), create()]);
+    let root = dir.path().join("projects/demo");
+    assert!(index_file(&root).is_file());
+
+    // Sabotage the derived navigator so the rebuild fails after `finish`
+    // already committed the decision files: a directory at the INDEX.md path
+    // defeats the raw write while D-001.md and tags.yaml land fine.
+    fs::remove_file(index_file(&root)).unwrap();
+    fs::create_dir(index_file(&root)).unwrap();
+
+    let mut incoming = tag_op("b", 1, 20, json!({"review": "Review gates"}));
+    incoming.store = journal.node.store_id.clone();
+    assert!(
+        journal.apply_remote(&[incoming.clone()], 0).is_err(),
+        "a failed navigator rebuild must surface as an error"
+    );
+    let pending = dir.path().join("sync/remote-pending.json");
+    assert!(pending.exists(), "rebuild errors retain replayability");
+    // The decision data itself landed; only the derived navigator is stale.
+    let tags = fs::read_to_string(tags_file(&root)).unwrap();
+    assert!(tags.contains("review: Review gates"), "{tags}");
+
+    // Repair the sabotage; the next apply replays the retained batch,
+    // refreshes the navigator, and only then drops the intent.
+    fs::remove_dir(index_file(&root)).unwrap();
+    apply(&journal, &[incoming]);
+    assert!(!pending.exists(), "successful recovery drops the intent");
+    let index = fs::read_to_string(index_file(&root)).unwrap();
+    assert!(index.contains("lang"), "{index}");
+    assert!(index.contains("review"), "{index}");
+    assert!(local_ops(&journal).is_empty());
+}
