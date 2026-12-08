@@ -2562,6 +2562,194 @@ fn settings_decisions_tab_resets_filter_when_settings_reopen() {
 }
 
 #[test]
+fn decisions_popup_opens_on_enter_and_n_and_cancels_without_changes() {
+    let (dir, mut app) = decisions_settings_app();
+    let store = crate::core::decision::DecisionStore::new(dir.path());
+    open_decisions_tab(&mut app);
+
+    // Enter inside the list opens the record under the cursor.
+    let modal = app.modal.as_mut().unwrap();
+    modal.focus_field(DialogField::DecisionList);
+    assert!(modal.enter_block());
+    app.handle_key(key(KeyCode::Down)).unwrap(); // D-002
+    app.handle_key(key(KeyCode::Enter)).unwrap();
+    {
+        let modal = app.modal.as_ref().unwrap();
+        assert!(modal.popup_open());
+        assert_eq!(modal.active_field(), DialogField::DecisionTitle);
+        let edits = modal.decision_edits().expect("popup edits");
+        assert_eq!(edits.id.as_deref(), Some("D-002"));
+        assert_eq!(edits.title, "Postgres queue");
+        assert_eq!(edits.status, crate::core::decision::DecisionStatus::Active);
+    }
+    assert!(render_at(&mut app, 100, 40).contains("D-002 · last change"));
+
+    // Typing edits the staged copy only; Esc leaves the block, Esc cancels.
+    type_text(&mut app, "X");
+    app.handle_key(key(KeyCode::Esc)).unwrap();
+    app.handle_key(key(KeyCode::Esc)).unwrap();
+    {
+        let modal = app.modal.as_ref().unwrap();
+        assert!(!modal.popup_open());
+        assert_eq!(modal.active_field(), DialogField::DecisionList);
+    }
+    let decision = store.get("D-002").unwrap().expect("decision survives");
+    assert_eq!(decision.title, "Postgres queue");
+
+    // `n` opens a blank record; cancelling it creates nothing.
+    app.handle_key(key(KeyCode::Char('n'))).unwrap();
+    {
+        let modal = app.modal.as_ref().unwrap();
+        assert!(modal.popup_open());
+        let edits = modal.decision_edits().expect("blank edits");
+        assert_eq!(edits.id, None);
+        assert_eq!(edits.title, "");
+        assert_eq!(edits.status, crate::core::decision::DecisionStatus::Active);
+    }
+    assert!(render_at(&mut app, 100, 40).contains("New decision"));
+    app.handle_key(key(KeyCode::Esc)).unwrap();
+    assert!(!app.modal.as_ref().unwrap().popup_open());
+    assert!(store.get("D-003").unwrap().is_none());
+}
+
+#[test]
+fn decisions_popup_creates_a_record_and_refreshes_rows_and_tags() {
+    let (dir, mut app) = decisions_settings_app();
+    let store = crate::core::decision::DecisionStore::new(dir.path());
+    open_decisions_tab(&mut app);
+
+    app.handle_key(key(KeyCode::Char('n'))).unwrap();
+
+    // An empty title refuses the save and keeps the popup open.
+    app.handle_key(KeyEvent::new(KeyCode::Char('s'), KeyModifiers::CONTROL))
+        .unwrap();
+    {
+        let modal = app.modal.as_ref().unwrap();
+        assert!(modal.popup_open());
+        assert_eq!(modal.active_field(), DialogField::DecisionTitle);
+    }
+    assert!(
+        render_at(&mut app, 100, 40).contains("single non-empty line"),
+        "empty-title error on screen"
+    );
+    assert!(store.get("D-003").unwrap().is_none());
+
+    // Fill the record: Title → Summary → Body → Reason → Tags → Status.
+    type_text(&mut app, "No Windows-only steps");
+    app.handle_key(key(KeyCode::Tab)).unwrap();
+    type_text(&mut app, "CI runs on Linux");
+    app.handle_key(key(KeyCode::Tab)).unwrap();
+    type_text(&mut app, "Every workflow step runs in containers.");
+    app.handle_key(key(KeyCode::Tab)).unwrap();
+    type_text(&mut app, "Reproducibility");
+    app.handle_key(key(KeyCode::Tab)).unwrap();
+    type_text(&mut app, "ci, windows");
+    app.handle_key(key(KeyCode::Tab)).unwrap();
+    app.handle_key(key(KeyCode::Char(' '))).unwrap(); // Active → Superseded
+    // Esc leaves the block, Down walks to Save; Enter only presses a button
+    // from block-pick mode (the same flow as the Options popup).
+    app.handle_key(key(KeyCode::Esc)).unwrap();
+    app.handle_key(key(KeyCode::Down)).unwrap(); // to Save
+    assert_eq!(
+        app.modal.as_ref().unwrap().active_field(),
+        DialogField::Confirm
+    );
+    assert_eq!(
+        app.modal
+            .as_ref()
+            .unwrap()
+            .decision_edits()
+            .expect("edits")
+            .status,
+        crate::core::decision::DecisionStatus::Superseded
+    );
+    app.handle_key(key(KeyCode::Enter)).unwrap();
+    assert!(!app.modal.as_ref().unwrap().popup_open());
+
+    let created = store.get("D-003").unwrap().expect("created");
+    assert_eq!(created.title, "No Windows-only steps");
+    assert_eq!(created.summary, "CI runs on Linux");
+    assert_eq!(created.body, "Every workflow step runs in containers.");
+    assert_eq!(created.reason, "Reproducibility");
+    assert_eq!(created.tags, vec!["ci", "windows"]);
+    assert_eq!(
+        created.status,
+        crate::core::decision::DecisionStatus::Superseded
+    );
+
+    // The tab shows the new record and its tags joined the checklist.
+    let modal = app.modal.as_ref().unwrap();
+    assert!(modal.decisions.iter().any(|d| d.id == "D-003"));
+    assert!(modal.decision_tags.iter().any(|row| row.tag == "ci"));
+    assert!(modal.decision_tags.iter().any(|row| row.tag == "windows"));
+    assert_eq!(
+        modal
+            .selected_decision()
+            .map(|decision| decision.title.as_str()),
+        Some("No Windows-only steps"),
+        "selection follows the saved record"
+    );
+    let rendered = render_at(&mut app, 100, 40);
+    assert!(rendered.contains("No Windows-only steps"));
+    assert!(rendered.contains("☐ windows"));
+}
+
+#[test]
+fn decisions_popup_edits_an_existing_record_via_ctrl_s() {
+    let (dir, mut app) = decisions_settings_app();
+    let store = crate::core::decision::DecisionStore::new(dir.path());
+    open_decisions_tab(&mut app);
+
+    let modal = app.modal.as_mut().unwrap();
+    modal.focus_field(DialogField::DecisionList);
+    assert!(modal.enter_block());
+    app.handle_key(key(KeyCode::Enter)).unwrap(); // D-001 under the cursor
+    assert!(app.modal.as_ref().unwrap().popup_open());
+    let before = store.get("D-001").unwrap().unwrap();
+
+    // Title → Summary → Body → Reason → TagList, then replace the tags.
+    for _ in 0..4 {
+        app.handle_key(key(KeyCode::Down)).unwrap();
+    }
+    assert_eq!(
+        app.modal.as_ref().unwrap().active_field(),
+        DialogField::DecisionTagList
+    );
+    // The prefilled field starts with the cursor at line start: step inside
+    // the block, jump to the end, then append.
+    app.handle_key(key(KeyCode::Enter)).unwrap();
+    app.handle_key(key(KeyCode::End)).unwrap();
+    type_text(&mut app, ", tooling");
+    app.handle_key(KeyEvent::new(KeyCode::Char('s'), KeyModifiers::CONTROL))
+        .unwrap();
+    assert!(!app.modal.as_ref().unwrap().popup_open());
+
+    let edited = store.get("D-001").unwrap().unwrap();
+    assert_eq!(edited.title, "Rust everywhere", "title untouched");
+    assert_eq!(edited.tags, vec!["lang", "arch", "tooling"]);
+    assert_eq!(edited.created_at, before.created_at, "created_at survives");
+    let modal = app.modal.as_ref().unwrap();
+    assert_eq!(
+        modal
+            .selected_decision()
+            .map(|decision| decision.id.as_str()),
+        Some("D-001"),
+        "selection stays on the edited record"
+    );
+}
+
+#[test]
+fn decisions_popup_renders_the_record_editor() {
+    let (_dir, mut app) = decisions_settings_app();
+    open_decisions_tab(&mut app);
+    let modal = app.modal.as_mut().unwrap();
+    modal.focus_field(DialogField::DecisionList);
+    assert!(modal.enter_block());
+    app.handle_key(key(KeyCode::Enter)).unwrap(); // D-001 under the cursor
+    insta::assert_snapshot!("decisions_popup_editor", render_at(&mut app, 100, 40));
+}
+
+#[test]
 fn settings_decisions_tab_dates_turn_red_past_the_global_threshold() {
     let (_dir, mut app) = decisions_settings_app();
     let store = crate::core::decision::DecisionStore::new(_dir.path());

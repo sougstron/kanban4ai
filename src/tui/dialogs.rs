@@ -7,7 +7,7 @@ use ratatui::widgets::{Block, Borders, Clear, List, ListItem, ListState, Paragra
 use ratatui_textarea::{CursorMove, TextArea, WrapMode};
 
 use crate::core::config::{BoardConfig, InheritFlags, InheritGroup, Runner};
-use crate::core::decision::{Decision, DecisionFilter};
+use crate::core::decision::{Decision, DecisionFilter, DecisionStatus};
 use crate::core::models::Task;
 use crate::core::operations::QuestionRef;
 use crate::core::update;
@@ -188,6 +188,20 @@ pub enum DialogField {
     DecisionList,
     /// Project Settings → Decisions: multi-select tag filter (match any).
     DecisionTags,
+    /// Project Settings → Decisions: the record editor popup fields. They
+    /// are only active while a `SubPopup::Decision` is open; the staged
+    /// textareas live in the popup, not in the parent form.
+    DecisionTitle,
+    /// Short description (one line).
+    DecisionSummary,
+    /// Long description (multiline markdown body).
+    DecisionBody,
+    /// Why the rule exists (multiline).
+    DecisionReason,
+    /// Comma-separated tag list.
+    DecisionTagList,
+    /// Draft / Active / Superseded, cycled with Space or the arrows.
+    DecisionStatus,
     /// Global Settings Limits page: which providers the limits row shows.
     LimitsVisibility,
     BackendOrder,
@@ -443,14 +457,40 @@ const SETTINGS_PAGE_EXECUTOR_FIELDS: [DialogField; 15] = [
 ];
 
 /// The project's decision rules: the browsable list, then the tag filter.
-/// The editor popup is a later step; Enter's access point is
-/// [`ModalState::selected_decision`].
+/// Enter on the list opens the record editor popup over the page.
 const SETTINGS_PAGE_DECISIONS_FIELDS: [DialogField; 4] = [
     DialogField::DecisionList,
     DialogField::DecisionTags,
     DialogField::Confirm,
     DialogField::Cancel,
 ];
+
+/// The Decision record editor popup: the record's fields, then the
+/// Save/Cancel row. Save writes through [`crate::core::decision`] from
+/// `App::save_decision_popup`; Cancel drops the staged edits.
+const DECISION_POPUP_FIELDS: [DialogField; 8] = [
+    DialogField::DecisionTitle,
+    DialogField::DecisionSummary,
+    DialogField::DecisionBody,
+    DialogField::DecisionReason,
+    DialogField::DecisionTagList,
+    DialogField::DecisionStatus,
+    DialogField::Confirm,
+    DialogField::Cancel,
+];
+
+/// What the Decision editor popup currently holds, handed to the store on
+/// save. `id`/`created_at` are `None` for a new record.
+pub(crate) struct DecisionEdits {
+    pub id: Option<String>,
+    pub created_at: Option<chrono::NaiveDateTime>,
+    pub title: String,
+    pub summary: String,
+    pub body: String,
+    pub reason: String,
+    pub tags: Vec<String>,
+    pub status: DecisionStatus,
+}
 
 /// The project's free-form agent instructions. The form reuses the
 /// `Description` textarea, which project settings has no other use for.
@@ -850,11 +890,83 @@ struct OptionsPopupState {
     original: OptionsSnapshot,
 }
 
+/// Staged edits of one decision record. While the popup is open it owns
+/// focus, scrolling and hitboxes; the Decisions tab stays staged underneath.
+/// `decision` is `Some` while editing an existing record (its `created_at`
+/// survives the save) and `None` for a blank one.
+struct DecisionPopupState {
+    parent_field_index: usize,
+    parent_form_scroll: usize,
+    parent_editing: bool,
+    field_index: usize,
+    form_scroll: usize,
+    decision: Option<Decision>,
+    title: TextArea<'static>,
+    summary: TextArea<'static>,
+    body: TextArea<'static>,
+    reason: TextArea<'static>,
+    tags: TextArea<'static>,
+    status: DecisionStatus,
+}
+
+impl DecisionPopupState {
+    /// The caret-bearing textarea behind a popup field, if it is one.
+    fn textarea_mut(&mut self, field: DialogField) -> Option<&mut TextArea<'static>> {
+        Some(match field {
+            DialogField::DecisionTitle => &mut self.title,
+            DialogField::DecisionSummary => &mut self.summary,
+            DialogField::DecisionBody => &mut self.body,
+            DialogField::DecisionReason => &mut self.reason,
+            DialogField::DecisionTagList => &mut self.tags,
+            _ => return None,
+        })
+    }
+
+    /// Keys into one popup field. Nothing here touches the parent form;
+    /// `App::save_decision_popup` writes the staged record to the store.
+    fn input(&mut self, field: DialogField, key: ratatui::crossterm::event::KeyEvent) {
+        use ratatui::crossterm::event::KeyCode;
+        match field {
+            DialogField::DecisionTitle
+            | DialogField::DecisionSummary
+            | DialogField::DecisionTagList => {
+                if let Some(textarea) = self.textarea_mut(field) {
+                    input_single_line(textarea, key);
+                }
+            }
+            DialogField::DecisionBody => {
+                if !super::app::apply_word_edit(&mut self.body, key) {
+                    super::app::input_multiline(&mut self.body, key);
+                }
+            }
+            DialogField::DecisionReason => {
+                if !super::app::apply_word_edit(&mut self.reason, key) {
+                    super::app::input_multiline(&mut self.reason, key);
+                }
+            }
+            DialogField::DecisionStatus => {
+                if matches!(
+                    key.code,
+                    KeyCode::Char(' ') | KeyCode::Left | KeyCode::Right
+                ) {
+                    self.status = if key.code == KeyCode::Left {
+                        self.status.cycle().cycle()
+                    } else {
+                        self.status.cycle()
+                    };
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
 /// The task form's nested popups. While one is open it owns focus, scrolling
 /// and hitboxes; the parent form stays staged underneath.
 enum SubPopup {
     Agent(Box<AgentPopupState>),
     Options(Box<OptionsPopupState>),
+    Decision(Box<DecisionPopupState>),
 }
 
 impl SubPopup {
@@ -862,6 +974,7 @@ impl SubPopup {
         match self {
             SubPopup::Agent(popup) => popup.field_index,
             SubPopup::Options(popup) => popup.field_index,
+            SubPopup::Decision(popup) => popup.field_index,
         }
     }
 
@@ -869,6 +982,7 @@ impl SubPopup {
         match self {
             SubPopup::Agent(popup) => popup.field_index = index,
             SubPopup::Options(popup) => popup.field_index = index,
+            SubPopup::Decision(popup) => popup.field_index = index,
         }
     }
 
@@ -876,6 +990,7 @@ impl SubPopup {
         match self {
             SubPopup::Agent(popup) => popup.form_scroll = scroll,
             SubPopup::Options(popup) => popup.form_scroll = scroll,
+            SubPopup::Decision(popup) => popup.form_scroll = scroll,
         }
     }
 
@@ -883,6 +998,15 @@ impl SubPopup {
         match self {
             SubPopup::Agent(popup) => agent_popup_fields(popup.slot, popup.settings_fields),
             SubPopup::Options(_) => &TASK_OPTIONS_FIELDS,
+            SubPopup::Decision(_) => &DECISION_POPUP_FIELDS,
+        }
+    }
+
+    /// The staged textarea behind a popup text field, if it has one.
+    fn textarea_mut(&mut self, field: DialogField) -> Option<&mut TextArea<'static>> {
+        match self {
+            SubPopup::Decision(popup) => popup.textarea_mut(field),
+            SubPopup::Agent(_) | SubPopup::Options(_) => None,
         }
     }
 
@@ -894,6 +1018,11 @@ impl SubPopup {
                 popup.parent_editing,
             ),
             SubPopup::Options(popup) => (
+                popup.parent_field_index,
+                popup.parent_form_scroll,
+                popup.parent_editing,
+            ),
+            SubPopup::Decision(popup) => (
                 popup.parent_field_index,
                 popup.parent_form_scroll,
                 popup.parent_editing,
@@ -1524,7 +1653,11 @@ impl ModalState {
     }
 
     /// The caret-bearing textarea behind a text field, if `field` is one.
+    /// While a popup is open its own fields answer first.
     pub(crate) fn text_field_mut(&mut self, field: DialogField) -> Option<&mut TextArea<'static>> {
+        if let Some(popup) = self.sub_popup.as_mut() {
+            return popup.textarea_mut(field);
+        }
         Some(match field {
             DialogField::Title => &mut self.title,
             DialogField::Description => &mut self.description,
@@ -1666,6 +1799,8 @@ impl ModalState {
                         | DialogField::SubagentInstructions
                         | DialogField::MaxRunningPerBackend
                         | DialogField::MaxRunningPerBackendModel
+                        | DialogField::DecisionBody
+                        | DialogField::DecisionReason
                 )
         )
     }
@@ -1768,7 +1903,95 @@ impl ModalState {
         self.filter_error = None;
     }
 
+    /// Open the selected decision record in the editor popup. No-op while
+    /// any popup is open or the filtered list has no selection.
+    pub(crate) fn open_decision_editor(&mut self) {
+        if self.sub_popup.is_some() {
+            return;
+        }
+        let decision = self.selected_decision().cloned();
+        self.open_decision_popup(decision);
+    }
+
+    /// The Decisions tab's `n` action: a blank record in the editor popup.
+    pub(crate) fn open_decision_new(&mut self) {
+        if self.sub_popup.is_some() {
+            return;
+        }
+        self.open_decision_popup(None);
+    }
+
+    fn open_decision_popup(&mut self, decision: Option<Decision>) {
+        let (title, summary, body, reason, tags, status) = match &decision {
+            Some(decision) => (
+                one_line(&decision.title),
+                one_line(&decision.summary),
+                wrapped_description(lines_or_empty(&decision.body)),
+                wrapped_description(lines_or_empty(&decision.reason)),
+                one_line(&decision.tags.join(", ")),
+                decision.status,
+            ),
+            None => (
+                one_line(""),
+                one_line(""),
+                wrapped_description(Vec::new()),
+                wrapped_description(Vec::new()),
+                one_line(""),
+                DecisionStatus::default(),
+            ),
+        };
+        self.sub_popup = Some(SubPopup::Decision(Box::new(DecisionPopupState {
+            parent_field_index: self.field_index,
+            parent_form_scroll: self.form_scroll,
+            parent_editing: self.editing,
+            field_index: 0,
+            form_scroll: 0,
+            decision,
+            title,
+            summary,
+            body,
+            reason,
+            tags,
+            status,
+        })));
+        self.editing = false;
+        self.filter_error = None;
+    }
+
+    /// Whether the Decision record editor popup owns focus.
+    pub(crate) fn decision_popup_open(&self) -> bool {
+        matches!(self.sub_popup, Some(SubPopup::Decision(_)))
+    }
+
+    /// What the Decision editor popup currently holds, for the save path.
+    pub(crate) fn decision_edits(&self) -> Option<DecisionEdits> {
+        let popup = match &self.sub_popup {
+            Some(SubPopup::Decision(popup)) => popup,
+            _ => return None,
+        };
+        Some(DecisionEdits {
+            id: popup.decision.as_ref().map(|d| d.id.clone()),
+            created_at: popup.decision.as_ref().map(|d| d.created_at),
+            title: textarea_text(&popup.title),
+            summary: textarea_text(&popup.summary),
+            body: textarea_text(&popup.body),
+            reason: textarea_text(&popup.reason),
+            tags: textarea_text(&popup.tags)
+                .split(',')
+                .map(str::trim)
+                .filter(|tag| !tag.is_empty())
+                .map(str::to_owned)
+                .collect(),
+            status: popup.status,
+        })
+    }
+
     pub fn save_popup(&mut self) {
+        // The Decision editor writes through the store from
+        // App::save_decision_popup; staging here would drop its edits.
+        if self.decision_popup_open() {
+            return;
+        }
         let field = self.active_field();
         if let Some(filter) = self.field_filter_mut(field) {
             filter.clear();
@@ -1781,13 +2004,16 @@ impl ModalState {
         self.close_popup(true);
     }
 
-    fn close_popup(&mut self, restore: bool) {
+    pub(crate) fn close_popup(&mut self, restore: bool) {
         let Some(popup) = self.sub_popup.take() else {
             return;
         };
         if restore {
             match &popup {
                 SubPopup::Agent(agent) => self.restore_picker(agent.slot, agent.original.clone()),
+                // The Decision popup owns its edits outright; cancelling just
+                // drops them.
+                SubPopup::Decision(_) => {}
                 SubPopup::Options(options) => {
                     self.silence = options.original.silence;
                     self.use_orchestrator = options.original.use_orchestrator;
@@ -2455,8 +2681,13 @@ impl ModalState {
     }
 
     pub fn input(&mut self, key: ratatui::crossterm::event::KeyEvent) {
-        let before = self.editable_signature();
         let field = self.active_field();
+        if let Some(SubPopup::Decision(popup)) = self.sub_popup.as_mut() {
+            popup.input(field, key);
+            self.error = None;
+            return;
+        }
+        let before = self.editable_signature();
         if !self.field_enabled(field) {
             return;
         }
@@ -2689,6 +2920,14 @@ impl ModalState {
                 }
             }
             DialogField::Confirm | DialogField::Cancel => {}
+            // Decision editor popup fields never reach the parent dispatch:
+            // the popup branch above owns them while a popup is open.
+            DialogField::DecisionTitle
+            | DialogField::DecisionSummary
+            | DialogField::DecisionBody
+            | DialogField::DecisionReason
+            | DialogField::DecisionTagList
+            | DialogField::DecisionStatus => {}
         }
         if self.editable_signature() != before {
             self.error = None;
@@ -2725,6 +2964,11 @@ impl ModalState {
                 | DialogField::DecisionStaleDays
                 | DialogField::ExecutorWeekThreshold
                 | DialogField::ExecutorFiveHourThreshold
+                | DialogField::DecisionTitle
+                | DialogField::DecisionSummary
+                | DialogField::DecisionBody
+                | DialogField::DecisionReason
+                | DialogField::DecisionTagList
         )
     }
 
@@ -2738,9 +2982,33 @@ impl ModalState {
             }
             return false;
         }
+        let field = self.active_field();
+        if let Some(SubPopup::Decision(popup)) = self.sub_popup.as_mut() {
+            let text = sanitize_paste_text(text);
+            match field {
+                DialogField::DecisionTitle => {
+                    popup.title.insert_str(text.replace('\n', " "));
+                }
+                DialogField::DecisionSummary => {
+                    popup.summary.insert_str(text.replace('\n', " "));
+                }
+                DialogField::DecisionTagList => {
+                    popup.tags.insert_str(text.replace('\n', " "));
+                }
+                DialogField::DecisionBody => {
+                    popup.body.insert_str(&text);
+                }
+                DialogField::DecisionReason => {
+                    popup.reason.insert_str(&text);
+                }
+                _ => return false,
+            }
+            self.error = None;
+            return true;
+        }
         let before = self.editable_signature();
         let text = sanitize_paste_text(text);
-        match self.active_field() {
+        match field {
             DialogField::Title => {
                 self.title.insert_str(text.replace('\n', " "));
             }
@@ -2813,7 +3081,19 @@ impl ModalState {
     }
 
     pub fn active_textarea_mut(&mut self) -> &mut TextArea<'static> {
-        match self.active_field() {
+        let field = self.active_field();
+        if let Some(SubPopup::Decision(popup)) = self.sub_popup.as_mut() {
+            return match field {
+                DialogField::DecisionSummary => &mut popup.summary,
+                DialogField::DecisionBody => &mut popup.body,
+                DialogField::DecisionReason => &mut popup.reason,
+                DialogField::DecisionTagList => &mut popup.tags,
+                // The status line is not a textarea; the title is the same
+                // stand-in every non-text field here already returns.
+                _ => &mut popup.title,
+            };
+        }
+        match field {
             DialogField::Title => &mut self.title,
             DialogField::Description => &mut self.description,
             DialogField::SubagentInstructions => &mut self.subagent_instructions,
@@ -2919,7 +3199,13 @@ impl ModalState {
             | DialogField::InheritDesigner
             | DialogField::InheritReviewer
             | DialogField::InheritExecutor
-            | DialogField::InheritSubagents => &mut self.answer,
+            | DialogField::InheritSubagents
+            | DialogField::DecisionTitle
+            | DialogField::DecisionSummary
+            | DialogField::DecisionBody
+            | DialogField::DecisionReason
+            | DialogField::DecisionTagList
+            | DialogField::DecisionStatus => &mut self.answer,
         }
     }
 
@@ -4103,6 +4389,10 @@ pub fn render(frame: &mut Frame<'_>, app: &App, modal: &mut ModalState, area: Re
             hitboxes.clear();
             render_options_popup(frame, app, modal, area, &mut hitboxes);
         }
+        Some(SubPopup::Decision(_)) => {
+            hitboxes.clear();
+            render_decision_popup(frame, app, modal, area, &mut hitboxes);
+        }
         None => {}
     }
     hitboxes
@@ -4202,7 +4492,7 @@ fn render_agent_popup(
         .as_ref()
         .and_then(|popup| match popup {
             SubPopup::Agent(popup) => Some(popup.settings_fields),
-            SubPopup::Options(_) => None,
+            SubPopup::Options(_) | SubPopup::Decision(_) => None,
         })
         .unwrap_or(false);
     let fields = agent_popup_fields(slot, settings_fields);
@@ -4239,6 +4529,97 @@ fn agent_slot_name(slot: AgentSlot) -> &'static str {
         AgentSlot::Promptmax => "Promptmax",
         AgentSlot::Reviewer => "Reviewer",
         AgentSlot::Arbiter => "Arbiter",
+    }
+}
+
+fn render_decision_popup(
+    frame: &mut Frame<'_>,
+    app: &App,
+    modal: &mut ModalState,
+    parent_area: Rect,
+    hitboxes: &mut Vec<Hitbox>,
+) {
+    // Read through the popup before `render_sub_popup` re-borrows it.
+    let (title, scroll) = match modal.sub_popup.as_ref() {
+        Some(SubPopup::Decision(popup)) => match &popup.decision {
+            Some(decision) => (
+                format!(
+                    " {} · last change {} ",
+                    decision.id,
+                    decision.updated_at.format("%d.%m.%Y")
+                ),
+                popup.form_scroll,
+            ),
+            None => (" New decision ".to_string(), popup.form_scroll),
+        },
+        _ => return,
+    };
+    let view = SubPopupView {
+        title,
+        fields: &DECISION_POPUP_FIELDS,
+        scroll,
+    };
+    render_sub_popup(frame, app, modal, parent_area, view, hitboxes);
+}
+
+/// One Decision editor popup field: the staged textareas (or the status
+/// line) live in the open popup, not in the parent form.
+fn render_decision_popup_field(
+    frame: &mut Frame<'_>,
+    app: &App,
+    modal: &ModalState,
+    field: DialogField,
+    area: Rect,
+) {
+    let Some(SubPopup::Decision(popup)) = modal.sub_popup.as_ref() else {
+        return;
+    };
+    let focused = modal.active_field() == field;
+    let hovered = app.is_hovered(HitAction::ModalField(field));
+    match field {
+        DialogField::DecisionTitle => {
+            render_textarea(frame, app, &popup.title, area, "Title", focused, hovered)
+        }
+        DialogField::DecisionSummary => render_textarea(
+            frame,
+            app,
+            &popup.summary,
+            area,
+            "Short description",
+            focused,
+            hovered,
+        ),
+        DialogField::DecisionBody => render_textarea(
+            frame,
+            app,
+            &popup.body,
+            area,
+            "Long description (Enter newline)",
+            focused,
+            hovered,
+        ),
+        DialogField::DecisionReason => {
+            render_textarea(frame, app, &popup.reason, area, "Reason", focused, hovered)
+        }
+        DialogField::DecisionTagList => render_textarea(
+            frame,
+            app,
+            &popup.tags,
+            area,
+            "Tags (comma separated)",
+            focused,
+            hovered,
+        ),
+        DialogField::DecisionStatus => render_textarea(
+            frame,
+            app,
+            &one_line(popup.status.as_str()),
+            area,
+            "<Status> · Space cycles",
+            focused,
+            hovered,
+        ),
+        _ => {}
     }
 }
 
@@ -4920,7 +5301,11 @@ fn task_field_min_height(field: DialogField) -> u16 {
         | DialogField::SpawnMaxDepth
         | DialogField::SpawnMaxChildren
         | DialogField::SubagentMaxParallel
-        | DialogField::IsolationStatus => 3,
+        | DialogField::IsolationStatus
+        | DialogField::DecisionTitle
+        | DialogField::DecisionSummary
+        | DialogField::DecisionTagList
+        | DialogField::DecisionStatus => 3,
         DialogField::InheritAgent
         | DialogField::InheritLimits
         | DialogField::InheritCommon
@@ -4937,6 +5322,10 @@ fn task_field_min_height(field: DialogField) -> u16 {
         | DialogField::LimitsVisibility
         | DialogField::BackendOrder => 4,
         DialogField::MaxRunningPerBackend | DialogField::MaxRunningPerBackendModel => 5,
+        // The editor popup's tall fields: on a 100x40 parent the popup has
+        // ~20 content rows, and all six fields must fit without scrolling.
+        DialogField::DecisionBody => 4,
+        DialogField::DecisionReason => 3,
         // The chain selector always shows its filter and the "No chain"
         // entry, so two content rows already cover an empty board.
         DialogField::ChainTo => 4,
@@ -5392,6 +5781,14 @@ fn render_selector_field(
             Some(&modal.chain_filter),
             modal.filter_error == Some(field),
         ),
+        DialogField::DecisionTitle
+        | DialogField::DecisionSummary
+        | DialogField::DecisionBody
+        | DialogField::DecisionReason
+        | DialogField::DecisionTagList
+        | DialogField::DecisionStatus => {
+            render_decision_popup_field(frame, app, modal, field, area);
+        }
         DialogField::Permission => {
             let value = modal.permission.clone().unwrap_or_else(|| {
                 modal
@@ -7573,6 +7970,7 @@ pub(crate) fn block_has_inside(field: DialogField) -> bool {
 /// Enter flips them once inside. The runner counts — it cycles its values.
 pub(crate) fn is_flag_field(field: DialogField) -> bool {
     matches!(field, |DialogField::Permission| DialogField::Silence
+        | DialogField::DecisionStatus
         | DialogField::PlannedLaunch
         | DialogField::UseOrchestrator
         | DialogField::UsePromptmax

@@ -5694,27 +5694,7 @@ impl App {
         // Decisions tab: the project's rules, their tags, and the stale
         // threshold (global config, loaded below). A load failure leaves
         // the tab empty but must not block the dialog.
-        let decisions = crate::core::decision::DecisionStore::new(self.ops.data_root())
-            .list(&crate::core::decision::DecisionFilter::all());
-        match decisions {
-            Ok(decisions) => {
-                let mut tags: Vec<String> = decisions
-                    .iter()
-                    .flat_map(|decision| decision.tags.iter().cloned())
-                    .collect();
-                tags.sort();
-                tags.dedup();
-                modal.decisions = decisions;
-                modal.decision_tags = tags
-                    .into_iter()
-                    .map(|tag| super::dialogs::DecisionTag {
-                        tag,
-                        selected: false,
-                    })
-                    .collect();
-            }
-            Err(err) => self.status = format!("Could not load decisions: {err}"),
-        }
+        self.reload_decision_rows(&mut modal);
         *modal.title = TextArea::new(vec![sanitize_terminal_text(&tui_string(
             &config.tui,
             "name",
@@ -8006,6 +7986,9 @@ impl App {
                 KeyCode::Char('s')
                     if key.modifiers == KeyModifiers::CONTROL && modal.popup_open() =>
                 {
+                    if modal.decision_popup_open() {
+                        return self.save_decision_popup(modal).map(|_| true);
+                    }
                     modal.save_popup();
                 }
                 KeyCode::Char('s')
@@ -8020,7 +8003,26 @@ impl App {
                 KeyCode::Esc => return self.request_modal_close(modal),
                 KeyCode::Tab => modal.next_field(),
                 KeyCode::BackTab => modal.prev_field(),
+                KeyCode::Enter
+                    if editing
+                        && modal.active_field() == DialogField::DecisionList
+                        && !modal.popup_open() =>
+                {
+                    modal.open_decision_editor();
+                }
                 KeyCode::Enter if editing => modal.enter_inside_block(),
+                // The Decisions tab's `n`: a blank record in the editor
+                // popup. The list ignores plain letters, so this is safe
+                // from inside the block too.
+                KeyCode::Char('n')
+                    if !key
+                        .modifiers
+                        .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT)
+                        && modal.active_field() == DialogField::DecisionList
+                        && !modal.popup_open() =>
+                {
+                    modal.open_decision_new();
+                }
                 _ if editing => modal.input(key),
                 KeyCode::Up | KeyCode::Down => {
                     modal.editing = false;
@@ -8047,6 +8049,9 @@ impl App {
                     });
                 }
                 KeyCode::Enter => match field {
+                    DialogField::Confirm if modal.decision_popup_open() => {
+                        return self.save_decision_popup(modal).map(|_| true);
+                    }
                     DialogField::Confirm if modal.popup_open() => modal.save_popup(),
                     DialogField::Cancel if modal.popup_open() => modal.cancel_popup(),
                     DialogField::Confirm => return self.submit_modal(modal).map(|_| true),
@@ -8222,7 +8227,12 @@ impl App {
         }
         if modal.popup_open() {
             match button {
-                ModalButton::Save | ModalButton::Yes => modal.save_popup(),
+                ModalButton::Save | ModalButton::Yes => {
+                    if modal.decision_popup_open() {
+                        return self.save_decision_popup(modal);
+                    }
+                    modal.save_popup();
+                }
                 ModalButton::Cancel | ModalButton::No => modal.cancel_popup(),
             }
             self.modal = Some(modal);
@@ -8236,6 +8246,97 @@ impl App {
             }
             ModalButton::Save => self.submit_modal(modal),
             ModalButton::Cancel => self.request_modal_close(modal).map(|_| ()),
+        }
+    }
+
+    /// Save the Decision editor popup through the store: `create` for a
+    /// blank-record popup, `save` for an existing one. The popup stays open
+    /// with the error shown when the store refuses the record; on success it
+    /// closes and the Decisions tab's rows, tags and selection are refreshed.
+    fn save_decision_popup(&mut self, mut modal: ModalState) -> Result<()> {
+        let Some(edits) = modal.decision_edits() else {
+            self.modal = Some(modal);
+            return Ok(());
+        };
+        if edits.title.trim().is_empty() {
+            modal.focus_field(DialogField::DecisionTitle);
+            modal.error = Some("Decision title must be a single non-empty line".to_string());
+            self.modal = Some(modal);
+            return Ok(());
+        }
+        let store = crate::core::decision::DecisionStore::new(self.ops.data_root());
+        let saved = match edits.id {
+            Some(id) => {
+                let decision = crate::core::decision::Decision {
+                    id,
+                    title: edits.title,
+                    summary: edits.summary,
+                    reason: edits.reason,
+                    status: edits.status,
+                    tags: edits.tags,
+                    created_at: edits.created_at.unwrap_or_else(crate::core::timefmt::now),
+                    updated_at: crate::core::timefmt::now(),
+                    body: edits.body,
+                };
+                store.save(&decision).map(|saved| saved.id)
+            }
+            None => store
+                .create(crate::core::decision::NewDecision {
+                    title: edits.title,
+                    summary: edits.summary,
+                    body: edits.body,
+                    reason: edits.reason,
+                    status: edits.status,
+                    tags: edits.tags,
+                })
+                .map(|saved| saved.id),
+        };
+        match saved {
+            Ok(id) => {
+                modal.close_popup(false);
+                self.reload_decision_rows(&mut modal);
+                modal.decision_selected = modal
+                    .filtered_decision_rows()
+                    .iter()
+                    .position(|&index| modal.decisions[index].id == id)
+                    .unwrap_or_else(|| {
+                        modal
+                            .decision_selected
+                            .min(modal.filtered_decision_rows().len().saturating_sub(1))
+                    });
+                self.status = "Decision saved".to_string();
+            }
+            Err(err) => {
+                modal.error = Some(format!("Could not save decision: {err}"));
+            }
+        }
+        self.modal = Some(modal);
+        Ok(())
+    }
+
+    /// Re-read the Decisions tab rows and tag checklist from the store. A
+    /// read failure keeps the previous rows and reports on the status line.
+    fn reload_decision_rows(&mut self, modal: &mut ModalState) {
+        let decisions = crate::core::decision::DecisionStore::new(self.ops.data_root())
+            .list(&crate::core::decision::DecisionFilter::all());
+        match decisions {
+            Ok(decisions) => {
+                let mut tags: Vec<String> = decisions
+                    .iter()
+                    .flat_map(|decision| decision.tags.iter().cloned())
+                    .collect();
+                tags.sort();
+                tags.dedup();
+                modal.decisions = decisions;
+                modal.decision_tags = tags
+                    .into_iter()
+                    .map(|tag| super::dialogs::DecisionTag {
+                        tag,
+                        selected: false,
+                    })
+                    .collect();
+            }
+            Err(err) => self.status = format!("Could not load decisions: {err}"),
         }
     }
 
@@ -10030,6 +10131,12 @@ fn selector_index(modal: &ModalState, field: DialogField) -> Option<usize> {
         | DialogField::LimitsVisibility
         | DialogField::DecisionList
         | DialogField::DecisionTags
+        | DialogField::DecisionTitle
+        | DialogField::DecisionSummary
+        | DialogField::DecisionBody
+        | DialogField::DecisionReason
+        | DialogField::DecisionTagList
+        | DialogField::DecisionStatus
         | DialogField::BackendOrder
         | DialogField::SyncPanel => None,
         DialogField::ProjectSort => Some(modal.project_sort_selected),
