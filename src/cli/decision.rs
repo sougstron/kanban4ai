@@ -1,6 +1,6 @@
 //! `kanban decision`: read and write project decisions.
 //!
-//! Writes go through [`DecisionStore`] (`create`, `save`, `delete`,
+//! Writes go through [`DecisionStore`] (`create`, `update`, `delete`,
 //! `set_tag_purpose`, `remove_tag_purpose`), which journal sync ops, stamp the
 //! timestamps, and rebuild the navigator. This module never writes a decision
 //! file itself, and never adds a second top-level command.
@@ -261,33 +261,34 @@ fn edit(store: &DecisionStore, id: &str, edits: DecisionEdits, json: bool) -> Re
             "nothing to edit: pass a field flag such as --title".into(),
         ));
     }
-    let mut decision = store
-        .get(id)?
-        .ok_or_else(|| KanbanError::Invalid(format!("decision not found: {id}")))?;
-    if let Some(title) = edits.title {
-        decision.title = title;
-    }
-    if let Some(summary) = edits.summary {
-        decision.summary = summary;
-    }
-    if let Some(body) = edits.body {
-        decision.body = body;
-    }
-    if let Some(reason) = edits.reason {
-        decision.reason = reason;
-    }
-    if let Some(status) = edits.status {
-        decision.status = status.parse::<DecisionStatus>()?;
-    }
-    if !edits.tag.is_empty() {
-        decision.tags = edits.tag;
-    }
-    decision.tags.extend(edits.add_tag);
-    for tag in edits.remove_tag {
-        let tag = tag.trim();
-        decision.tags.retain(|existing| existing != tag);
-    }
-    let decision = store.save(&decision)?;
+    // One board lock across read-modify-write: omitted fields keep the latest
+    // on-disk values even when another writer lands between our start and save.
+    let decision = store.update(id, None, |decision| {
+        if let Some(title) = edits.title {
+            decision.title = title;
+        }
+        if let Some(summary) = edits.summary {
+            decision.summary = summary;
+        }
+        if let Some(body) = edits.body {
+            decision.body = body;
+        }
+        if let Some(reason) = edits.reason {
+            decision.reason = reason;
+        }
+        if let Some(status) = edits.status {
+            decision.status = status.parse::<DecisionStatus>()?;
+        }
+        if !edits.tag.is_empty() {
+            decision.tags = edits.tag;
+        }
+        decision.tags.extend(edits.add_tag);
+        for tag in edits.remove_tag {
+            let tag = tag.trim();
+            decision.tags.retain(|existing| existing != tag);
+        }
+        Ok(())
+    })?;
     emit(&decision, "Updated", json)
 }
 

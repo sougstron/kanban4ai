@@ -3,6 +3,7 @@
 mod common;
 
 use std::path::{Path, PathBuf};
+use std::thread;
 
 use assert_cmd::Command;
 use kanban4ai::core::decision::{Decision, DecisionStatus, DecisionStore, NewDecision, render};
@@ -499,4 +500,28 @@ fn tag_purpose_sets_reads_and_removes() {
     assert_eq!(removed, "Tag purpose removed: api\n");
     let index = stdout(kanban(&env).args(["decision", "index"]));
     assert!(index.contains("No decision tags yet."), "{index}");
+}
+
+#[test]
+fn concurrent_disjoint_cli_edits_both_land() {
+    let env = board();
+    let root = env.data_root();
+    add(&root, "Original", DecisionStatus::Active, &[]);
+
+    // Two processes at once, each touching a different field of D-001. Each
+    // edit reads and writes under the board lock, so both must survive in
+    // either finish order.
+    let mut title_cmd = kanban(&env);
+    title_cmd.args(["decision", "edit", "D-001", "--title", "Retitled by A"]);
+    let mut summary_cmd = kanban(&env);
+    summary_cmd.args(["decision", "edit", "D-001", "--summary", "Summarized by B"]);
+    let a = thread::spawn(move || title_cmd.assert().success());
+    let b = thread::spawn(move || summary_cmd.assert().success());
+    a.join().unwrap();
+    b.join().unwrap();
+
+    let decision = DecisionStore::new(&root).get("D-001").unwrap().unwrap();
+    assert_eq!(decision.title, "Retitled by A");
+    assert_eq!(decision.summary, "Summarized by B");
+    assert_eq!(decision.body, "Original body");
 }

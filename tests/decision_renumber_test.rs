@@ -199,3 +199,56 @@ fn offline_decisions_colliding_on_one_number_converge_and_stay_editable() {
     assert_eq!(view(a.path()), view(b.path()));
     assert_eq!(view(c.path()), view(b.path()));
 }
+
+/// A snapshot taken before a collision renumber must not overwrite the record
+/// that now owns the old number: `update` with `expected` resolves the id
+/// under the lock, sees the live record differs, and refuses.
+#[test]
+fn stale_snapshot_of_a_renumbered_decision_is_refused_and_keeps_the_winner() {
+    let (a, ja) = origin();
+    let (b, jb) = node(&ja);
+    exchange(&[&ja, &jb]);
+    let da = DecisionStore::new(a.path().join("projects/demo"));
+    let db = DecisionStore::new(b.path().join("projects/demo"));
+    let mine = da.create(NewDecision::titled("from a")).unwrap();
+    assert_eq!(mine.id, "D-001");
+    std::thread::sleep(std::time::Duration::from_millis(5));
+    let theirs = db.create(NewDecision::titled("from b")).unwrap();
+    assert_eq!(theirs.id, "D-001");
+
+    // The exchange renumbers node b's file to D-002; the snapshot still
+    // says D-001, which now belongs to the winner's record.
+    exchange(&[&ja, &jb]);
+    assert_eq!(db.get("D-002").unwrap().unwrap().title, "from b");
+
+    let err = db
+        .update("D-001", Some(&theirs), |decision| {
+            decision.title = "stale edit".into();
+            Ok(())
+        })
+        .unwrap_err();
+    assert!(err.to_string().contains("changed elsewhere"), "{err}");
+    assert_eq!(db.get("D-001").unwrap().unwrap().title, "from a");
+    assert_eq!(db.get("D-002").unwrap().unwrap().title, "from b");
+
+    // Fresh partial edits follow the current identity and keep each other's
+    // fields.
+    let edited = db
+        .update("D-002", None, |decision| {
+            decision.summary = "loser summary".into();
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!(edited.id, "D-002");
+    assert_eq!(edited.title, "from b");
+    let winner = da
+        .update("D-001", None, |decision| {
+            decision.summary = "winner summary".into();
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!(winner.id, "D-001");
+    assert_eq!(winner.title, "from a");
+    assert_eq!(db.get("D-002").unwrap().unwrap().summary, "loser summary");
+    assert_eq!(da.get("D-001").unwrap().unwrap().summary, "winner summary");
+}

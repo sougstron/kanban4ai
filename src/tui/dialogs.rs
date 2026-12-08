@@ -480,10 +480,11 @@ const DECISION_POPUP_FIELDS: [DialogField; 8] = [
 ];
 
 /// What the Decision editor popup currently holds, handed to the store on
-/// save. `id`/`created_at` are `None` for a new record.
+/// save. `snapshot` is `None` for a new record; otherwise it is the record
+/// as it was loaded into the form, so the store can refuse a save over a
+/// version that changed since the popup opened.
 pub(crate) struct DecisionEdits {
-    pub id: Option<String>,
-    pub created_at: Option<chrono::NaiveDateTime>,
+    pub snapshot: Option<Decision>,
     pub title: String,
     pub summary: String,
     pub body: String,
@@ -1979,8 +1980,7 @@ impl ModalState {
             _ => return None,
         };
         Some(DecisionEdits {
-            id: popup.decision.as_ref().map(|d| d.id.clone()),
-            created_at: popup.decision.as_ref().map(|d| d.created_at),
+            snapshot: popup.decision.clone(),
             title: textarea_text(&popup.title),
             summary: textarea_text(&popup.summary),
             body: textarea_text(&popup.body),

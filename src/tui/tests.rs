@@ -2578,7 +2578,10 @@ fn decisions_popup_opens_on_enter_and_n_and_cancels_without_changes() {
         assert!(modal.popup_open());
         assert_eq!(modal.active_field(), DialogField::DecisionTitle);
         let edits = modal.decision_edits().expect("popup edits");
-        assert_eq!(edits.id.as_deref(), Some("D-002"));
+        assert_eq!(
+            edits.snapshot.as_ref().map(|d| d.id.as_str()),
+            Some("D-002")
+        );
         assert_eq!(edits.title, "Postgres queue");
         assert_eq!(edits.status, crate::core::decision::DecisionStatus::Active);
     }
@@ -2602,7 +2605,7 @@ fn decisions_popup_opens_on_enter_and_n_and_cancels_without_changes() {
         let modal = app.modal.as_ref().unwrap();
         assert!(modal.popup_open());
         let edits = modal.decision_edits().expect("blank edits");
-        assert_eq!(edits.id, None);
+        assert!(edits.snapshot.is_none());
         assert_eq!(edits.title, "");
         assert_eq!(edits.status, crate::core::decision::DecisionStatus::Active);
     }
@@ -2813,6 +2816,62 @@ fn decisions_popup_delete_missing_keeps_editor_and_edits() {
     assert!(modal.popup_open());
     assert_eq!(modal.decision_edits().unwrap().title, staged);
     assert!(modal.error.as_deref().unwrap().contains("not found"));
+}
+
+#[test]
+fn decisions_popup_stale_save_is_refused_and_keeps_unsaved_input() {
+    let (dir, mut app) = decisions_settings_app();
+    let store = crate::core::decision::DecisionStore::new(dir.path());
+    open_decisions_tab(&mut app);
+    let modal = app.modal.as_mut().unwrap();
+    modal.focus_field(DialogField::DecisionList);
+    assert!(modal.enter_block());
+    app.handle_key(key(KeyCode::Enter)).unwrap(); // D-001 under the cursor
+    type_text(&mut app, "X");
+    let staged = app.modal.as_ref().unwrap().decision_edits().unwrap().title;
+
+    // Another writer lands while the popup is open.
+    store
+        .update("D-001", None, |decision| {
+            decision.summary = "Changed underneath".into();
+            Ok(())
+        })
+        .unwrap();
+
+    app.handle_key(KeyEvent::new(KeyCode::Char('s'), KeyModifiers::CONTROL))
+        .unwrap();
+    let modal = app.modal.as_ref().unwrap();
+    assert!(modal.popup_open(), "a stale save keeps the editor open");
+    assert_eq!(modal.decision_edits().unwrap().title, staged);
+    let error = modal.error.as_deref().expect("the conflict is reported");
+    assert!(error.contains("changed elsewhere"), "{error}");
+
+    let decision = store.get("D-001").unwrap().unwrap();
+    assert_eq!(decision.title, "Rust everywhere", "stale title not written");
+    assert_eq!(decision.summary, "Changed underneath");
+}
+
+#[test]
+fn decisions_popup_save_after_an_external_delete_is_refused() {
+    let (dir, mut app) = decisions_settings_app();
+    let store = crate::core::decision::DecisionStore::new(dir.path());
+    open_decisions_tab(&mut app);
+    let modal = app.modal.as_mut().unwrap();
+    modal.focus_field(DialogField::DecisionList);
+    assert!(modal.enter_block());
+    app.handle_key(key(KeyCode::Enter)).unwrap(); // D-001 under the cursor
+    type_text(&mut app, "X");
+    let staged = app.modal.as_ref().unwrap().decision_edits().unwrap().title;
+    assert!(store.delete("D-001").unwrap());
+
+    app.handle_key(KeyEvent::new(KeyCode::Char('s'), KeyModifiers::CONTROL))
+        .unwrap();
+    let modal = app.modal.as_ref().unwrap();
+    assert!(modal.popup_open(), "a refused save keeps the editor open");
+    assert_eq!(modal.decision_edits().unwrap().title, staged);
+    let error = modal.error.as_deref().expect("the conflict is reported");
+    assert!(error.contains("not found"), "{error}");
+    assert!(store.get("D-001").unwrap().is_none());
 }
 
 #[test]

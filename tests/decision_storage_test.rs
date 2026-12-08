@@ -344,3 +344,77 @@ fn save_of_missing_decision_does_not_create_one() {
     assert!(store.save(&missing).is_err());
     assert!(!dir.path().join(".kanban/decisions").exists());
 }
+
+#[test]
+fn update_applies_disjoint_fields_from_concurrent_writers() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = store_at(dir.path());
+    let created = store.create(NewDecision::titled("Keep")).unwrap();
+
+    let store_a = store_at(dir.path());
+    let store_b = store_at(dir.path());
+    let a = thread::spawn(move || {
+        store_a
+            .update("D-001", None, |decision| {
+                decision.title = "From A".into();
+                Ok(())
+            })
+            .unwrap()
+    });
+    let b = thread::spawn(move || {
+        store_b
+            .update("D-001", None, |decision| {
+                decision.summary = "From B summary".into();
+                Ok(())
+            })
+            .unwrap()
+    });
+    a.join().unwrap();
+    b.join().unwrap();
+
+    let decision = store.get("D-001").unwrap().unwrap();
+    assert_eq!(decision.title, "From A");
+    assert_eq!(decision.summary, "From B summary");
+    assert_eq!(decision.body, created.body);
+    assert_eq!(decision.created_at, created.created_at);
+}
+
+#[test]
+fn update_with_a_stale_snapshot_is_refused_without_writing() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = store_at(dir.path());
+    let snapshot = store.create(NewDecision::titled("Keep")).unwrap();
+
+    store
+        .update("D-001", None, |decision| {
+            decision.reason = "newer reason".into();
+            Ok(())
+        })
+        .unwrap();
+
+    let err = store
+        .update("D-001", Some(&snapshot), |decision| {
+            decision.title = "Stale title".into();
+            Ok(())
+        })
+        .unwrap_err();
+    assert!(err.to_string().contains("changed elsewhere"), "{err}");
+
+    let decision = store.get("D-001").unwrap().unwrap();
+    assert_eq!(decision.title, "Keep", "the stale title was not written");
+    assert_eq!(decision.reason, "newer reason");
+}
+
+#[test]
+fn update_of_a_missing_decision_does_not_create_one() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = store_at(dir.path());
+    let err = store
+        .update("D-004", None, |decision| {
+            decision.title = "Nope".into();
+            Ok(())
+        })
+        .unwrap_err();
+    assert!(err.to_string().contains("not found"), "{err}");
+    assert!(!dir.path().join(".kanban/decisions").exists());
+}

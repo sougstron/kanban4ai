@@ -292,10 +292,44 @@ impl DecisionStore {
         Ok(decisions)
     }
 
-    /// Local edit. Preserves `created_at`, stamps `updated_at`, replaces tags,
-    /// rebuilds the index. Does not create a missing decision.
+    /// Local edit of a caller-supplied whole record. Preserves `created_at`,
+    /// stamps `updated_at`, replaces tags, rebuilds the index. Does not create
+    /// a missing decision. Every caller-supplied field overwrites whatever is
+    /// on disk, so call it only over a record that was verified fresh under
+    /// the same lock — [`Self::update`] for anything read earlier.
     pub fn save(&self, decision: &Decision) -> Result<Decision> {
         let _guard = self.lock()?;
+        self.save_locked(decision)
+    }
+
+    /// Partial edit of the latest record. Loads what is on disk and applies
+    /// `apply` to it, all under one board lock, so two writers editing
+    /// disjoint fields cannot lose each other's changes. With `expected`, the
+    /// caller's snapshot of the record as last read must still match the live
+    /// record exactly: an intervening write, a sync rename, or a deletion is
+    /// refused and nothing is written.
+    pub fn update<F>(&self, id: &str, expected: Option<&Decision>, apply: F) -> Result<Decision>
+    where
+        F: FnOnce(&mut Decision) -> Result<()>,
+    {
+        let _guard = self.lock()?;
+        let id = self.canonical_locked(id)?;
+        let mut latest = self
+            .load_id(&id)?
+            .ok_or_else(|| KanbanError::Invalid(format!("decision not found: {id}")))?;
+        if let Some(expected) = expected
+            && latest != *expected
+        {
+            return Err(KanbanError::Invalid(
+                "decision changed elsewhere since it was loaded; edit refused to keep the newer changes"
+                    .into(),
+            ));
+        }
+        apply(&mut latest)?;
+        self.save_locked(&latest)
+    }
+
+    fn save_locked(&self, decision: &Decision) -> Result<Decision> {
         let id = self.canonical_locked(&decision.id)?;
         let existing = self
             .load_id(&id)?

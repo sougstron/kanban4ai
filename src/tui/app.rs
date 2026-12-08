@@ -8304,20 +8304,21 @@ impl App {
             return Ok(());
         }
         let store = crate::core::decision::DecisionStore::new(self.ops.data_root());
-        let saved = match edits.id {
-            Some(id) => {
-                let decision = crate::core::decision::Decision {
-                    id,
-                    title: edits.title,
-                    summary: edits.summary,
-                    reason: edits.reason,
-                    status: edits.status,
-                    tags: edits.tags,
-                    created_at: edits.created_at.unwrap_or_else(crate::core::timefmt::now),
-                    updated_at: crate::core::timefmt::now(),
-                    body: edits.body,
-                };
-                store.save(&decision).map(|saved| saved.id)
+        let saved = match edits.snapshot {
+            Some(snapshot) => {
+                // The store re-checks the snapshot under the lock and refuses
+                // a stale save, so this error path keeps the unsaved input.
+                store
+                    .update(&snapshot.id, Some(&snapshot), |latest| {
+                        latest.title = edits.title;
+                        latest.summary = edits.summary;
+                        latest.body = edits.body;
+                        latest.reason = edits.reason;
+                        latest.status = edits.status;
+                        latest.tags = edits.tags;
+                        Ok(())
+                    })
+                    .map(|saved| saved.id)
             }
             None => store
                 .create(crate::core::decision::NewDecision {
