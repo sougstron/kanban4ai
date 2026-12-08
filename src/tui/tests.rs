@@ -2739,6 +2739,83 @@ fn decisions_popup_edits_an_existing_record_via_ctrl_s() {
 }
 
 #[test]
+fn decisions_popup_delete_cancel_confirm_and_last_item() {
+    let (dir, mut app) = decisions_settings_app();
+    let store = crate::core::decision::DecisionStore::new(dir.path());
+    open_decisions_tab(&mut app);
+    let modal = app.modal.as_mut().unwrap();
+    modal.focus_field(DialogField::DecisionTags);
+    assert!(modal.enter_block());
+    app.handle_key(key(KeyCode::Down)).unwrap(); // lang
+    app.handle_key(key(KeyCode::Char(' '))).unwrap();
+    let modal = app.modal.as_mut().unwrap();
+    modal.focus_field(DialogField::DecisionList);
+    assert!(modal.enter_block());
+    app.handle_key(key(KeyCode::Enter)).unwrap();
+    type_text(&mut app, "X");
+    let staged = app.modal.as_ref().unwrap().decision_edits().unwrap().title;
+    let delete = KeyEvent::new(KeyCode::Char('d'), KeyModifiers::CONTROL);
+    app.handle_key(delete).unwrap();
+    assert!(render_at(&mut app, 100, 40).contains("Delete decision D-001?"));
+    app.handle_key(key(KeyCode::Enter)).unwrap(); // default No
+    assert_eq!(
+        app.modal.as_ref().unwrap().decision_edits().unwrap().title,
+        staged
+    );
+    assert_eq!(
+        store.get("D-001").unwrap().unwrap().title,
+        "Rust everywhere"
+    );
+
+    app.handle_key(delete).unwrap();
+    app.handle_key(key(KeyCode::Char('y'))).unwrap();
+    assert!(store.get("D-001").unwrap().is_none());
+    assert!(store.get("D-002").unwrap().is_some());
+    let modal = app.modal.as_ref().unwrap();
+    assert!(!modal.popup_open());
+    assert_eq!(modal.selected_decision().unwrap().id, "D-002");
+    assert_eq!(modal.decision_selected, 0);
+
+    let modal = app.modal.as_mut().unwrap();
+    modal.focus_field(DialogField::DecisionList);
+    assert!(modal.enter_block());
+    app.handle_key(key(KeyCode::Enter)).unwrap();
+    app.handle_key(delete).unwrap();
+    app.handle_key(key(KeyCode::Char('y'))).unwrap();
+    let modal = app.modal.as_ref().unwrap();
+    assert!(!modal.popup_open());
+    assert!(modal.selected_decision().is_none());
+    assert_eq!(modal.decision_selected, 0);
+    assert!(store.get("D-002").unwrap().is_none());
+
+    app.handle_key(key(KeyCode::Char('n'))).unwrap();
+    app.handle_key(delete).unwrap();
+    assert!(!app.modal.as_ref().unwrap().decision_delete_confirm);
+    assert!(!render_at(&mut app, 100, 40).contains("Ctrl+D delete"));
+}
+
+#[test]
+fn decisions_popup_delete_missing_keeps_editor_and_edits() {
+    let (dir, mut app) = decisions_settings_app();
+    let store = crate::core::decision::DecisionStore::new(dir.path());
+    open_decisions_tab(&mut app);
+    let modal = app.modal.as_mut().unwrap();
+    modal.focus_field(DialogField::DecisionList);
+    assert!(modal.enter_block());
+    app.handle_key(key(KeyCode::Enter)).unwrap();
+    type_text(&mut app, "X");
+    let staged = app.modal.as_ref().unwrap().decision_edits().unwrap().title;
+    assert!(store.delete("D-001").unwrap());
+    app.handle_key(KeyEvent::new(KeyCode::Char('d'), KeyModifiers::CONTROL))
+        .unwrap();
+    app.handle_key(key(KeyCode::Char('y'))).unwrap();
+    let modal = app.modal.as_ref().unwrap();
+    assert!(modal.popup_open());
+    assert_eq!(modal.decision_edits().unwrap().title, staged);
+    assert!(modal.error.as_deref().unwrap().contains("not found"));
+}
+
+#[test]
 fn decisions_popup_renders_the_record_editor() {
     let (_dir, mut app) = decisions_settings_app();
     open_decisions_tab(&mut app);

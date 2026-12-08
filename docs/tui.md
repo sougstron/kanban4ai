@@ -212,6 +212,10 @@ The Diff tab does not count; the thread itself has to be showing that end.
     `next:` order line, and the two quota floors (`Week %`, `5h %`). See
     `docs/config.md` (`orchestration.executors`) and `docs/orchestration.md`
     (Executor Pools).
+  - **Decisions**: select a row and press Enter to edit it, or `n` to
+    create one. In an existing decision editor, `Ctrl+D` asks to delete it;
+    `y` confirms, while `n`, Esc or the default No button returns to the
+    editor without losing unsaved changes. New decisions cannot be deleted.
   - **Prompt**: a multi-line `Instructions for every task` box (Enter
     breaks lines, plain-text paste) stored as `instructions:` in
     `.kanban/config.yaml`; when not blank it is injected into every task's

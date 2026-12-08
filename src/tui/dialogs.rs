@@ -1138,6 +1138,7 @@ pub struct ModalState {
     /// filter changes.
     pub filter_error: Option<DialogField>,
     pub discard_confirm: bool,
+    pub decision_delete_confirm: bool,
     pub confirm_yes_selected: bool,
     initial_values: Option<String>,
     pub backend_options: Vec<SelectOption>,
@@ -1315,6 +1316,7 @@ impl ModalState {
             chain_filter: String::new(),
             filter_error: None,
             discard_confirm: false,
+            decision_delete_confirm: false,
             confirm_yes_selected: false,
             initial_values: None,
             backend_options: Vec::new(),
@@ -1961,6 +1963,13 @@ impl ModalState {
     /// Whether the Decision record editor popup owns focus.
     pub(crate) fn decision_popup_open(&self) -> bool {
         matches!(self.sub_popup, Some(SubPopup::Decision(_)))
+    }
+
+    pub(crate) fn decision_popup_id(&self) -> Option<&str> {
+        match &self.sub_popup {
+            Some(SubPopup::Decision(popup)) => popup.decision.as_ref().map(|d| d.id.as_str()),
+            _ => None,
+        }
     }
 
     /// What the Decision editor popup currently holds, for the save path.
@@ -4090,6 +4099,10 @@ pub fn render(frame: &mut Frame<'_>, app: &App, modal: &mut ModalState, area: Re
         render_discard_confirm(frame, app, modal, inner, &mut hitboxes);
         return hitboxes;
     }
+    if modal.decision_delete_confirm {
+        render_decision_delete_confirm(frame, app, modal, inner, &mut hitboxes);
+        return hitboxes;
+    }
     match &modal.modal {
         Modal::RunnerUnavailable {
             code,
@@ -4544,7 +4557,7 @@ fn render_decision_popup(
         Some(SubPopup::Decision(popup)) => match &popup.decision {
             Some(decision) => (
                 format!(
-                    " {} · last change {} ",
+                    " {} · last change {} · Ctrl+D delete ",
                     decision.id,
                     decision.updated_at.format("%d.%m.%Y")
                 ),
@@ -7195,6 +7208,30 @@ fn render_discard_confirm(
 ) {
     frame.render_widget(
         Paragraph::new("Discard changes?")
+            .block(
+                Block::default()
+                    .borders(Borders::ALL)
+                    .border_style(Style::default().fg(app.theme.warn)),
+            )
+            .style(Style::default().bg(app.theme.bg).fg(app.theme.fg)),
+        area,
+    );
+    render_confirm_buttons(frame, app, modal, area, hitboxes);
+}
+
+fn render_decision_delete_confirm(
+    frame: &mut Frame<'_>,
+    app: &App,
+    modal: &ModalState,
+    area: Rect,
+    hitboxes: &mut Vec<Hitbox>,
+) {
+    let message = format!(
+        "Delete decision {}?",
+        modal.decision_popup_id().unwrap_or("")
+    );
+    frame.render_widget(
+        Paragraph::new(message)
             .block(
                 Block::default()
                     .borders(Borders::ALL)

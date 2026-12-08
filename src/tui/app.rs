@@ -1482,7 +1482,9 @@ impl App {
             return Ok(());
         }
         if let Some(mut modal) = self.modal.take() {
-            let pasteable = !modal.discard_confirm && !is_confirmation_modal(&modal.modal);
+            let pasteable = !modal.discard_confirm
+                && !modal.decision_delete_confirm
+                && !is_confirmation_modal(&modal.modal);
             // Pasting into a block picked from the outside steps inside it.
             if pasteable && modal.block_navigation() && modal.accepts_paste() {
                 modal.enter_block();
@@ -1559,6 +1561,7 @@ impl App {
     fn paste_target(&self) -> Option<bool> {
         if let Some(modal) = self.modal.as_ref() {
             if modal.discard_confirm
+                || modal.decision_delete_confirm
                 || is_confirmation_modal(&modal.modal)
                 || !modal.accepts_paste()
             {
@@ -7943,6 +7946,25 @@ impl App {
             self.modal = Some(modal);
             return Ok(true);
         }
+        if modal.decision_delete_confirm {
+            match command.code {
+                KeyCode::Char('y') => return self.delete_decision_popup(modal).map(|_| true),
+                KeyCode::Char('n') | KeyCode::Esc => modal.decision_delete_confirm = false,
+                KeyCode::Left | KeyCode::Right if !key.modifiers.contains(KeyModifiers::ALT) => {
+                    modal.confirm_yes_selected = !modal.confirm_yes_selected;
+                }
+                KeyCode::Tab | KeyCode::BackTab => {
+                    modal.confirm_yes_selected = !modal.confirm_yes_selected;
+                }
+                KeyCode::Enter if modal.confirm_yes_selected => {
+                    return self.delete_decision_popup(modal).map(|_| true);
+                }
+                KeyCode::Enter => modal.decision_delete_confirm = false,
+                _ => {}
+            }
+            self.modal = Some(modal);
+            return Ok(true);
+        }
         if matches!(modal.modal, Modal::DeleteProject { .. })
             && matches!(command.code, KeyCode::Char(' '))
         {
@@ -7983,6 +8005,13 @@ impl App {
             let typing_target =
                 modal.text_field_mut(field).is_some() || modal.field_filter(field).is_some();
             match key.code {
+                KeyCode::Char('d')
+                    if key.modifiers == KeyModifiers::CONTROL
+                        && modal.decision_popup_id().is_some() =>
+                {
+                    modal.decision_delete_confirm = true;
+                    modal.confirm_yes_selected = false;
+                }
                 KeyCode::Char('s')
                     if key.modifiers == KeyModifiers::CONTROL && modal.popup_open() =>
                 {
@@ -8225,6 +8254,16 @@ impl App {
                 }
             };
         }
+        if modal.decision_delete_confirm {
+            return match button {
+                ModalButton::Yes => self.delete_decision_popup(modal),
+                _ => {
+                    modal.decision_delete_confirm = false;
+                    self.modal = Some(modal);
+                    Ok(())
+                }
+            };
+        }
         if modal.popup_open() {
             match button {
                 ModalButton::Save | ModalButton::Yes => {
@@ -8314,6 +8353,29 @@ impl App {
         Ok(())
     }
 
+    fn delete_decision_popup(&mut self, mut modal: ModalState) -> Result<()> {
+        let Some(id) = modal.decision_popup_id() else {
+            self.modal = Some(modal);
+            return Ok(());
+        };
+        let result = crate::core::decision::DecisionStore::new(self.ops.data_root()).delete(id);
+        modal.decision_delete_confirm = false;
+        match result {
+            Ok(true) => {
+                modal.close_popup(false);
+                self.status = "Decision deleted".to_string();
+                self.reload_decision_rows(&mut modal);
+                modal.decision_selected = modal
+                    .decision_selected
+                    .min(modal.filtered_decision_rows().len().saturating_sub(1));
+            }
+            Ok(false) => modal.error = Some("Could not delete decision: decision not found".into()),
+            Err(err) => modal.error = Some(format!("Could not delete decision: {err}")),
+        }
+        self.modal = Some(modal);
+        Ok(())
+    }
+
     /// Re-read the Decisions tab rows and tag checklist from the store. A
     /// read failure keeps the previous rows and reports on the status line.
     fn reload_decision_rows(&mut self, modal: &mut ModalState) {
@@ -8330,11 +8392,17 @@ impl App {
                 modal.decisions = decisions;
                 modal.decision_tags = tags
                     .into_iter()
-                    .map(|tag| super::dialogs::DecisionTag {
-                        tag,
-                        selected: false,
+                    .map(|tag| {
+                        let selected = modal
+                            .decision_tags
+                            .iter()
+                            .any(|row| row.tag == tag && row.selected);
+                        super::dialogs::DecisionTag { tag, selected }
                     })
                     .collect();
+                modal.decision_tags_selected = modal
+                    .decision_tags_selected
+                    .min(modal.decision_tags.len().saturating_sub(1));
             }
             Err(err) => self.status = format!("Could not load decisions: {err}"),
         }
