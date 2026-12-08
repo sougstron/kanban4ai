@@ -955,11 +955,36 @@ fn plan_capture(
             Err(e) => return Err(e.into()),
         }
     };
-    let before = before_text
-        .as_deref()
-        .map(|s| parse(s, target.entity))
-        .transpose()?
-        .unwrap_or(Value::Null);
+    // A rule file `decision::readable` rejects (bad frontmatter, an id that is
+    // missing or belongs to another file) is invisible to the journal, as it
+    // is to `decision list` and the navigator: a hand-broken file is neither
+    // a field-nulling update nor a tombstone. The drift index still records
+    // it, so the scan stays stat-first and a backup restore reconciles the
+    // same way.
+    let unreadable = |text: &str| {
+        target.entity == "decision" && !crate::core::decision::readable(text, &target.id)
+    };
+    if content.is_some_and(unreadable) {
+        return Ok(());
+    }
+    let before = match before_text.as_deref() {
+        Some(text) if !unreadable(text) => Some(parse(text, target.entity)?),
+        // The journal never knew the unreadable bytes: a repair diffs against
+        // the rule's last readable state and a removal tombstones it.
+        Some(_) => {
+            let uid = state
+                .decision_uids
+                .get(&key(&project, "decision", &target.id))
+                .cloned()
+                .unwrap_or_else(|| target.id.clone());
+            state
+                .fields
+                .get(&key(&project, "decision", &uid))
+                .map(|fields| Value::Object(fields.values.clone().into_iter().collect()))
+        }
+        None => None,
+    }
+    .unwrap_or(Value::Null);
     let after = content
         .map(|s| parse(s, target.entity))
         .transpose()?

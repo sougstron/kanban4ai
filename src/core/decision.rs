@@ -659,6 +659,14 @@ pub fn parse(content: &str) -> Result<Decision> {
     Ok(decision)
 }
 
+/// Whether `DecisionStore::read_decision` would accept `content` for a file
+/// whose stem is `file_id`: the rule parses and its id is the file's own.
+/// Sync capture mirrors the store, so a rule file this rejects is invisible
+/// to the journal, as it is to `decision list` and the navigator.
+pub fn readable(content: &str, file_id: &str) -> bool {
+    matches!(parse(content), Ok(decision) if decision.id == file_id)
+}
+
 pub fn render(decision: &Decision) -> Result<String> {
     let front = timefmt::quote_yaml_timestamp_fields(
         &serde_yaml_ng::to_string(decision)?,

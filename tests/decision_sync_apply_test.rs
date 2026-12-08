@@ -2,7 +2,7 @@
 //! INDEX and never re-capture their own writes (no echo). Collision
 //! allocation, tags.yaml sync and bootstrap are later slices; display ids are
 //! assumed noncolliding here.
-use kanban4ai::core::decision::{DecisionStore, NewDecision};
+use kanban4ai::core::decision::{Decision, DecisionStatus, DecisionStore, NewDecision};
 use kanban4ai::core::sync::{Hlc, Journal, Operation};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
@@ -463,7 +463,8 @@ fn malformed_local_decision_file_does_not_stall_apply() {
     );
     assert!(
         local_ops(&journal).is_empty(),
-        "the bad file is not captured as a local op"
+        "the bad file is not captured as a local op: {:?}",
+        local_ops(&journal)
     );
 
     // Rules and numbering keep working around it.
@@ -472,5 +473,160 @@ fn malformed_local_decision_file_does_not_stall_apply() {
     assert_eq!(
         decisions.create(NewDecision::titled("Third")).unwrap().id,
         "D-003"
+    );
+}
+
+#[test]
+fn hand_broken_rule_is_skipped_until_repaired_or_removed_by_hand() {
+    let (dir, journal) = synced_journal();
+    apply(&journal, &[project(), create()]);
+    let root = dir.path().join("projects/demo");
+    let valid = fs::read_to_string(decision_file(&root)).unwrap();
+    let broken = "---\ntitle: Use Rust\n---\n";
+
+    // Breaking a replicated rule by hand (its id line removed) is not an
+    // edit: nothing is journaled, so no field-nulling op or tombstone reaches
+    // the other nodes.
+    fs::write(decision_file(&root), broken).unwrap();
+    apply(
+        &journal,
+        &[tag_op("b", 1, 20, json!({"review": "Review gates"}))],
+    );
+    assert!(
+        local_ops(&journal).is_empty(),
+        "a hand-broken rule was journaled: {:?}",
+        local_ops(&journal)
+    );
+
+    // A repair diffs against the rule's last readable state, under its uid.
+    let repaired = valid.replace("title: Use Rust", "title: Use Rust everywhere");
+    assert_ne!(repaired, valid);
+    fs::write(decision_file(&root), &repaired).unwrap();
+    apply(
+        &journal,
+        &[tag_op("b", 2, 21, json!({"lang": "Which languages"}))],
+    );
+    let ops = local_ops(&journal);
+    assert_eq!(ops.len(), 1, "{ops:?}");
+    assert_eq!(
+        (ops[0].entity.as_str(), ops[0].id.as_str()),
+        ("decision", "u-decision-1")
+    );
+    assert_eq!(
+        ops[0].set,
+        BTreeMap::from([("title".to_owned(), json!("Use Rust everywhere"))])
+    );
+
+    // Breaking it again and then removing the file by hand is a delete: the
+    // journal still knows the rule, so the removal tombstones it.
+    let repaired_ops = local_ops(&journal).len();
+    fs::write(decision_file(&root), broken).unwrap();
+    apply(
+        &journal,
+        &[tag_op("b", 3, 22, json!({"lang": "Rust only"}))],
+    );
+    assert_eq!(
+        local_ops(&journal).len(),
+        repaired_ops,
+        "breaking a rule again journaled: {:?}",
+        local_ops(&journal)
+    );
+    fs::remove_file(decision_file(&root)).unwrap();
+    apply(
+        &journal,
+        &[tag_op("b", 4, 23, json!({"lang": "Languages"}))],
+    );
+    let ops = local_ops(&journal);
+    assert_eq!(ops.len(), repaired_ops + 1, "{ops:?}");
+    let removal = ops.last().unwrap();
+    assert_eq!(
+        (removal.entity.as_str(), removal.id.as_str()),
+        ("tombstone", "u-decision-1")
+    );
+    assert_eq!(
+        removal.set,
+        BTreeMap::from([
+            ("deleted".to_owned(), json!(true)),
+            ("entity".to_owned(), json!("decision")),
+        ])
+    );
+    let index = fs::read_to_string(index_file(&root)).unwrap();
+    assert!(index.contains("lang"), "{index}");
+    assert!(!index.contains("D-001"), "{index}");
+}
+
+#[test]
+fn garbage_rule_file_is_skipped_until_repaired_by_hand() {
+    let (dir, journal) = synced_journal();
+    apply(&journal, &[project(), create()]);
+    let root = dir.path().join("projects/demo");
+
+    // Not even YAML: the drift scan isolates it like `decision list` does,
+    // instead of failing every apply until someone fixes the file.
+    let garbage = root.join(".kanban/decisions/D-002.md");
+    fs::write(&garbage, "---\ntitle: [unclosed\n---\n").unwrap();
+    apply(
+        &journal,
+        &[tag_op("b", 1, 20, json!({"review": "Review gates"}))],
+    );
+    assert!(local_ops(&journal).is_empty(), "{:?}", local_ops(&journal));
+    assert_eq!(
+        fs::read_to_string(&garbage).unwrap(),
+        "---\ntitle: [unclosed\n---\n"
+    );
+    let index = fs::read_to_string(index_file(&root)).unwrap();
+    assert!(index.contains("Unreadable"), "{index}");
+
+    // A rule written by hand is captured like one created before sync: whole
+    // fields under its display id, which becomes its uid.
+    let at =
+        chrono::NaiveDateTime::parse_from_str("2026-02-01T00:00:00", "%Y-%m-%dT%H:%M:%S").unwrap();
+    let second = Decision {
+        id: "D-002".into(),
+        title: "Second rule".into(),
+        summary: "Chosen later".into(),
+        reason: "Team choice".into(),
+        status: DecisionStatus::Draft,
+        tags: vec!["lang".into()],
+        created_at: at,
+        updated_at: at,
+        body: "Body.".into(),
+    };
+    fs::write(
+        &garbage,
+        kanban4ai::core::decision::render(&second).unwrap(),
+    )
+    .unwrap();
+    apply(
+        &journal,
+        &[tag_op("b", 2, 21, json!({"lang": "Which languages"}))],
+    );
+    let ops = local_ops(&journal);
+    assert_eq!(ops.len(), 1, "{ops:?}");
+    assert_eq!(
+        (ops[0].entity.as_str(), ops[0].id.as_str()),
+        ("decision", "D-002")
+    );
+    assert_eq!(
+        ops[0].set.get("body").and_then(Value::as_str),
+        Some("Body.")
+    );
+    let state = journal.state().unwrap();
+    let (_, _, display) = serde_json::from_str::<(String, String, String)>(
+        state
+            .decision_uids
+            .iter()
+            .find(|(_, uid)| uid.as_str() == "D-002")
+            .expect("D-002 bound")
+            .0,
+    )
+    .unwrap();
+    assert_eq!(display, "D-002");
+    assert_eq!(
+        DecisionStore::new(&root)
+            .list(&Default::default())
+            .unwrap()
+            .len(),
+        2
     );
 }
