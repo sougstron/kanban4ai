@@ -212,10 +212,18 @@ The Diff tab does not count; the thread itself has to be showing that end.
     `next:` order line, and the two quota floors (`Week %`, `5h %`). See
     `docs/config.md` (`orchestration.executors`) and `docs/orchestration.md`
     (Executor Pools).
-  - **Decisions**: select a row and press Enter to edit it, or `n` to
-    create one. In an existing decision editor, `Ctrl+D` asks to delete it;
-    `y` confirms, while `n`, Esc or the default No button returns to the
-    editor without losing unsaved changes. New decisions cannot be deleted.
+  - **Decisions**: two lines per rule — the last-change date then the title
+    on the first (the date red once it passes the global stale threshold,
+    whatever the status), the status then the short description on the
+    second. Both lines start fixed, so a long title or description can only
+    push its own end off. Select a row and press Enter to edit it, or `n` to
+    create one. In an existing decision editor, `Ctrl+D` or the **Delete**
+    button (Tab/Shift+Tab to the buttons, Left/Right between them, or click)
+    asks to delete it; `y` confirms, while `n`, Esc or the default No button
+    returns to the editor without losing unsaved changes. New decisions have
+    no Delete button. A refused save or delete (the record changed elsewhere
+    while the editor was open) keeps the editor and its input and says so in
+    the footer: Esc closes it, reopening the row loads the current record.
   - **Prompt**: a multi-line `Instructions for every task` box (Enter
     breaks lines, plain-text paste) stored as `instructions:` in
     `.kanban/config.yaml`; when not blank it is injected into every task's

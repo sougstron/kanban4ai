@@ -525,3 +525,42 @@ fn concurrent_disjoint_cli_edits_both_land() {
     assert_eq!(decision.summary, "Summarized by B");
     assert_eq!(decision.body, "Original body");
 }
+
+#[test]
+fn list_text_rows_carry_the_summary() {
+    let env = board();
+    let root = env.data_root();
+    let bare = add(&root, "Bare rule", DecisionStatus::Active, &[]);
+    let tagged = add(&root, "Tagged rule", DecisionStatus::Active, &["alpha"]);
+    std::fs::write(
+        root.join(".kanban/decisions")
+            .join(format!("{}.md", bare.id)),
+        render(&Decision {
+            summary: "  Spaced   out\nsummary  ".into(),
+            ..bare.clone()
+        })
+        .unwrap(),
+    )
+    .unwrap();
+
+    // Agents pick rules by tag from this text; the summary rides on the row.
+    let text = stdout(kanban(&env).args(["decision", "list", "--all"]));
+    assert!(
+        text.contains(&format!("{} — Spaced out summary  -", bare.title)),
+        "{text}"
+    );
+    assert!(
+        text.contains(&format!("{} — Tagged rule summary  [alpha]", tagged.title)),
+        "{text}"
+    );
+    assert!(
+        row(&text, &bare.id).contains(&format!("active       {}", bare.title)),
+        "status column stays: {text}"
+    );
+    let header = text.lines().next().unwrap();
+    assert!(header.contains("Title — summary"), "{header}");
+
+    let filtered = stdout(kanban(&env).args(["decision", "list", "--tag", "alpha"]));
+    assert!(filtered.contains("Tagged rule summary"));
+    assert!(!filtered.contains("Bare rule"));
+}

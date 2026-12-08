@@ -42,11 +42,20 @@ Global Settings → Common, directly under **Archive retention, days (0 = off)**
 - Save rejects a non-integer with `Decision stale days must be a non-negative number of days` and leaves the dialog open
 - Project Settings does not show this field
 
+Project Settings → Decisions paints the last-change date of every rule red
+once it is stale, **whatever its status** (an explicit requirement: a draft or
+a superseded rule untouched that long is worth a look too). Only the
+agent-facing `stale` mark below is limited to active rules. The editor's
+refused save or delete (the record changed elsewhere while it was open)
+keeps the form and its input and tells the user to close and reopen the
+record.
+
 ## CLI contract for `decision list` / `decision show`
 
 `decision list` and `decision show` must:
 
 - read the threshold from the store global config, not from the project config
+- print text `decision list` rows as `ID  Status  title — summary  [tags]`, so the summary is read with the title (the index does the same for untagged rules)
 - mark an **active** rule stale when `decision_age_is_stale(updated_at, now, threshold)` is true
 - append the word `stale` on text `decision list` rows, and set JSON `"stale": true` or `false`
 - include the same mark on `decision show` text and JSON

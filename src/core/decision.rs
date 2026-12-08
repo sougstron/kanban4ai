@@ -42,6 +42,11 @@ pub const BODY_FIELD: &str = "body";
 
 const ID_PREFIX: &str = "D-";
 
+/// Start of the refusal [`DecisionStore::update`] and
+/// [`DecisionStore::delete_if_unchanged`] return when the live record is no
+/// longer the caller's snapshot. A UI that shows it appends how to reload.
+pub const CHANGED_ELSEWHERE: &str = "decision changed elsewhere since it was loaded";
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum DecisionStatus {
@@ -318,12 +323,11 @@ impl DecisionStore {
             .load_id(&id)?
             .ok_or_else(|| KanbanError::Invalid(format!("decision not found: {id}")))?;
         if let Some(expected) = expected
-            && latest != *expected
+            && !same_record(&latest, expected)
         {
-            return Err(KanbanError::Invalid(
-                "decision changed elsewhere since it was loaded; edit refused to keep the newer changes"
-                    .into(),
-            ));
+            return Err(KanbanError::Invalid(format!(
+                "{CHANGED_ELSEWHERE}; edit refused to keep the newer changes"
+            )));
         }
         apply(&mut latest)?;
         self.save_locked(&latest)
@@ -349,7 +353,36 @@ impl DecisionStore {
     pub fn delete(&self, id: &str) -> Result<bool> {
         let _guard = self.lock()?;
         let id = self.canonical_locked(id)?;
-        let path = self.file_path(&id);
+        self.remove_locked(&id)
+    }
+
+    /// [`Self::delete`] for a record the user is looking at: `expected` is the
+    /// snapshot as last read, and under the lock the live record must still
+    /// be that record. A sync collision that moved the rule to another id is
+    /// followed (the id is ignored in the comparison), but a different record
+    /// now under the id — the winner of such a collision, a delete and
+    /// recreate — or an edit landed since is not deleted: nothing is written
+    /// and the refusal is [`CHANGED_ELSEWHERE`]. A missing record is
+    /// `Ok(false)`.
+    pub fn delete_if_unchanged(&self, id: &str, expected: &Decision) -> Result<bool> {
+        let _guard = self.lock()?;
+        let id = self.canonical_locked(id)?;
+        if !self.file_path(&id).is_file() {
+            return Ok(false);
+        }
+        let latest = self
+            .load_id(&id)?
+            .ok_or_else(|| KanbanError::Invalid(format!("decision not found: {id}")))?;
+        if !same_record(&latest, expected) {
+            return Err(KanbanError::Invalid(format!(
+                "{CHANGED_ELSEWHERE}; delete refused to keep the newer changes"
+            )));
+        }
+        self.remove_locked(&id)
+    }
+
+    fn remove_locked(&self, id: &str) -> Result<bool> {
+        let path = self.file_path(id);
         if !path.is_file() {
             return Ok(false);
         }
@@ -397,7 +430,8 @@ impl DecisionStore {
 
     /// Navigator text. Does not create the directory; an empty board is readable.
     pub fn index_text(&self) -> Result<String> {
-        Ok(render_index(&self.read_tags()?, &self.load_all()?))
+        let (decisions, unreadable) = self.scan()?;
+        Ok(render_index(&self.read_tags()?, &decisions, &unreadable))
     }
 
     /// Rewrite `INDEX.md` when the decisions directory already exists.
@@ -468,12 +502,33 @@ impl DecisionStore {
     }
 
     fn load_all(&self) -> Result<Vec<Decision>> {
+        self.scan().map(|(decisions, _)| decisions)
+    }
+
+    /// Every readable decision in numeric id order, plus the files that are
+    /// not (file name, reason). Like task enumeration, one malformed file is
+    /// isolated instead of failing the whole board: the valid rules, the
+    /// navigator and sync stay usable. Only a parse failure is isolated; an
+    /// I/O error still propagates. Nothing here rewrites the bad file, and a
+    /// create never takes its number (`max_live` counts file names).
+    fn scan(&self) -> Result<(Vec<Decision>, Unreadable)> {
         let mut decisions = Vec::new();
+        let mut unreadable = Vec::new();
         for path in self.decision_files()? {
-            decisions.push(self.read_decision(&path)?);
+            match self.read_decision(&path) {
+                Ok(decision) => decisions.push(decision),
+                Err(err @ (KanbanError::Invalid(_) | KanbanError::Yaml(_))) => {
+                    let name = path.file_name().map_or_else(
+                        || path.display().to_string(),
+                        |name| name.to_string_lossy().into_owned(),
+                    );
+                    unreadable.push((name, err.to_string()));
+                }
+                Err(err) => return Err(err),
+            }
         }
         decisions.sort_by_key(|decision| number(&decision.id).unwrap_or(0));
-        Ok(decisions)
+        Ok((decisions, unreadable))
     }
 
     fn load_id(&self, id: &str) -> Result<Option<Decision>> {
@@ -558,7 +613,8 @@ impl DecisionStore {
         if !self.dir.is_dir() {
             return Ok(());
         }
-        let text = render_index(&self.read_tags()?, &self.load_all()?);
+        let (decisions, unreadable) = self.scan()?;
+        let text = render_index(&self.read_tags()?, &decisions, &unreadable);
         // Raw write: INDEX.md is derived. `target()` must not capture it, and
         // a raw write keeps a mistaken match from journaling the navigator.
         storage::atomic_write_text_raw(&self.dir.join(INDEX_FILE), &text)
@@ -675,6 +731,24 @@ fn normalize_one(tag: &str) -> Result<Option<String>> {
     Ok(Some(tag.to_string()))
 }
 
+/// A decision file that does not parse: its name and the reason.
+type Unreadable = Vec<(String, String)>;
+
+/// Whether two records are the same rule as last read. The display id is
+/// not compared: a sync collision renumbering moves a rule to another id
+/// without changing anything else, and that is still the record the caller
+/// saw.
+fn same_record(a: &Decision, b: &Decision) -> bool {
+    a.title == b.title
+        && a.summary == b.summary
+        && a.body == b.body
+        && a.reason == b.reason
+        && a.status == b.status
+        && a.tags == b.tags
+        && a.created_at == b.created_at
+        && a.updated_at == b.updated_at
+}
+
 fn is_decision_file(path: &Path) -> bool {
     if !path.is_file() {
         return false;
@@ -685,7 +759,11 @@ fn is_decision_file(path: &Path) -> bool {
         .is_some_and(is_id)
 }
 
-fn render_index(purposes: &BTreeMap<String, String>, decisions: &[Decision]) -> String {
+fn render_index(
+    purposes: &BTreeMap<String, String>,
+    decisions: &[Decision],
+    unreadable: &[(String, String)],
+) -> String {
     let mut tags = BTreeSet::new();
     let mut untagged: Vec<&Decision> = decisions
         .iter()
@@ -735,6 +813,13 @@ fn render_index(purposes: &BTreeMap<String, String>, decisions: &[Decision]) -> 
                     decision.id, decision.title
                 ));
             }
+        }
+    }
+    if !unreadable.is_empty() {
+        out.push('\n');
+        out.push_str("Unreadable (skipped everywhere; fix or remove by hand):\n");
+        for (name, reason) in unreadable {
+            out.push_str(&format!("- {name} — {reason}\n"));
         }
     }
     out

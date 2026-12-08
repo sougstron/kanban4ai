@@ -1,6 +1,5 @@
 ---
 source: src/tui/tests.rs
-assertion_line: 2749
 expression: "render_at(&mut app, 100, 40)"
 ---
 ┌ To Do (0) ────────────┐┌ In Progress (0) ──────┐┌ Review (0) ───────────┐┌ Done (0) ─ ▸ Existin… ┐
@@ -32,7 +31,7 @@ expression: "render_at(&mut app, 100, 40)"
 │              │   │└──────────────────────────────────────────────────────────┘│   │              │
 │              │   │                                                            │   │              │
 │              │   │┌──────────────────────────────────────────────────────────┐│   │              │
-│              │┌──││[ Save ]  [ Cancel ]                                      ││──┐│              │
+│              │┌──││[ Save ]  [ Delete ]  [ Cancel ]                          ││──┐│              │
 │              ││[ ││(Ctrl + S)          ↑/↓ pick block · Enter edit · Tab next││  ││              │
 │              ││(C│└──────────────────────────────────────────────────────────┘│xt││              │
 │              │└──└────────────────────────────────────────────────────────────┘──┘│              │
@@ -376,7 +375,9 @@ expression: "render_at(&mut app, 100, 40)"
 29:21-29 Style::new().fg(Color::Rgb(100, 105, 118)).bg(Color::Rgb(248, 248, 250)).underline_color(Color::Reset)
 29:29-31 Style::new().fg(Color::Rgb(28, 31, 38)).bg(Color::Rgb(248, 248, 250)).underline_color(Color::Reset)
 29:31-41 Style::new().fg(Color::Rgb(100, 105, 118)).bg(Color::Rgb(248, 248, 250)).underline_color(Color::Reset)
-29:41-79 Style::new().fg(Color::Rgb(28, 31, 38)).bg(Color::Rgb(248, 248, 250)).underline_color(Color::Reset)
+29:41-43 Style::new().fg(Color::Rgb(28, 31, 38)).bg(Color::Rgb(248, 248, 250)).underline_color(Color::Reset)
+29:43-53 Style::new().fg(Color::Rgb(100, 105, 118)).bg(Color::Rgb(248, 248, 250)).underline_color(Color::Reset)
+29:53-79 Style::new().fg(Color::Rgb(28, 31, 38)).bg(Color::Rgb(248, 248, 250)).underline_color(Color::Reset)
 29:79-80 Style::new().fg(Color::Rgb(184, 190, 202)).bg(Color::Rgb(248, 248, 250)).underline_color(Color::Reset)
 29:80-81 Style::new().fg(Color::Rgb(30, 100, 210)).bg(Color::Rgb(248, 248, 250)).underline_color(Color::Reset)
 29:81-84 Style::new().fg(Color::Rgb(184, 190, 202)).bg(Color::Rgb(248, 248, 250)).underline_color(Color::Reset)

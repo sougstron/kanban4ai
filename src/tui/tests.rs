@@ -3264,6 +3264,241 @@ fn settings_decisions_tab_dates_turn_red_past_the_global_threshold() {
 }
 
 #[test]
+fn decisions_popup_delete_refuses_an_unseen_replacement_and_tells_how_to_reload() {
+    let (dir, mut app) = decisions_settings_app();
+    let store = crate::core::decision::DecisionStore::new(dir.path());
+    open_decisions_tab(&mut app);
+    let modal = app.modal.as_mut().unwrap();
+    modal.focus_field(DialogField::DecisionList);
+    assert!(modal.enter_block());
+    app.handle_key(key(KeyCode::Enter)).unwrap(); // D-001 under the cursor
+    type_text(&mut app, "X");
+    let staged = app.modal.as_ref().unwrap().decision_edits().unwrap().title;
+
+    // A sync collision renumbering seats another rule under D-001 while the
+    // editor shows the old one.
+    let mut winner = store.get("D-001").unwrap().unwrap();
+    winner.title = "The winner".into();
+    winner.summary = "written by sync".into();
+    std::fs::write(
+        store.dir().join("D-001.md"),
+        crate::core::decision::render(&winner).unwrap(),
+    )
+    .unwrap();
+
+    app.handle_key(KeyEvent::new(KeyCode::Char('d'), KeyModifiers::CONTROL))
+        .unwrap();
+    app.handle_key(key(KeyCode::Char('y'))).unwrap();
+    let modal = app.modal.as_ref().unwrap();
+    assert!(modal.popup_open(), "a refused delete keeps the editor");
+    assert!(!modal.decision_delete_confirm);
+    assert_eq!(modal.decision_edits().unwrap().title, staged);
+    let error = modal.error.as_deref().expect("the refusal is reported");
+    assert!(error.contains("delete refused"), "{error}");
+    assert!(error.contains("reopen to reload"), "{error}");
+    let rendered = render_at(&mut app, 100, 40);
+    assert!(
+        rendered.contains("reopen to reload"),
+        "the way out is on screen, not cut off: {rendered}"
+    );
+    assert_eq!(store.get("D-001").unwrap().unwrap().title, "The winner");
+
+    // The same record, reloaded, deletes; the editor closes. Esc leaves the
+    // block, Esc again closes the popup.
+    app.handle_key(key(KeyCode::Esc)).unwrap();
+    app.handle_key(key(KeyCode::Esc)).unwrap();
+    assert!(!app.modal.as_ref().unwrap().popup_open());
+    let modal = app.modal.as_mut().unwrap();
+    modal.focus_field(DialogField::DecisionList);
+    assert!(modal.enter_block());
+    app.handle_key(key(KeyCode::Enter)).unwrap();
+    app.handle_key(KeyEvent::new(KeyCode::Char('d'), KeyModifiers::CONTROL))
+        .unwrap();
+    app.handle_key(key(KeyCode::Char('y'))).unwrap();
+    assert!(store.get("D-001").unwrap().is_none());
+    assert!(!app.modal.as_ref().unwrap().popup_open());
+}
+
+#[test]
+fn decisions_popup_refused_save_tells_how_to_reload() {
+    let (dir, mut app) = decisions_settings_app();
+    let store = crate::core::decision::DecisionStore::new(dir.path());
+    open_decisions_tab(&mut app);
+    let modal = app.modal.as_mut().unwrap();
+    modal.focus_field(DialogField::DecisionList);
+    assert!(modal.enter_block());
+    app.handle_key(key(KeyCode::Enter)).unwrap();
+    store
+        .update("D-001", None, |decision| {
+            decision.summary = "Changed underneath".into();
+            Ok(())
+        })
+        .unwrap();
+    app.handle_key(KeyEvent::new(KeyCode::Char('s'), KeyModifiers::CONTROL))
+        .unwrap();
+    let error = app
+        .modal
+        .as_ref()
+        .unwrap()
+        .error
+        .as_deref()
+        .unwrap()
+        .to_string();
+    assert!(error.contains("save refused"), "{error}");
+    assert!(error.contains("reopen to reload"), "{error}");
+    assert!(
+        render_at(&mut app, 100, 40).contains("reopen to reload"),
+        "the way out is on screen"
+    );
+}
+
+#[test]
+fn decisions_popup_delete_button_opens_the_confirm_by_keyboard_and_mouse() {
+    let (dir, mut app) = decisions_settings_app();
+    let store = crate::core::decision::DecisionStore::new(dir.path());
+    open_decisions_tab(&mut app);
+    let modal = app.modal.as_mut().unwrap();
+    modal.focus_field(DialogField::DecisionList);
+    assert!(modal.enter_block());
+    app.handle_key(key(KeyCode::Enter)).unwrap(); // D-001
+    let rendered = render_at(&mut app, 100, 40);
+    assert!(
+        rendered.contains("[ Save ]  [ Delete ]  [ Cancel ]"),
+        "{rendered}"
+    );
+
+    // Keyboard: Right from Save reaches Delete, Enter asks.
+    let modal = app.modal.as_mut().unwrap();
+    modal.focus_field(DialogField::Confirm);
+    app.handle_key(key(KeyCode::Right)).unwrap();
+    assert_eq!(
+        app.modal.as_ref().unwrap().active_field(),
+        DialogField::DecisionDelete
+    );
+    app.handle_key(key(KeyCode::Left)).unwrap();
+    assert_eq!(
+        app.modal.as_ref().unwrap().active_field(),
+        DialogField::Confirm
+    );
+    app.handle_key(key(KeyCode::Right)).unwrap();
+    app.handle_key(key(KeyCode::Enter)).unwrap();
+    assert!(app.modal.as_ref().unwrap().decision_delete_confirm);
+    assert!(render_at(&mut app, 100, 40).contains("Delete decision D-001?"));
+    app.handle_key(key(KeyCode::Char('n'))).unwrap();
+    assert!(!app.modal.as_ref().unwrap().decision_delete_confirm);
+    assert!(store.get("D-001").unwrap().is_some(), "No keeps the record");
+
+    // Mouse: the Delete hitbox asks the same question.
+    render_at(&mut app, 100, 40);
+    let delete = app
+        .hitboxes
+        .iter()
+        .find(|hitbox| hitbox.action == HitAction::ModalButton(ModalButton::Delete))
+        .copied()
+        .expect("Delete is clickable");
+    app.handle_mouse(MouseEvent {
+        kind: MouseEventKind::Down(MouseButton::Left),
+        column: delete.area.x,
+        row: delete.area.y,
+        modifiers: KeyModifiers::empty(),
+    })
+    .unwrap();
+    app.handle_mouse(MouseEvent {
+        kind: MouseEventKind::Up(MouseButton::Left),
+        column: delete.area.x,
+        row: delete.area.y,
+        modifiers: KeyModifiers::empty(),
+    })
+    .unwrap();
+    assert!(app.modal.as_ref().unwrap().decision_delete_confirm);
+    app.handle_key(key(KeyCode::Char('y'))).unwrap();
+    assert!(store.get("D-001").unwrap().is_none());
+    assert!(!app.modal.as_ref().unwrap().popup_open());
+
+    // A new record has nothing to delete: no button, and Tab never lands on it.
+    let modal = app.modal.as_mut().unwrap();
+    modal.focus_field(DialogField::DecisionList);
+    app.handle_key(key(KeyCode::Char('n'))).unwrap();
+    let rendered = render_at(&mut app, 100, 40);
+    assert!(rendered.contains("[ Save ]  [ Cancel ]"), "{rendered}");
+    assert!(!rendered.contains("[ Delete ]"), "{rendered}");
+    assert!(
+        !app.hitboxes
+            .iter()
+            .any(|hitbox| hitbox.action == HitAction::ModalButton(ModalButton::Delete))
+    );
+    for _ in 0..10 {
+        app.handle_key(key(KeyCode::Tab)).unwrap();
+        assert_ne!(
+            app.modal.as_ref().unwrap().active_field(),
+            DialogField::DecisionDelete
+        );
+    }
+}
+
+#[test]
+fn settings_decisions_tab_rows_lead_with_date_and_status() {
+    let (dir, mut app) = decisions_settings_app();
+    let store = crate::core::decision::DecisionStore::new(dir.path());
+    let long = "A rule whose title goes on".to_string() + &" and on".repeat(30);
+    store
+        .create(crate::core::decision::NewDecision {
+            title: long.clone(),
+            summary: "short summary".into(),
+            body: String::new(),
+            reason: String::new(),
+            status: crate::core::decision::DecisionStatus::Superseded,
+            tags: Vec::new(),
+        })
+        .unwrap();
+    let third = store.get("D-003").unwrap().unwrap();
+    open_decisions_tab(&mut app);
+
+    // 80 columns: the list is about fifty wide and four rows tall, the
+    // title far longer.
+    let first = store.get("D-001").unwrap().unwrap();
+    let first_date = first.updated_at.format("%d.%m.%Y").to_string();
+    let rendered = render_at(&mut app, 80, 24);
+    let lines: Vec<&str> = rendered.lines().collect();
+    let first_row = lines
+        .iter()
+        .position(|line| line.contains("Rust everywhere"))
+        .expect("first row");
+    assert!(lines[first_row].contains(&first_date));
+    assert!(lines[first_row + 1].contains("active"));
+    assert!(lines[first_row + 1].contains("Core tooling stays Rust"));
+
+    // End selects the long superseded rule and scrolls it into view.
+    let modal = app.modal.as_mut().unwrap();
+    modal.focus_field(DialogField::DecisionList);
+    assert!(modal.enter_block());
+    app.handle_key(key(KeyCode::End)).unwrap();
+    let date = third.updated_at.format("%d.%m.%Y").to_string();
+    let rendered = render_at(&mut app, 80, 24);
+    let lines: Vec<&str> = rendered.lines().collect();
+    let title_row = lines
+        .iter()
+        .position(|line| line.contains("A rule whose title goes on"))
+        .expect("long title row");
+    assert!(
+        lines[title_row].contains(&date),
+        "the date survives a long title: {:?}",
+        &lines[title_row]
+    );
+    assert!(
+        lines[title_row].contains(&format!("› {date}  A rule whose title goes on")),
+        "date leads the row: {:?}",
+        &lines[title_row]
+    );
+    assert!(
+        lines[title_row + 1].contains("superseded"),
+        "status on the summary line: {:?}",
+        &lines[title_row + 1]
+    );
+    assert!(lines[title_row + 1].contains("short summary"));
+}
+
+#[test]
 fn settings_decisions_tab_keeps_tab_strip_behavior() {
     let (_dir, mut app) = decisions_settings_app();
     open_decisions_tab(&mut app);

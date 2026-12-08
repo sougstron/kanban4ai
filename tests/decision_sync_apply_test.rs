@@ -432,3 +432,45 @@ fn interrupted_navigator_rebuild_stays_replayable_and_recovery_refreshes() {
     assert!(index.contains("review"), "{index}");
     assert!(local_ops(&journal).is_empty());
 }
+
+#[test]
+fn malformed_local_decision_file_does_not_stall_apply() {
+    let (dir, journal) = synced_journal();
+    apply(&journal, &[project(), create()]);
+    let root = dir.path().join("projects/demo");
+    let decisions = root.join(".kanban/decisions");
+
+    // A hand-broken rule file on this node.
+    let broken = decisions.join("D-002.md");
+    fs::write(&broken, "---\ntitle: no id here\n---\n").unwrap();
+
+    let mut incoming = tag_op("b", 1, 20, json!({"review": "Review gates"}));
+    incoming.store = journal.node.store_id.clone();
+    journal.apply_remote(&[incoming.clone()], 0).unwrap();
+    let pending = dir.path().join("sync/remote-pending.json");
+    assert!(
+        !pending.exists(),
+        "the navigator rebuild tolerates the bad file and the batch completes"
+    );
+    let index = fs::read_to_string(index_file(&root)).unwrap();
+    assert!(index.contains("review"), "{index}");
+    assert!(index.contains("Unreadable"), "{index}");
+    assert!(index.contains("D-002.md"), "{index}");
+    assert_eq!(
+        fs::read_to_string(&broken).unwrap(),
+        "---\ntitle: no id here\n---\n",
+        "apply never rewrites the broken file"
+    );
+    assert!(
+        local_ops(&journal).is_empty(),
+        "the bad file is not captured as a local op"
+    );
+
+    // Rules and numbering keep working around it.
+    let decisions = DecisionStore::new(&root);
+    assert_eq!(decisions.list(&Default::default()).unwrap().len(), 1);
+    assert_eq!(
+        decisions.create(NewDecision::titled("Third")).unwrap().id,
+        "D-003"
+    );
+}

@@ -202,6 +202,10 @@ pub enum DialogField {
     DecisionTagList,
     /// Draft / Active / Superseded, cycled with Space or the arrows.
     DecisionStatus,
+    /// Decision editor popup: the Delete button between Save and Cancel.
+    /// Only present for an existing record; Enter opens the same
+    /// confirmation as Ctrl+D.
+    DecisionDelete,
     /// Global Settings Limits page: which providers the limits row shows.
     LimitsVisibility,
     BackendOrder,
@@ -465,10 +469,24 @@ const SETTINGS_PAGE_DECISIONS_FIELDS: [DialogField; 4] = [
     DialogField::Cancel,
 ];
 
-/// The Decision record editor popup: the record's fields, then the
-/// Save/Cancel row. Save writes through [`crate::core::decision`] from
-/// `App::save_decision_popup`; Cancel drops the staged edits.
-const DECISION_POPUP_FIELDS: [DialogField; 8] = [
+/// The Decision record editor popup for an existing record: the record's
+/// fields, then the Save / Delete / Cancel row. Save writes through
+/// [`crate::core::decision`] from `App::save_decision_popup`; Cancel drops
+/// the staged edits; Delete opens the Ctrl+D confirmation.
+const DECISION_POPUP_FIELDS: [DialogField; 9] = [
+    DialogField::DecisionTitle,
+    DialogField::DecisionSummary,
+    DialogField::DecisionBody,
+    DialogField::DecisionReason,
+    DialogField::DecisionTagList,
+    DialogField::DecisionStatus,
+    DialogField::Confirm,
+    DialogField::DecisionDelete,
+    DialogField::Cancel,
+];
+
+/// The same popup for a new record: nothing to delete yet, so no Delete.
+const DECISION_POPUP_FIELDS_NEW: [DialogField; 8] = [
     DialogField::DecisionTitle,
     DialogField::DecisionSummary,
     DialogField::DecisionBody,
@@ -819,6 +837,8 @@ pub enum ModalButton {
     Cancel,
     Yes,
     No,
+    /// Decision editor only: opens the delete confirmation.
+    Delete,
 }
 
 /// Which backend/model/effort/agent selector group a settings or task field
@@ -911,6 +931,15 @@ struct DecisionPopupState {
 }
 
 impl DecisionPopupState {
+    /// The field ladder: an existing record also offers Delete.
+    fn fields(&self) -> &'static [DialogField] {
+        if self.decision.is_some() {
+            &DECISION_POPUP_FIELDS
+        } else {
+            &DECISION_POPUP_FIELDS_NEW
+        }
+    }
+
     /// The caret-bearing textarea behind a popup field, if it is one.
     fn textarea_mut(&mut self, field: DialogField) -> Option<&mut TextArea<'static>> {
         Some(match field {
@@ -999,7 +1028,7 @@ impl SubPopup {
         match self {
             SubPopup::Agent(popup) => agent_popup_fields(popup.slot, popup.settings_fields),
             SubPopup::Options(_) => &TASK_OPTIONS_FIELDS,
-            SubPopup::Decision(_) => &DECISION_POPUP_FIELDS,
+            SubPopup::Decision(popup) => popup.fields(),
         }
     }
 
@@ -1640,8 +1669,12 @@ impl ModalState {
             .map(SubPopup::field_index)
             .unwrap_or(self.field_index)
             .min(fields.len().saturating_sub(1));
-        let is_button =
-            |field: DialogField| matches!(field, DialogField::Confirm | DialogField::Cancel);
+        let is_button = |field: DialogField| {
+            matches!(
+                field,
+                DialogField::Confirm | DialogField::Cancel | DialogField::DecisionDelete
+            )
+        };
         let mut index = current as isize;
         loop {
             index += delta;
@@ -1775,6 +1808,35 @@ impl ModalState {
 
     pub fn submit_on_enter(&self) -> bool {
         self.active_field() == DialogField::Confirm
+    }
+
+    /// Left/Right on a form button moves to the previous/next button: Save and
+    /// Cancel, with the Decision editor's Delete between them for an
+    /// existing record. A field that is not a button is left alone.
+    pub(crate) fn cycle_form_button(&mut self, backwards: bool) {
+        let with_delete = self.active_field() == DialogField::DecisionDelete
+            || (self.decision_popup_open() && self.decision_popup_id().is_some());
+        let buttons: &[DialogField] = if with_delete {
+            &[
+                DialogField::Confirm,
+                DialogField::DecisionDelete,
+                DialogField::Cancel,
+            ]
+        } else {
+            &[DialogField::Confirm, DialogField::Cancel]
+        };
+        let Some(position) = buttons
+            .iter()
+            .position(|field| *field == self.active_field())
+        else {
+            return;
+        };
+        let next = if backwards {
+            (position + buttons.len() - 1) % buttons.len()
+        } else {
+            (position + 1) % buttons.len()
+        };
+        self.focus_field(buttons[next]);
     }
 
     pub fn cancel_on_enter(&self) -> bool {
@@ -2320,10 +2382,16 @@ impl ModalState {
 
     /// `true` when the decision's last change is at least the global
     /// `decision_stale_days` threshold in the past (`0` never marks stale).
+    /// The human list paints the date red whatever the status: a draft or a
+    /// superseded rule that sat untouched that long is worth a look too. The
+    /// agent-facing `stale` mark (`kanban decision list`) is for active rules
+    /// only.
     pub fn decision_is_stale(&self, decision: &Decision, now: chrono::NaiveDateTime) -> bool {
-        self.decision_stale_threshold > 0
-            && now.signed_duration_since(decision.updated_at).num_days()
-                >= self.decision_stale_threshold as i64
+        crate::core::global::decision_age_is_stale(
+            decision.updated_at,
+            now,
+            self.decision_stale_threshold,
+        )
     }
 
     /// Flip one tag of the Decisions filter and keep the visible list
@@ -2923,7 +2991,9 @@ impl ModalState {
                     self.inherit.set(group, !self.inherit.get(group));
                 }
             }
-            DialogField::Confirm | DialogField::Cancel => {}
+            DialogField::Confirm | DialogField::Cancel | DialogField::DecisionDelete => {
+                // Buttons: Enter is handled by the app.
+            }
             // Decision editor popup fields never reach the parent dispatch:
             // the popup branch above owns them while a popup is open.
             DialogField::DecisionTitle
@@ -3209,7 +3279,8 @@ impl ModalState {
             | DialogField::DecisionBody
             | DialogField::DecisionReason
             | DialogField::DecisionTagList
-            | DialogField::DecisionStatus => &mut self.answer,
+            | DialogField::DecisionStatus
+            | DialogField::DecisionDelete => &mut self.answer,
         }
     }
 
@@ -4441,7 +4512,9 @@ fn render_sub_popup(
     let inner = block.inner(area);
     frame.render_widget(block, area);
 
-    let button_height = 4;
+    // With an error the footer needs two lines for the message (see
+    // `form_footer_areas`), so it takes one more from the scrolling content.
+    let button_height = if modal.error.is_some() { 5 } else { 4 };
     let content_height = inner.height.saturating_sub(button_height);
     let content = Rect {
         height: content_height,
@@ -4481,7 +4554,11 @@ fn render_sub_popup(
         }
         y = y.saturating_add(height);
     }
-    render_form_buttons(frame, app, modal, button_area, hitboxes);
+    if modal.decision_popup_open() {
+        render_decision_form_buttons(frame, app, modal, button_area, hitboxes);
+    } else {
+        render_form_buttons(frame, app, modal, button_area, hitboxes);
+    }
 }
 
 fn render_agent_popup(
@@ -5794,7 +5871,8 @@ fn render_selector_field(
         | DialogField::DecisionBody
         | DialogField::DecisionReason
         | DialogField::DecisionTagList
-        | DialogField::DecisionStatus => {
+        | DialogField::DecisionStatus
+        | DialogField::DecisionDelete => {
             render_decision_popup_field(frame, app, modal, field, area);
         }
         DialogField::Permission => {
@@ -7140,24 +7218,8 @@ fn render_form_buttons(
     area: Rect,
     hitboxes: &mut Vec<Hitbox>,
 ) {
-    let (buttons, error_area) = if modal.error.is_some() && area.height >= 4 {
-        (
-            Rect {
-                y: area.y.saturating_add(1),
-                height: area.height.saturating_sub(1),
-                ..area
-            },
-            Some(Rect { height: 1, ..area }),
-        )
-    } else {
-        (area, None)
-    };
-    if let (Some(error), Some(error_area)) = (&modal.error, error_area) {
-        frame.render_widget(
-            Paragraph::new(sanitize_terminal_text(error)).style(Style::default().fg(app.theme.err)),
-            error_area,
-        );
-    }
+    let (buttons, error_area) = form_footer_areas(modal, area);
+    render_form_error(frame, app, modal, error_area);
     let save_active = modal.active_field() == DialogField::Confirm
         || app.is_hovered(HitAction::ModalButton(ModalButton::Save));
     let cancel_active = modal.active_field() == DialogField::Cancel
@@ -7172,6 +7234,108 @@ fn render_form_buttons(
         cancel_active,
     );
     register_buttons(hitboxes, buttons, ModalButton::Save, ModalButton::Cancel);
+}
+
+/// Split a form footer between its error text and the button block. With an
+/// error the text takes the hint line too and wraps over two lines, so a
+/// refusal that explains itself is read, not cut off. No error: the whole
+/// area is the button block.
+fn form_footer_areas(modal: &ModalState, area: Rect) -> (Rect, Option<Rect>) {
+    match (&modal.error, area.height) {
+        (Some(_), height) if height >= 5 => (
+            Rect {
+                y: area.y.saturating_add(2),
+                height: height.saturating_sub(2),
+                ..area
+            },
+            Some(Rect { height: 2, ..area }),
+        ),
+        (Some(_), height) if height >= 4 => (
+            Rect {
+                y: area.y.saturating_add(1),
+                height: height.saturating_sub(1),
+                ..area
+            },
+            Some(Rect { height: 1, ..area }),
+        ),
+        _ => (area, None),
+    }
+}
+
+fn render_form_error(
+    frame: &mut Frame<'_>,
+    app: &App,
+    modal: &ModalState,
+    error_area: Option<Rect>,
+) {
+    if let (Some(error), Some(error_area)) = (&modal.error, error_area) {
+        frame.render_widget(
+            Paragraph::new(sanitize_terminal_text(error))
+                .wrap(Wrap { trim: false })
+                .style(Style::default().fg(app.theme.err)),
+            error_area,
+        );
+    }
+}
+
+/// The Decision editor footer: the error line, then `[ Save ] [ Delete ]
+/// [ Cancel ]`. Delete is drawn only for an existing record (a new one has
+/// no Delete field either); its hitbox opens the Ctrl+D confirmation.
+fn render_decision_form_buttons(
+    frame: &mut Frame<'_>,
+    app: &App,
+    modal: &ModalState,
+    area: Rect,
+    hitboxes: &mut Vec<Hitbox>,
+) {
+    let (buttons, error_area) = form_footer_areas(modal, area);
+    render_form_error(frame, app, modal, error_area);
+    let hovered = |button| app.is_hovered(HitAction::ModalButton(button));
+    let save_active = modal.active_field() == DialogField::Confirm || hovered(ModalButton::Save);
+    let delete_active =
+        modal.active_field() == DialogField::DecisionDelete || hovered(ModalButton::Delete);
+    let cancel_active = modal.active_field() == DialogField::Cancel || hovered(ModalButton::Cancel);
+    let with_delete = modal.decision_popup_id().is_some();
+    let mut row = vec![
+        Span::styled("[ Save ]", button_style(app, save_active)),
+        Span::raw("  "),
+    ];
+    let mut actions = vec![ModalButton::Save];
+    if with_delete {
+        row.push(Span::styled("[ Delete ]", button_style(app, delete_active)));
+        row.push(Span::raw("  "));
+        actions.push(ModalButton::Delete);
+    }
+    row.push(Span::styled("[ Cancel ]", button_style(app, cancel_active)));
+    actions.push(ModalButton::Cancel);
+    let save_hint = "(Ctrl + S)";
+    let (block_nav, editing) = RENDER_FOCUS.with(std::cell::Cell::get);
+    let nav_hint = match (block_nav, editing) {
+        (false, _) => "use Tab, Enter or Shift + Tab to navigate",
+        (true, false) => "↑/↓ pick block · Enter edit · Tab next",
+        (true, true) => "Esc back to blocks · Tab/Shift+Tab next",
+    };
+    let hint_width = area.width.saturating_sub(2) as usize;
+    let hint_gap = hint_width
+        .saturating_sub(save_hint.len() + nav_hint.chars().count())
+        .max(1);
+    frame.render_widget(
+        Paragraph::new(vec![
+            Line::from(row),
+            Line::from(vec![
+                Span::styled(save_hint, Style::default().fg(app.theme.muted)),
+                Span::raw(" ".repeat(hint_gap)),
+                Span::styled(nav_hint, Style::default().fg(app.theme.muted)),
+            ]),
+        ])
+        .block(
+            Block::default()
+                .borders(Borders::ALL)
+                .border_style(Style::default().fg(app.theme.border)),
+        ),
+        buttons,
+    );
+    register_button_row(hitboxes, buttons, &actions);
 }
 
 fn render_confirm_buttons(
@@ -7363,35 +7527,38 @@ fn list_viewport_start(selected: usize, count: usize, visible: usize) -> usize {
 }
 
 fn register_buttons(hitboxes: &mut Vec<Hitbox>, area: Rect, left: ModalButton, right: ModalButton) {
+    register_button_row(hitboxes, area, &[left, right]);
+}
+
+/// One hitbox per button, laid out like `render_buttons` and
+/// `render_decision_form_buttons` draw them: `[ Label ]` runs of
+/// [`button_width`] cells from the inner left edge, two spaces apart.
+fn register_button_row(hitboxes: &mut Vec<Hitbox>, area: Rect, buttons: &[ModalButton]) {
     let y = area.y.saturating_add(1);
-    let left_width = match left {
+    let mut x = area.x.saturating_add(1);
+    for button in buttons {
+        hitboxes.push(Hitbox {
+            area: Rect {
+                x,
+                y,
+                width: button_width(*button),
+                height: 1,
+            },
+            action: HitAction::ModalButton(*button),
+        });
+        x = x.saturating_add(button_width(*button) + 2);
+    }
+}
+
+/// Cells `[ Label ]` takes; the labels are fixed in the renderers.
+fn button_width(button: ModalButton) -> u16 {
+    match button {
         ModalButton::Save => 8,
         ModalButton::Yes => 7,
-        _ => 8,
-    };
-    let right_width = match right {
         ModalButton::Cancel => 10,
         ModalButton::No => 6,
-        _ => 8,
-    };
-    hitboxes.push(Hitbox {
-        area: Rect {
-            x: area.x.saturating_add(1),
-            y,
-            width: left_width,
-            height: 1,
-        },
-        action: HitAction::ModalButton(left),
-    });
-    hitboxes.push(Hitbox {
-        area: Rect {
-            x: area.x.saturating_add(1 + left_width + 2),
-            y,
-            width: right_width,
-            height: 1,
-        },
-        action: HitAction::ModalButton(right),
-    });
+        ModalButton::Delete => 10,
+    }
 }
 fn toggle_on_space(value: &mut bool, key: ratatui::crossterm::event::KeyEvent) {
     if key.code == ratatui::crossterm::event::KeyCode::Char(' ') {
@@ -7489,22 +7656,24 @@ fn render_project_visibility(frame: &mut Frame<'_>, app: &App, modal: &ModalStat
     );
 }
 
-/// The Decisions tab list: title and last-change date on line one (the
-/// date red once it passes the global stale threshold), the summary on
-/// line two. The hitbox position is the filtered row, matching
-/// `select_option`.
+/// The Decisions tab list, two lines per rule with a fixed start so a long
+/// title or summary can only push its own end off: the last-change date
+/// leads line one (red once it passes the global stale threshold, whatever
+/// the status) and the status leads line two before the summary. The hitbox
+/// position is the filtered row, matching `select_option`.
 fn render_decision_list(frame: &mut Frame<'_>, app: &App, modal: &ModalState, area: Rect) {
     let field = DialogField::DecisionList;
     let active = modal.active_field() == field || app.is_hovered(HitAction::ModalField(field));
     let rows = modal.filtered_decision_rows();
     let now = crate::core::timefmt::now();
+    let muted = Style::default().fg(app.theme.muted);
     let items = if rows.is_empty() {
         let label = if modal.decisions.is_empty() {
             "No decisions"
         } else {
             "No decisions match the selected tags"
         };
-        vec![ListItem::new(label).style(Style::default().fg(app.theme.muted))]
+        vec![ListItem::new(label).style(muted)]
     } else {
         rows.iter()
             .enumerate()
@@ -7514,18 +7683,19 @@ fn render_decision_list(frame: &mut Frame<'_>, app: &App, modal: &ModalState, ar
                 let date_style = if modal.decision_is_stale(decision, now) {
                     Style::default().fg(app.theme.err)
                 } else {
-                    Style::default().fg(app.theme.muted)
+                    muted
                 };
                 ListItem::new(vec![
                     Line::from(vec![
-                        Span::raw(sanitize_terminal_text(&decision.title)),
-                        Span::raw("  "),
                         Span::styled(date, date_style),
+                        Span::raw("  "),
+                        Span::raw(sanitize_terminal_text(&decision.title)),
                     ]),
-                    Line::from(Span::styled(
-                        sanitize_terminal_text(&decision.summary),
-                        Style::default().fg(app.theme.muted),
-                    )),
+                    Line::from(vec![
+                        Span::styled(decision.status.to_string(), muted),
+                        Span::raw("  "),
+                        Span::styled(sanitize_terminal_text(&decision.summary), muted),
+                    ]),
                 ])
                 .style(option_hover_style(
                     app,
@@ -8006,6 +8176,7 @@ pub(crate) fn block_has_inside(field: DialogField) -> bool {
         field,
         DialogField::Confirm
             | DialogField::Cancel
+            | DialogField::DecisionDelete
             | DialogField::AgentSettings
             | DialogField::DesignerAgentSettings
             | DialogField::PromptmaxAgentSettings

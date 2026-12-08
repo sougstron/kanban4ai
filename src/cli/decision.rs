@@ -202,7 +202,7 @@ fn list(store: &DecisionStore, all: bool, tags: Vec<String>, json: bool) -> Resu
         println!("No decisions found.");
         return Ok(ExitCode::SUCCESS);
     }
-    println!("{:<8} {:<12} Title", "ID", "Status");
+    println!("{:<8} {:<12} Title — summary  [tags]", "ID", "Status");
     for decision in &decisions {
         println!("{}", row(decision, is_stale(decision, now, days)));
     }
@@ -357,17 +357,29 @@ fn is_stale(decision: &Decision, now: chrono::NaiveDateTime, days: u32) -> bool 
     decision.status.is_binding() && decision_age_is_stale(decision.updated_at, now, days)
 }
 
+/// One text row: id, status, `title — summary`, tags, then the stale mark.
+/// The summary is on the row because agents pick rules by tag from this
+/// text and must see what each rule says without a second `show`.
 fn row(decision: &Decision, stale: bool) -> String {
     let mark = if stale {
         format!("  {DECISION_STALE_MARK}")
     } else {
         String::new()
     };
+    let summary = decision
+        .summary
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    let text = if summary.is_empty() {
+        decision.title.clone()
+    } else {
+        format!("{} — {summary}", decision.title)
+    };
     format!(
-        "{:<8} {:<12} {}  {}{}",
+        "{:<8} {:<12} {text}  {}{}",
         decision.id,
-        decision.status,
-        decision.title,
+        decision.status.as_str(),
         bracket_tags(&decision.tags),
         mark
     )

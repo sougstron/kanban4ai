@@ -203,8 +203,15 @@ characters. Editing a purpose does not stamp decision `updated_at`.
 
 `INDEX.md` is a derived navigator, regenerated under the board lock on every
 local write and by `core::decision::rebuild_index(board)` after sync apply.
-It lists tags and purposes in tag-name order, plus an `Untagged:` line when
-any decision has no tag. It is not a sync entity (`target()` must ignore it)
+It lists tags and purposes in tag-name order, then an `Untagged (inspect these
+even when no tag matches):` section with `D-NNN — title — summary` for every
+rule without a tag, whatever its status. A rule file that does not parse is
+isolated the way task enumeration isolates a bad task file: `list`, the
+navigator and sync apply skip it (an I/O error still fails the read), the
+navigator names it under `Unreadable (skipped everywhere; fix or remove by
+hand):` with the reason, and nothing ever rewrites it or reuses its number
+(`max(live)` counts file names). `INDEX.md` is not a sync entity (`target()`
+must ignore it)
 and is written with a raw atomic replace so capture never journals it. An
 empty board has no `decisions/` directory; `index_text()` still returns a
 readable navigator (`No decision tags yet.`). Reads do not create the
@@ -213,9 +220,16 @@ save (or when sync replicates a newer value).
 
 Writes of `D-NNN.md` and `tags.yaml` go through `atomic_write_text`, so an
 armed store captures them. Delete calls `capture(path, None)` before unlink,
-so a synced delete becomes a tombstone rather than a missing file. Confirming
-a delete is a UI concern; the store does not prompt and does not use task
-abandon or project trash.
+so a synced delete becomes a tombstone rather than a missing file. A UI that
+shows the record deletes through `DecisionStore::delete_if_unchanged(id,
+snapshot)`: under the lock the live record must still be the snapshot (the
+display id is not compared, so a rule moved by collision renumbering is
+followed), and a different record now under the id, or an edit landed since,
+is refused with `decision changed elsewhere since it was loaded; delete
+refused to keep the newer changes` (`CHANGED_ELSEWHERE`, the prefix
+`update` with `expected` also uses) — nothing is written. Confirming a delete
+is a UI concern; the store does not prompt and does not use task abandon or
+project trash.
 
 Backup must copy the whole `decisions/` directory with the board
 (`BOARD_DIRS` and the snapshot walk in `src/core/backup.rs`). Leaving it out

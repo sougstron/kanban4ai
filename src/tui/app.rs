@@ -8069,15 +8069,23 @@ impl App {
                     });
                 }
                 KeyCode::Left | KeyCode::Right
-                    if matches!(field, DialogField::Confirm | DialogField::Cancel) =>
+                    if matches!(
+                        field,
+                        DialogField::Confirm | DialogField::Cancel | DialogField::DecisionDelete
+                    ) =>
                 {
-                    modal.focus_field(if field == DialogField::Confirm {
-                        DialogField::Cancel
-                    } else {
-                        DialogField::Confirm
-                    });
+                    modal.cycle_form_button(key.code == KeyCode::Left);
                 }
                 KeyCode::Enter => match field {
+                    DialogField::DecisionDelete if modal.decision_popup_open() => {
+                        // Same confirmation as Ctrl+D; a new record has no
+                        // Delete field, so the id is always present here.
+                        if modal.decision_popup_id().is_some() {
+                            modal.decision_delete_confirm = true;
+                            modal.confirm_yes_selected = false;
+                            modal.error = None;
+                        }
+                    }
                     DialogField::Confirm if modal.decision_popup_open() => {
                         return self.save_decision_popup(modal).map(|_| true);
                     }
@@ -8252,6 +8260,12 @@ impl App {
                     self.modal = Some(modal);
                     Ok(())
                 }
+                // The editor draws no Delete button while a confirm is up.
+                ModalButton::Delete => {
+                    modal.discard_confirm = false;
+                    self.modal = Some(modal);
+                    Ok(())
+                }
             };
         }
         if modal.decision_delete_confirm {
@@ -8264,6 +8278,17 @@ impl App {
                 }
             };
         }
+        if modal.decision_popup_open() && button == ModalButton::Delete {
+            // The editor's Delete button opens the same confirmation as
+            // Ctrl+D; the confirm itself deletes.
+            if modal.decision_popup_id().is_some() {
+                modal.decision_delete_confirm = true;
+                modal.confirm_yes_selected = false;
+                modal.error = None;
+            }
+            self.modal = Some(modal);
+            return Ok(());
+        }
         if modal.popup_open() {
             match button {
                 ModalButton::Save | ModalButton::Yes => {
@@ -8273,6 +8298,9 @@ impl App {
                     modal.save_popup();
                 }
                 ModalButton::Cancel | ModalButton::No => modal.cancel_popup(),
+                // Handled above for the Decision editor; no other popup
+                // draws a Delete button.
+                ModalButton::Delete => {}
             }
             self.modal = Some(modal);
             return Ok(());
@@ -8285,6 +8313,8 @@ impl App {
             }
             ModalButton::Save => self.submit_modal(modal),
             ModalButton::Cancel => self.request_modal_close(modal).map(|_| ()),
+            // Only the Decision editor draws a Delete button.
+            ModalButton::Delete => Ok(()),
         }
     }
 
@@ -8347,7 +8377,10 @@ impl App {
                 self.status = "Decision saved".to_string();
             }
             Err(err) => {
-                modal.error = Some(format!("Could not save decision: {err}"));
+                modal.error = Some(decision_refusal("save", &err));
+                // The rows under the popup are a load-time copy; refresh them
+                // so "reopen to reload" really loads the current record.
+                self.reload_decision_rows(&mut modal);
             }
         }
         self.modal = Some(modal);
@@ -8355,11 +8388,21 @@ impl App {
     }
 
     fn delete_decision_popup(&mut self, mut modal: ModalState) -> Result<()> {
-        let Some(id) = modal.decision_popup_id() else {
+        let Some(edits) = modal.decision_edits() else {
             self.modal = Some(modal);
             return Ok(());
         };
-        let result = crate::core::decision::DecisionStore::new(self.ops.data_root()).delete(id);
+        let Some(snapshot) = edits.snapshot else {
+            modal.decision_delete_confirm = false;
+            self.modal = Some(modal);
+            return Ok(());
+        };
+        // The store re-checks under the board lock that the record the
+        // editor showed is still the one on disk, so a sync renumbering that
+        // put another rule under this id never deletes a record the user
+        // never saw.
+        let result = crate::core::decision::DecisionStore::new(self.ops.data_root())
+            .delete_if_unchanged(&snapshot.id, &snapshot);
         modal.decision_delete_confirm = false;
         match result {
             Ok(true) => {
@@ -8371,7 +8414,13 @@ impl App {
                     .min(modal.filtered_decision_rows().len().saturating_sub(1));
             }
             Ok(false) => modal.error = Some("Could not delete decision: decision not found".into()),
-            Err(err) => modal.error = Some(format!("Could not delete decision: {err}")),
+            // A refusal keeps the editor and its unsaved input; the error
+            // says how to load the current record, and the rows are
+            // refreshed so that reopening the row does load it.
+            Err(err) => {
+                modal.error = Some(decision_refusal("delete", &err));
+                self.reload_decision_rows(&mut modal);
+            }
         }
         self.modal = Some(modal);
         Ok(())
@@ -10206,6 +10255,7 @@ fn selector_index(modal: &ModalState, field: DialogField) -> Option<usize> {
         | DialogField::DecisionReason
         | DialogField::DecisionTagList
         | DialogField::DecisionStatus
+        | DialogField::DecisionDelete
         | DialogField::BackendOrder
         | DialogField::SyncPanel => None,
         DialogField::ProjectSort => Some(modal.project_sort_selected),
@@ -11560,6 +11610,22 @@ fn stop_task_if_running(ops: &Operations, task_id: &str) -> Result<bool> {
         Ok(stopped) => Ok(stopped.is_some()),
         Err(KanbanError::Invalid(_)) => Ok(false),
         Err(err) => Err(err),
+    }
+}
+
+/// The editor's footer text for a store refusal. The snapshot refusal
+/// (the record changed elsewhere) is the one the form cannot fix, so it
+/// gets the way out; every other error is fixed in the form itself.
+fn decision_refusal(verb: &str, err: &KanbanError) -> String {
+    if err
+        .to_string()
+        .starts_with(crate::core::decision::CHANGED_ELSEWHERE)
+    {
+        format!(
+            "{verb} refused: changed elsewhere since it was loaded. Esc closes; reopen to reload."
+        )
+    } else {
+        format!("Could not {verb} decision: {err}")
     }
 }
 

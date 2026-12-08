@@ -166,7 +166,10 @@ fn bad_status_and_bad_id_are_rejected() {
     .unwrap();
 
     assert!(store.get("D-001").is_err());
-    assert!(store.list(&DecisionFilter::all()).is_err());
+    // Isolated like a bad task file: listing works around it, the
+    // navigator names it.
+    assert!(store.list(&DecisionFilter::all()).unwrap().is_empty());
+    assert!(store.index_text().unwrap().contains("- D-001.md — "));
     assert!("suspeeded".parse::<DecisionStatus>().is_err());
     assert_eq!(
         "superseded".parse::<DecisionStatus>().unwrap(),
@@ -431,4 +434,147 @@ fn update_of_a_missing_decision_does_not_create_one() {
         .unwrap_err();
     assert!(err.to_string().contains("not found"), "{err}");
     assert!(!dir.path().join(".kanban/decisions").exists());
+}
+
+#[test]
+fn delete_if_unchanged_never_removes_an_unseen_replacement() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = store_at(dir.path());
+    let snapshot = store.create(NewDecision::titled("Original")).unwrap();
+
+    // Another record now lives under the same display id, the way a sync
+    // collision renumbering seats the winner there.
+    let mut replacement = snapshot.clone();
+    replacement.title = "The winner".into();
+    replacement.summary = "written by sync".into();
+    fs::write(
+        dir.path().join(".kanban/decisions/D-001.md"),
+        kanban4ai::core::decision::render(&replacement).unwrap(),
+    )
+    .unwrap();
+
+    let err = store.delete_if_unchanged("D-001", &snapshot).unwrap_err();
+    assert!(err.to_string().contains("changed elsewhere"), "{err}");
+    assert!(err.to_string().contains("delete refused"), "{err}");
+    let live = store
+        .get("D-001")
+        .unwrap()
+        .expect("the replacement survives");
+    assert_eq!(live.title, "The winner");
+    assert_eq!(
+        store.index_text().unwrap().matches("The winner").count(),
+        1,
+        "the navigator still describes the live record"
+    );
+
+    // An edit landed since the snapshot is also an unseen change.
+    store
+        .update("D-001", None, |decision| {
+            decision.reason = "edited elsewhere".into();
+            Ok(())
+        })
+        .unwrap();
+    let edited = store.get("D-001").unwrap().unwrap();
+    assert!(store.delete_if_unchanged("D-001", &edited).unwrap());
+    assert!(!dir.path().join(".kanban/decisions/D-001.md").exists());
+
+    // Missing is reported, not refused.
+    assert!(!store.delete_if_unchanged("D-001", &edited).unwrap());
+}
+
+#[test]
+fn delete_if_unchanged_follows_a_pure_renumbering() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = store_at(dir.path());
+    let snapshot = store.create(NewDecision::titled("Moved")).unwrap();
+    // The same record under the next id (frontmatter id included), as a
+    // collision renumbering leaves it; D-001 is gone and aliased away by
+    // `resolve_alias` on a synced board. Here the id is passed directly.
+    let mut moved = snapshot.clone();
+    moved.id = format_id(2);
+    fs::rename(
+        dir.path().join(".kanban/decisions/D-001.md"),
+        dir.path().join(".kanban/decisions/D-002.md"),
+    )
+    .unwrap();
+    fs::write(
+        dir.path().join(".kanban/decisions/D-002.md"),
+        kanban4ai::core::decision::render(&moved).unwrap(),
+    )
+    .unwrap();
+
+    assert!(
+        store.delete_if_unchanged("D-002", &snapshot).unwrap(),
+        "same record, other id: the record the user saw is deleted"
+    );
+    assert!(store.get("D-002").unwrap().is_none());
+}
+
+#[test]
+fn malformed_file_is_isolated_not_masking_io_or_overwritten() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = store_at(dir.path());
+    let good = store.create(NewDecision::titled("Good")).unwrap();
+    assert_eq!(good.id, "D-001");
+    let decisions_dir = dir.path().join(".kanban/decisions");
+
+    // A file that does not parse, and one whose frontmatter id disagrees
+    // with its name.
+    let garbage_path = decisions_dir.join("D-002.md");
+    fs::write(&garbage_path, "---\nid: D-002\nstatus: nope\n---\nbody\n").unwrap();
+    let misnamed = good.clone();
+    fs::write(
+        decisions_dir.join("D-003.md"),
+        kanban4ai::core::decision::render(&misnamed).unwrap(),
+    )
+    .unwrap();
+
+    // Listing and the navigator keep working with the valid rules.
+    let listed = store.list(&DecisionFilter::all()).unwrap();
+    assert_eq!(listed.len(), 1, "{listed:?}");
+    assert_eq!(listed[0].id, "D-001");
+    let index = store.index_text().unwrap();
+    assert!(index.contains("- D-001 — Good"), "{index}");
+    assert!(index.contains("Unreadable"), "{index}");
+    assert!(index.contains("- D-002.md"), "{index}");
+    assert!(index.contains("- D-003.md"), "{index}");
+    rebuild_index(dir.path()).unwrap();
+    let written = fs::read_to_string(decisions_dir.join("INDEX.md")).unwrap();
+    assert!(written.contains("Unreadable"), "{written}");
+
+    // By-id read of the malformed record.
+    let err = store.get("D-002").unwrap_err();
+    assert!(err.to_string().contains("nope"), "{err}");
+
+    // A new rule takes the next number; the bad files are never rewritten.
+    let next = store.create(sample("Next")).unwrap();
+    assert_eq!(next.id, "D-004");
+    assert_eq!(
+        fs::read_to_string(&garbage_path).unwrap(),
+        "---\nid: D-002\nstatus: nope\n---\nbody\n"
+    );
+    let err = store
+        .create_with_id(sample("Clobber"), "D-002")
+        .unwrap_err();
+    assert!(err.to_string().contains("already exists"), "{err}");
+
+    // An I/O failure of the directory itself is not masked as an empty board.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let before = store.list(&DecisionFilter::all()).unwrap().len();
+        fs::set_permissions(&decisions_dir, fs::Permissions::from_mode(0o000)).unwrap();
+        let err = store.list(&DecisionFilter::all()).unwrap_err();
+        assert!(
+            matches!(err, kanban4ai::core::error::KanbanError::Io(_)),
+            "{err}"
+        );
+        let err = rebuild_index(dir.path()).unwrap_err();
+        assert!(
+            matches!(err, kanban4ai::core::error::KanbanError::Io(_)),
+            "{err}"
+        );
+        fs::set_permissions(&decisions_dir, fs::Permissions::from_mode(0o755)).unwrap();
+        assert_eq!(store.list(&DecisionFilter::all()).unwrap().len(), before);
+    }
 }
