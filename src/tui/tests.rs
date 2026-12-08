@@ -2742,6 +2742,116 @@ fn decisions_popup_edits_an_existing_record_via_ctrl_s() {
 }
 
 #[test]
+fn decision_tag_editor_text_round_trips_comma_bearing_tags() {
+    use super::dialogs::{decision_tags_editor_text, parse_decision_tags_editor_text};
+
+    // Ordinary entry is unchanged: plain commas split into separate tags.
+    assert_eq!(
+        parse_decision_tags_editor_text("ci, windows"),
+        vec!["ci", "windows"]
+    );
+    assert_eq!(parse_decision_tags_editor_text("rust,"), vec!["rust"]);
+    assert_eq!(parse_decision_tags_editor_text(""), Vec::<String>::new());
+
+    // The staged text escapes commas inside a stored tag; the round trip
+    // through the editor keeps it one tag next to plain tags.
+    let tags = vec!["lang".to_owned(), "ci, windows".to_owned()];
+    let text = decision_tags_editor_text(&tags);
+    assert_eq!(text, "lang, ci\\, windows");
+    assert_eq!(parse_decision_tags_editor_text(&text), tags);
+
+    // A lone comma tag and a literal-backslash tag round trip too.
+    for tags in [vec!["a,b".to_owned()], vec!["C:\\path".to_owned()]] {
+        assert_eq!(
+            parse_decision_tags_editor_text(&decision_tags_editor_text(&tags)),
+            tags
+        );
+    }
+
+    // A typed escape is the deliberate way to enter a comma tag, while a
+    // backslash that escapes nothing keeps its literal meaning.
+    assert_eq!(parse_decision_tags_editor_text("a\\,b"), vec!["a,b"]);
+    assert_eq!(
+        parse_decision_tags_editor_text("C:\\path"),
+        vec!["C:\\path"]
+    );
+}
+
+#[test]
+fn decisions_popup_preserves_comma_bearing_tags_through_edit_and_save() {
+    let (dir, mut app) = decisions_settings_app();
+    let store = crate::core::decision::DecisionStore::new(dir.path());
+    store
+        .create(crate::core::decision::NewDecision {
+            title: "Comma tag rule".into(),
+            summary: "Carries a tag with a comma".into(),
+            body: "body".into(),
+            reason: "because".into(),
+            status: crate::core::decision::DecisionStatus::Active,
+            tags: vec!["rust".into(), "ci, windows".into()],
+        })
+        .expect("create decision");
+    open_decisions_tab(&mut app);
+
+    // Select the new row (third in numeric-id order) and open the editor.
+    let modal = app.modal.as_mut().unwrap();
+    modal.focus_field(DialogField::DecisionList);
+    assert!(modal.enter_block());
+    app.handle_key(key(KeyCode::Down)).unwrap();
+    app.handle_key(key(KeyCode::Down)).unwrap();
+    app.handle_key(key(KeyCode::Enter)).unwrap();
+    assert!(app.modal.as_ref().unwrap().popup_open());
+
+    // The staged tag field keeps the comma tag escaped; saving without
+    // touching it stores the same two tags.
+    {
+        let modal = app.modal.as_ref().unwrap();
+        assert_eq!(
+            modal.decision_edits().expect("edits").tags,
+            vec!["rust", "ci, windows"]
+        );
+    }
+    app.handle_key(KeyEvent::new(KeyCode::Char('s'), KeyModifiers::CONTROL))
+        .unwrap();
+    assert!(!app.modal.as_ref().unwrap().popup_open());
+    let saved = store.get("D-003").unwrap().expect("saved");
+    assert_eq!(
+        saved.tags,
+        vec!["rust".to_owned(), "ci, windows".to_owned()]
+    );
+
+    // Reopen and append an ordinary tag: the appended comma splits while the
+    // escaped comma stays inside the one tag.
+    let modal = app.modal.as_mut().unwrap();
+    modal.focus_field(DialogField::DecisionList);
+    assert!(modal.enter_block());
+    app.handle_key(key(KeyCode::Down)).unwrap();
+    app.handle_key(key(KeyCode::Down)).unwrap();
+    app.handle_key(key(KeyCode::Enter)).unwrap();
+    for _ in 0..4 {
+        app.handle_key(key(KeyCode::Down)).unwrap();
+    }
+    assert_eq!(
+        app.modal.as_ref().unwrap().active_field(),
+        DialogField::DecisionTagList
+    );
+    app.handle_key(key(KeyCode::Enter)).unwrap();
+    app.handle_key(key(KeyCode::End)).unwrap();
+    type_text(&mut app, ", tooling");
+    app.handle_key(KeyEvent::new(KeyCode::Char('s'), KeyModifiers::CONTROL))
+        .unwrap();
+    let edited = store.get("D-003").unwrap().unwrap();
+    assert_eq!(
+        edited.tags,
+        vec![
+            "rust".to_owned(),
+            "ci, windows".to_owned(),
+            "tooling".to_owned()
+        ]
+    );
+}
+
+#[test]
 fn decisions_popup_delete_cancel_confirm_and_last_item() {
     let (dir, mut app) = decisions_settings_app();
     let store = crate::core::decision::DecisionStore::new(dir.path());

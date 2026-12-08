@@ -1931,7 +1931,7 @@ impl ModalState {
                 one_line(&decision.summary),
                 wrapped_description(lines_or_empty(&decision.body)),
                 wrapped_description(lines_or_empty(&decision.reason)),
-                one_line(&decision.tags.join(", ")),
+                one_line(&decision_tags_editor_text(&decision.tags)),
                 decision.status,
             ),
             None => (
@@ -1985,12 +1985,7 @@ impl ModalState {
             summary: textarea_text(&popup.summary),
             body: textarea_text(&popup.body),
             reason: textarea_text(&popup.reason),
-            tags: textarea_text(&popup.tags)
-                .split(',')
-                .map(str::trim)
-                .filter(|tag| !tag.is_empty())
-                .map(str::to_owned)
-                .collect(),
+            tags: parse_decision_tags_editor_text(&textarea_text(&popup.tags)),
             status: popup.status,
         })
     }
@@ -8095,6 +8090,45 @@ fn input_single_line(textarea: &mut TextArea<'static>, key: ratatui::crossterm::
         return;
     }
     textarea.input(key);
+}
+
+/// The editable text form of a decision's tag list in the editor popup.
+///
+/// Commas separate tags, so a stored tag that itself contains a comma is
+/// staged with an escaped comma (`\\` for a literal backslash too); the
+/// parser ignores escaped commas when splitting. Ordinary entry stays plain
+/// (`ci, windows` is two tags) and typing `a\,b` is the deliberate way to
+/// enter the one tag `a,b`. A backslash that does not escape `,` or `\\`
+/// stays literal, so paths like `C:\path` never change meaning.
+pub(crate) fn decision_tags_editor_text(tags: &[String]) -> String {
+    tags.iter()
+        .map(|tag| tag.replace('\\', "\\\\").replace(',', "\\,"))
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+/// The inverse of [`decision_tags_editor_text`]: split on unescaped commas,
+/// trim each tag, and drop the empty ones.
+pub(crate) fn parse_decision_tags_editor_text(text: &str) -> Vec<String> {
+    let mut tokens: Vec<String> = Vec::new();
+    let mut token = String::new();
+    let mut chars = text.chars().peekable();
+    while let Some(ch) = chars.next() {
+        match ch {
+            '\\' => match chars.peek() {
+                Some(',' | '\\') => token.push(chars.next().expect("peeked")),
+                _ => token.push('\\'),
+            },
+            ',' => tokens.push(std::mem::take(&mut token)),
+            _ => token.push(ch),
+        }
+    }
+    tokens.push(token);
+    tokens
+        .into_iter()
+        .map(|token| token.trim().to_owned())
+        .filter(|tag| !tag.is_empty())
+        .collect()
 }
 
 fn textarea_text(textarea: &TextArea<'static>) -> String {
