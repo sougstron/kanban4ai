@@ -186,6 +186,20 @@ impl DecisionFilter {
         self.tags = tags.into_iter().map(Into::into).collect();
         self
     }
+
+    /// Whether `decision` passes this filter: any listed tag (an empty list
+    /// matches every tag, untagged included) and, when restricted, a listed
+    /// status. Tags must already be normalized; [`DecisionStore::list`]
+    /// normalizes before matching.
+    pub fn matches(&self, decision: &Decision) -> bool {
+        let status_ok = self
+            .statuses
+            .as_ref()
+            .is_none_or(|statuses| statuses.contains(&decision.status));
+        let tag_ok =
+            self.tags.is_empty() || decision.tags.iter().any(|tag| self.tags.contains(tag));
+        status_ok && tag_ok
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -269,15 +283,12 @@ impl DecisionStore {
     /// Numeric id order, not directory order.
     pub fn list(&self, filter: &DecisionFilter) -> Result<Vec<Decision>> {
         let tags = normalize_tags(&filter.tags)?;
+        let filter = DecisionFilter {
+            tags,
+            ..filter.clone()
+        };
         let mut decisions = self.load_all()?;
-        decisions.retain(|decision| {
-            let status_ok = filter
-                .statuses
-                .as_ref()
-                .is_none_or(|statuses| statuses.contains(&decision.status));
-            let tag_ok = tags.is_empty() || decision.tags.iter().any(|tag| tags.contains(tag));
-            status_ok && tag_ok
-        });
+        decisions.retain(|decision| filter.matches(decision));
         Ok(decisions)
     }
 

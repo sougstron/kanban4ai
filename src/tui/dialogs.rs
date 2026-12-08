@@ -7,6 +7,7 @@ use ratatui::widgets::{Block, Borders, Clear, List, ListItem, ListState, Paragra
 use ratatui_textarea::{CursorMove, TextArea, WrapMode};
 
 use crate::core::config::{BoardConfig, InheritFlags, InheritGroup, Runner};
+use crate::core::decision::{Decision, DecisionFilter};
 use crate::core::models::Task;
 use crate::core::operations::QuestionRef;
 use crate::core::update;
@@ -183,6 +184,10 @@ pub enum DialogField {
     ProjectSort,
     UpdateCheckOnOpen,
     ProjectVisibility,
+    /// Project Settings → Decisions: the browsable rule list.
+    DecisionList,
+    /// Project Settings → Decisions: multi-select tag filter (match any).
+    DecisionTags,
     /// Global Settings Limits page: which providers the limits row shows.
     LimitsVisibility,
     BackendOrder,
@@ -288,6 +293,9 @@ pub enum SettingsTab {
     Designer,
     Reviewer,
     Executor,
+    /// Project Settings only: the project's decision rules, browsable and
+    /// filtered by tag.
+    Decisions,
     /// Common and subagent prompt instructions.
     Instructions,
     /// Global Settings only: backend order and visibility filters.
@@ -299,11 +307,12 @@ pub enum SettingsTab {
 }
 
 impl SettingsTab {
-    pub const ALL: [SettingsTab; 5] = [
+    pub const ALL: [SettingsTab; 6] = [
         SettingsTab::Common,
         SettingsTab::Designer,
         SettingsTab::Reviewer,
         SettingsTab::Executor,
+        SettingsTab::Decisions,
         SettingsTab::Instructions,
     ];
 
@@ -326,6 +335,7 @@ impl SettingsTab {
             SettingsTab::Designer => "Designer",
             SettingsTab::Reviewer => "Reviewer",
             SettingsTab::Executor => "Executor",
+            SettingsTab::Decisions => "Decisions",
             SettingsTab::Instructions => "Prompt",
             SettingsTab::Global => "Display",
             SettingsTab::Sync => "Sync",
@@ -340,6 +350,7 @@ impl SettingsTab {
             SettingsTab::Designer => "Des",
             SettingsTab::Reviewer => "Rev",
             SettingsTab::Executor => "Exe",
+            SettingsTab::Decisions => "Dec",
             SettingsTab::Instructions => "Prm",
             SettingsTab::Global => "Dsp",
             SettingsTab::Sync => "Syn",
@@ -431,6 +442,16 @@ const SETTINGS_PAGE_EXECUTOR_FIELDS: [DialogField; 15] = [
     DialogField::Cancel,
 ];
 
+/// The project's decision rules: the browsable list, then the tag filter.
+/// The editor popup is a later step; Enter's access point is
+/// [`ModalState::selected_decision`].
+const SETTINGS_PAGE_DECISIONS_FIELDS: [DialogField; 4] = [
+    DialogField::DecisionList,
+    DialogField::DecisionTags,
+    DialogField::Confirm,
+    DialogField::Cancel,
+];
+
 /// The project's free-form agent instructions. The form reuses the
 /// `Description` textarea, which project settings has no other use for.
 const SETTINGS_PAGE_INSTRUCTIONS_FIELDS: [DialogField; 4] = [
@@ -514,6 +535,7 @@ pub(crate) fn settings_page_fields(tab: SettingsTab) -> &'static [DialogField] {
         SettingsTab::Designer => &SETTINGS_PAGE_DESIGNER_FIELDS,
         SettingsTab::Reviewer => &SETTINGS_PAGE_REVIEWER_FIELDS,
         SettingsTab::Executor => &SETTINGS_PAGE_EXECUTOR_FIELDS,
+        SettingsTab::Decisions => &SETTINGS_PAGE_DECISIONS_FIELDS,
         SettingsTab::Instructions => &SETTINGS_PAGE_INSTRUCTIONS_FIELDS,
     }
 }
@@ -524,6 +546,9 @@ pub(crate) fn global_settings_page_fields(tab: SettingsTab) -> &'static [DialogF
         SettingsTab::Instructions => &GLOBAL_SETTINGS_PAGE_PROMPT_FIELDS,
         SettingsTab::Global => &GLOBAL_SETTINGS_PAGE_GLOBAL_FIELDS,
         SettingsTab::Common => &GLOBAL_SETTINGS_PAGE_COMMON_FIELDS,
+        // Global Settings never shows the project's decision rules; the
+        // tab is unreachable there and falls back to Common.
+        SettingsTab::Decisions => &GLOBAL_SETTINGS_PAGE_COMMON_FIELDS,
         SettingsTab::Designer => &SETTINGS_PAGE_DESIGNER_FIELDS[1..],
         SettingsTab::Reviewer => &SETTINGS_PAGE_REVIEWER_FIELDS[1..],
         SettingsTab::Executor => &[
@@ -605,6 +630,7 @@ pub(crate) fn tab_for_field(field: DialogField) -> Option<SettingsTab> {
         | DialogField::ExecutorCheap3
         | DialogField::ExecutorWeekThreshold
         | DialogField::ExecutorFiveHourThreshold => Some(SettingsTab::Executor),
+        DialogField::DecisionList | DialogField::DecisionTags => Some(SettingsTab::Decisions),
         DialogField::Description | DialogField::SubagentInstructions => {
             Some(SettingsTab::Instructions)
         }
@@ -908,6 +934,14 @@ pub struct ProjectVisibility {
     pub visible: bool,
 }
 
+/// One row of the Decisions tab tag checklist: a ticked tag is in the
+/// filter, and a decision matching any ticked tag stays visible.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DecisionTag {
+    pub tag: String,
+    pub selected: bool,
+}
+
 pub struct ModalState {
     pub settings_tab: SettingsTab,
     pub modal: Modal,
@@ -1005,6 +1039,19 @@ pub struct ModalState {
     /// the projects list shows it, and the row the cursor sits on.
     pub project_visibility: Vec<ProjectVisibility>,
     pub project_visibility_selected: usize,
+    /// Project Settings → Decisions: every decision loaded at open in
+    /// numeric-id order; the visible rows are [`ModalState::filtered_decision_rows`].
+    pub decisions: Vec<Decision>,
+    /// Cursor into the filtered decision rows, clamped on every filter
+    /// change so the highlight stays on screen.
+    pub decision_selected: usize,
+    /// The tag checklist of the Decisions tab, one row per known tag.
+    pub decision_tags: Vec<DecisionTag>,
+    pub decision_tags_selected: usize,
+    /// Global `decision_stale_days` captured at open; `0` disables red
+    /// dates. (The identically-named textarea field is the Global Settings
+    /// input for the same threshold.)
+    pub decision_stale_threshold: u32,
     /// Global Settings Limits tab: every provider with whether the limits
     /// row shows it, and the row the cursor sits on.
     pub limits_visibility: Vec<ProjectVisibility>,
@@ -1167,6 +1214,11 @@ impl ModalState {
             project_sort_selected: 0,
             project_visibility: Vec::new(),
             project_visibility_selected: 0,
+            decisions: Vec::new(),
+            decision_selected: 0,
+            decision_tags: Vec::new(),
+            decision_tags_selected: 0,
+            decision_stale_threshold: 0,
             limits_visibility: Vec::new(),
             limits_visibility_selected: 0,
             backend_order: Vec::new(),
@@ -1552,6 +1604,7 @@ impl ModalState {
                 field,
                 DialogField::ProjectVisibility | DialogField::LimitsVisibility
             )
+            || field == DialogField::DecisionTags
         {
             self.input(key(KeyCode::Char(' ')));
         }
@@ -2010,6 +2063,93 @@ impl ModalState {
         }
     }
 
+    /// Decisions tab rows passing the tag filter, as indices into
+    /// `decisions`: a decision matching any selected tag stays visible,
+    /// and with no tag selected every decision does.
+    pub fn filtered_decision_rows(&self) -> Vec<usize> {
+        let filter = DecisionFilter::all().with_tags(
+            self.decision_tags
+                .iter()
+                .filter(|row| row.selected)
+                .map(|row| row.tag.clone()),
+        );
+        self.decisions
+            .iter()
+            .enumerate()
+            .filter_map(|(index, decision)| filter.matches(decision).then_some(index))
+            .collect()
+    }
+
+    /// The decision under the list cursor — the access point the Decisions
+    /// editor popup (a later step) will open on Enter.
+    pub fn selected_decision(&self) -> Option<&Decision> {
+        let rows = self.filtered_decision_rows();
+        rows.get(self.decision_selected.min(rows.len().saturating_sub(1)))
+            .map(|&index| &self.decisions[index])
+    }
+
+    /// `true` when the decision's last change is at least the global
+    /// `decision_stale_days` threshold in the past (`0` never marks stale).
+    pub fn decision_is_stale(&self, decision: &Decision, now: chrono::NaiveDateTime) -> bool {
+        self.decision_stale_threshold > 0
+            && now.signed_duration_since(decision.updated_at).num_days()
+                >= self.decision_stale_threshold as i64
+    }
+
+    /// Flip one tag of the Decisions filter and keep the visible list
+    /// selection: the same decision while it survives the filter, else the
+    /// clamped slot.
+    fn toggle_decision_tag(&mut self, tag_index: usize) {
+        let keep = self.selected_decision().map(|decision| decision.id.clone());
+        let slot = self.decision_selected;
+        if let Some(row) = self.decision_tags.get_mut(tag_index) {
+            row.selected = !row.selected;
+        }
+        let rows = self.filtered_decision_rows();
+        self.decision_selected = keep
+            .and_then(|id| {
+                rows.iter()
+                    .position(|&index| self.decisions[index].id == id)
+            })
+            .unwrap_or(slot.min(rows.len().saturating_sub(1)));
+    }
+
+    /// Up/Down walk the decision list, Home/End jump. The field owns the
+    /// vertical arrows (see `field_owns_vertical_arrows`).
+    fn input_decision_list(&mut self, key: ratatui::crossterm::event::KeyEvent) {
+        use ratatui::crossterm::event::KeyCode;
+        let len = self.filtered_decision_rows().len();
+        if len == 0 {
+            return;
+        }
+        let selected = self.decision_selected.min(len - 1);
+        match key.code {
+            KeyCode::Up => self.decision_selected = selected.saturating_sub(1),
+            KeyCode::Down => self.decision_selected = (selected + 1).min(len - 1),
+            KeyCode::Home => self.decision_selected = 0,
+            KeyCode::End => self.decision_selected = len - 1,
+            _ => {}
+        }
+    }
+
+    /// Up/Down walk the tag checklist, Space toggles and re-filters.
+    fn input_decision_tags(&mut self, key: ratatui::crossterm::event::KeyEvent) {
+        use ratatui::crossterm::event::KeyCode;
+        let len = self.decision_tags.len();
+        if len == 0 {
+            return;
+        }
+        let selected = self.decision_tags_selected.min(len - 1);
+        match key.code {
+            KeyCode::Up => self.decision_tags_selected = selected.saturating_sub(1),
+            KeyCode::Down => self.decision_tags_selected = (selected + 1).min(len - 1),
+            KeyCode::Home => self.decision_tags_selected = 0,
+            KeyCode::End => self.decision_tags_selected = len - 1,
+            KeyCode::Char(' ') => self.toggle_decision_tag(selected),
+            _ => {}
+        }
+    }
+
     /// Up/Down walk a visibility checklist, Space flips the focused row.
     fn input_visibility(
         rows: &mut [ProjectVisibility],
@@ -2126,6 +2266,19 @@ impl ModalState {
                 row.visible = !row.visible;
                 self.limits_visibility_selected = index;
             }
+            return;
+        }
+        if field == DialogField::DecisionList {
+            // The click position is a filtered row, exactly what the
+            // cursor indexes.
+            if index < self.filtered_decision_rows().len() {
+                self.decision_selected = index;
+            }
+            return;
+        }
+        if field == DialogField::DecisionTags {
+            self.toggle_decision_tag(index);
+            self.decision_tags_selected = index;
             return;
         }
         if field == DialogField::BackendOrder {
@@ -2427,6 +2580,8 @@ impl ModalState {
                 &mut self.limits_visibility_selected,
                 key,
             ),
+            DialogField::DecisionList => self.input_decision_list(key),
+            DialogField::DecisionTags => self.input_decision_tags(key),
             DialogField::BackendOrder => self.input_backend_order(key),
             DialogField::SyncPanel => self.sync.input(key),
             DialogField::PurgeData => {
@@ -2694,6 +2849,8 @@ impl ModalState {
             | DialogField::UpdateCheckOnOpen
             | DialogField::ProjectVisibility
             | DialogField::LimitsVisibility
+            | DialogField::DecisionList
+            | DialogField::DecisionTags
             | DialogField::BackendOrder
             | DialogField::SyncPanel => &mut self.answer,
             DialogField::ProjectSort => &mut self.project_sort,
@@ -4821,6 +4978,20 @@ fn task_selector_max_height(modal: &ModalState, field: DialogField) -> u16 {
         // number instead.
         return modal.chain_options.len().saturating_add(3).clamp(4, 8) as u16;
     }
+    if field == DialogField::DecisionList {
+        // Borders + two rows per decision (title with date, summary),
+        // capped so a long list never crowds the page; the viewport
+        // scrolls within the field.
+        return modal
+            .filtered_decision_rows()
+            .len()
+            .saturating_mul(2)
+            .saturating_add(2)
+            .clamp(4, 12) as u16;
+    }
+    if field == DialogField::DecisionTags {
+        return modal.decision_tags.len().saturating_add(2).clamp(4, 8) as u16;
+    }
     let chrome = if modal.field_filter(field).is_some() {
         3
     } else {
@@ -5370,6 +5541,8 @@ fn render_selector_field(
         DialogField::EscapeToProjects => render_escape_to_projects(frame, app, modal, area),
         DialogField::ProjectVisibility => render_project_visibility(frame, app, modal, area),
         DialogField::LimitsVisibility => render_limits_visibility(frame, app, modal, area),
+        DialogField::DecisionList => render_decision_list(frame, app, modal, area),
+        DialogField::DecisionTags => render_decision_tags(frame, app, modal, area),
         DialogField::BackendOrder => render_backend_order(frame, app, modal, area),
         DialogField::UpdateCheckOnOpen => render_checkbox(
             frame,
@@ -6138,6 +6311,11 @@ fn register_task_options(
             modal.project_visibility.len(),
             modal.project_visibility_selected,
         ),
+        DialogField::DecisionList => {
+            let rows = modal.filtered_decision_rows();
+            (rows.len(), modal.decision_selected)
+        }
+        DialogField::DecisionTags => (modal.decision_tags.len(), modal.decision_tags_selected),
         DialogField::LimitsVisibility => (
             modal.limits_visibility.len(),
             modal.limits_visibility_selected,
@@ -6863,6 +7041,115 @@ fn render_project_visibility(frame: &mut Frame<'_>, app: &App, modal: &ModalStat
     );
 }
 
+/// The Decisions tab list: title and last-change date on line one (the
+/// date red once it passes the global stale threshold), the summary on
+/// line two. The hitbox position is the filtered row, matching
+/// `select_option`.
+fn render_decision_list(frame: &mut Frame<'_>, app: &App, modal: &ModalState, area: Rect) {
+    let field = DialogField::DecisionList;
+    let active = modal.active_field() == field || app.is_hovered(HitAction::ModalField(field));
+    let rows = modal.filtered_decision_rows();
+    let now = crate::core::timefmt::now();
+    let items = if rows.is_empty() {
+        let label = if modal.decisions.is_empty() {
+            "No decisions"
+        } else {
+            "No decisions match the selected tags"
+        };
+        vec![ListItem::new(label).style(Style::default().fg(app.theme.muted))]
+    } else {
+        rows.iter()
+            .enumerate()
+            .map(|(position, &index)| {
+                let decision = &modal.decisions[index];
+                let date = decision.updated_at.format("%d.%m.%Y").to_string();
+                let date_style = if modal.decision_is_stale(decision, now) {
+                    Style::default().fg(app.theme.err)
+                } else {
+                    Style::default().fg(app.theme.muted)
+                };
+                ListItem::new(vec![
+                    Line::from(vec![
+                        Span::raw(sanitize_terminal_text(&decision.title)),
+                        Span::raw("  "),
+                        Span::styled(date, date_style),
+                    ]),
+                    Line::from(Span::styled(
+                        sanitize_terminal_text(&decision.summary),
+                        Style::default().fg(app.theme.muted),
+                    )),
+                ])
+                .style(option_hover_style(
+                    app,
+                    HitAction::ModalOption {
+                        field,
+                        index: position,
+                    },
+                ))
+            })
+            .collect()
+    };
+    let focused = modal.active_field() == field;
+    let block = inside_border(
+        Block::default()
+            .title(" Decisions ")
+            .borders(Borders::ALL)
+            .border_style(Style::default().fg(select_border(app, active, false))),
+        focused,
+    );
+    render_list_in(
+        frame,
+        app,
+        items,
+        modal.decision_selected,
+        area,
+        Some(block),
+        true,
+        highlight_coloured(focused),
+    );
+}
+
+/// The Decisions tab tag filter: a ticked tag is in the filter and a
+/// decision matching any ticked tag stays visible; nothing ticked shows
+/// every decision.
+fn render_decision_tags(frame: &mut Frame<'_>, app: &App, modal: &ModalState, area: Rect) {
+    let field = DialogField::DecisionTags;
+    let active = modal.active_field() == field || app.is_hovered(HitAction::ModalField(field));
+    let items = if modal.decision_tags.is_empty() {
+        vec![ListItem::new("No tags").style(Style::default().fg(app.theme.muted))]
+    } else {
+        modal
+            .decision_tags
+            .iter()
+            .enumerate()
+            .map(|(index, row)| {
+                let mark = if row.selected { "☑" } else { "☐" };
+                ListItem::new(format!("{mark} {}", sanitize_terminal_text(&row.tag))).style(
+                    option_hover_style(app, HitAction::ModalOption { field, index }),
+                )
+            })
+            .collect()
+    };
+    let focused = modal.active_field() == field;
+    let block = inside_border(
+        Block::default()
+            .title(" Filter by tag (Space toggles) ")
+            .borders(Borders::ALL)
+            .border_style(Style::default().fg(select_border(app, active, false))),
+        focused,
+    );
+    render_list_in(
+        frame,
+        app,
+        items,
+        modal.decision_tags_selected,
+        area,
+        Some(block),
+        true,
+        highlight_coloured(focused),
+    );
+}
+
 /// The Limits tab checklist: a ticked provider is shown in the limits row.
 fn render_limits_visibility(frame: &mut Frame<'_>, app: &App, modal: &ModalState, area: Rect) {
     let field = DialogField::LimitsVisibility;
@@ -7332,6 +7619,8 @@ fn field_owns_vertical_arrows(field: DialogField) -> bool {
             | DialogField::ProjectSort
             | DialogField::ProjectVisibility
             | DialogField::LimitsVisibility
+            | DialogField::DecisionList
+            | DialogField::DecisionTags
             | DialogField::BackendOrder
             | DialogField::SyncPanel
             | DialogField::TargetStatus

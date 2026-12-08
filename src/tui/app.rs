@@ -5691,6 +5691,30 @@ impl App {
             resolve_inherited(&raw, &InheritFlags::all(true), &global, &mut Vec::new());
         let mut modal = ModalState::new(Modal::Settings);
         modal.isolation_status = Some(crate::core::vcs::availability(self.ops.work_path()));
+        // Decisions tab: the project's rules, their tags, and the stale
+        // threshold (global config, loaded below). A load failure leaves
+        // the tab empty but must not block the dialog.
+        let decisions = crate::core::decision::DecisionStore::new(self.ops.data_root())
+            .list(&crate::core::decision::DecisionFilter::all());
+        match decisions {
+            Ok(decisions) => {
+                let mut tags: Vec<String> = decisions
+                    .iter()
+                    .flat_map(|decision| decision.tags.iter().cloned())
+                    .collect();
+                tags.sort();
+                tags.dedup();
+                modal.decisions = decisions;
+                modal.decision_tags = tags
+                    .into_iter()
+                    .map(|tag| super::dialogs::DecisionTag {
+                        tag,
+                        selected: false,
+                    })
+                    .collect();
+            }
+            Err(err) => self.status = format!("Could not load decisions: {err}"),
+        }
         *modal.title = TextArea::new(vec![sanitize_terminal_text(&tui_string(
             &config.tui,
             "name",
@@ -5709,6 +5733,7 @@ impl App {
         modal.inherit = inherit;
         modal.global_view = Some(Box::new(global_view));
         modal.settings_base = Some(Box::new(config.clone()));
+        modal.decision_stale_threshold = global.decision_stale_days();
         self.fill_settings_form(&mut modal, &config);
         modal.capture_initial_values();
         self.modal = Some(modal);
@@ -10003,6 +10028,8 @@ fn selector_index(modal: &ModalState, field: DialogField) -> Option<usize> {
         | DialogField::SubagentMaxParallel
         | DialogField::ProjectVisibility
         | DialogField::LimitsVisibility
+        | DialogField::DecisionList
+        | DialogField::DecisionTags
         | DialogField::BackendOrder
         | DialogField::SyncPanel => None,
         DialogField::ProjectSort => Some(modal.project_sort_selected),

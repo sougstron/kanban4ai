@@ -181,7 +181,7 @@ The Diff tab does not count; the thread itself has to be showing that end.
   a live session cannot be queued
 - `n`: New task — always created in To Do, regardless of the focused column
 - `s`: Open Project Settings from Board or Detail. The dialog is split into
-  five **tabs** — `Common │ Designer │ Reviewer │ Executor │ Prompt` — rendered as a
+  six **tabs** — `Common │ Designer │ Reviewer │ Executor │ Decisions │ Prompt` — rendered as a
   labelled strip with a rule under it. **Left/Right switch tabs** (wrapping at
   the ends) while picking blocks, from any field; inside a block they belong
   to the block (see *Dialog block navigation*). Tab/BackTab keep

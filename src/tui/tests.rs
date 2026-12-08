@@ -1803,6 +1803,11 @@ fn settings_tabs_split_fields_and_keep_buttons_on_every_tab() {
             ][..],
             &[DialogField::Title, DialogField::ReviewerEnabled][..],
         ),
+        (
+            SettingsTab::Decisions,
+            &[DialogField::DecisionList, DialogField::DecisionTags][..],
+            &[DialogField::Title, DialogField::ReviewerEnabled][..],
+        ),
     ] {
         app.modal.as_mut().expect("settings").set_settings_tab(tab);
         let modal = app.modal.as_ref().expect("settings");
@@ -2408,8 +2413,238 @@ fn settings_tab_pages_render() {
     modal.set_settings_tab(SettingsTab::Executor);
     insta::assert_snapshot!("settings_tab_executor", render_at(&mut app, 80, 24));
     let modal = app.modal.as_mut().unwrap();
+    modal.set_settings_tab(SettingsTab::Decisions);
+    insta::assert_snapshot!("settings_tab_decisions", render_at(&mut app, 80, 24));
+    let modal = app.modal.as_mut().unwrap();
     modal.set_settings_tab(SettingsTab::Instructions);
     insta::assert_snapshot!("settings_tab_instructions", render_at(&mut app, 80, 24));
+}
+
+/// A settings app whose project carries two tagged decision rules:
+/// D-1 "Rust everywhere" (lang, arch) and D-2 "Postgres queue" (storage).
+fn decisions_settings_app() -> (tempfile::TempDir, App) {
+    let (dir, app) = settings_app();
+    let store = crate::core::decision::DecisionStore::new(dir.path());
+    for (title, summary, tags) in [
+        (
+            "Rust everywhere",
+            "Core tooling stays Rust",
+            vec!["lang", "arch"],
+        ),
+        (
+            "Postgres queue",
+            "Queue rows live in Postgres",
+            vec!["storage"],
+        ),
+    ] {
+        store
+            .create(crate::core::decision::NewDecision {
+                title: title.into(),
+                summary: summary.into(),
+                body: "body".into(),
+                reason: "because".into(),
+                status: crate::core::decision::DecisionStatus::Active,
+                tags: tags.into_iter().map(Into::into).collect(),
+            })
+            .expect("create decision");
+    }
+    (dir, app)
+}
+
+fn open_decisions_tab(app: &mut App) {
+    app.handle_key(key(KeyCode::Char('s')))
+        .expect("open settings");
+    assert_eq!(app.modal.as_ref().unwrap().modal, Modal::Settings);
+    app.modal
+        .as_mut()
+        .unwrap()
+        .set_settings_tab(SettingsTab::Decisions);
+}
+
+#[test]
+fn settings_decisions_tab_lists_rows_and_filters_by_any_tag() {
+    let (_dir, mut app) = decisions_settings_app();
+    open_decisions_tab(&mut app);
+
+    // Every decision shows: title with date on line one, summary below.
+    let rendered = render_at(&mut app, 100, 40);
+    assert!(rendered.contains("Rust everywhere"));
+    assert!(rendered.contains("Core tooling stays Rust"));
+    assert!(rendered.contains("Postgres queue"));
+    assert!(rendered.contains("Filter by tag"));
+    assert!(rendered.contains("☐ lang"));
+
+    // Enter steps into the list and the arrows walk its rows.
+    let modal = app.modal.as_mut().unwrap();
+    modal.focus_field(DialogField::DecisionList);
+    assert!(modal.enter_block());
+    app.handle_key(key(KeyCode::Down)).unwrap();
+    app.handle_key(key(KeyCode::Down)).unwrap();
+    let modal = app.modal.as_ref().unwrap();
+    assert_eq!(modal.decision_selected, 1);
+    assert_eq!(
+        modal
+            .selected_decision()
+            .map(|decision| decision.title.as_str()),
+        Some("Postgres queue")
+    );
+
+    // The tag checklist filters on any selected tag.
+    let modal = app.modal.as_mut().unwrap();
+    modal.focus_field(DialogField::DecisionTags);
+    assert!(modal.enter_block());
+    app.handle_key(key(KeyCode::Down)).unwrap(); // lang
+    app.handle_key(key(KeyCode::Char(' '))).unwrap();
+    let rendered = render_at(&mut app, 100, 40);
+    assert!(rendered.contains("Rust everywhere"));
+    assert!(!rendered.contains("Postgres queue"));
+    let modal = app.modal.as_ref().unwrap();
+    assert_eq!(
+        modal
+            .selected_decision()
+            .map(|decision| decision.title.as_str()),
+        Some("Rust everywhere"),
+        "filtering keeps the selected decision visible"
+    );
+
+    app.handle_key(key(KeyCode::Down)).unwrap(); // storage
+    app.handle_key(key(KeyCode::Char(' '))).unwrap();
+    let rendered = render_at(&mut app, 100, 40);
+    assert!(rendered.contains("Rust everywhere"));
+    assert!(
+        rendered.contains("Postgres queue"),
+        "match any selected tag"
+    );
+
+    app.handle_key(key(KeyCode::Up)).unwrap(); // lang
+    app.handle_key(key(KeyCode::Char(' '))).unwrap();
+    let rendered = render_at(&mut app, 100, 40);
+    assert!(!rendered.contains("Rust everywhere"));
+    assert!(rendered.contains("Postgres queue"));
+    let modal = app.modal.as_ref().unwrap();
+    assert_eq!(
+        modal
+            .selected_decision()
+            .map(|decision| decision.title.as_str()),
+        Some("Postgres queue"),
+        "a filtered-out selection falls back to the clamped slot"
+    );
+
+    app.handle_key(key(KeyCode::Down)).unwrap(); // storage
+    app.handle_key(key(KeyCode::Char(' '))).unwrap();
+    let rendered = render_at(&mut app, 100, 40);
+    assert!(rendered.contains("Rust everywhere"));
+    assert!(rendered.contains("Postgres queue"), "no tag shows all");
+}
+
+#[test]
+fn settings_decisions_tab_resets_filter_when_settings_reopen() {
+    let (_dir, mut app) = decisions_settings_app();
+    open_decisions_tab(&mut app);
+    let modal = app.modal.as_mut().unwrap();
+    modal.focus_field(DialogField::DecisionTags);
+    assert!(modal.enter_block());
+    app.handle_key(key(KeyCode::Down)).unwrap(); // lang
+    app.handle_key(key(KeyCode::Char(' '))).unwrap();
+    assert!(!render_at(&mut app, 100, 40).contains("Postgres queue"));
+
+    // Esc leaves the block, Esc closes the dialog; a browse filter is not
+    // a dirty edit, so the close needs no confirmation.
+    app.handle_key(key(KeyCode::Esc)).unwrap();
+    app.handle_key(key(KeyCode::Esc)).unwrap();
+    assert!(app.modal.is_none());
+
+    open_decisions_tab(&mut app);
+    let modal = app.modal.as_ref().unwrap();
+    assert!(modal.decision_tags.iter().all(|row| !row.selected));
+    assert_eq!(modal.decision_selected, 0);
+    assert!(render_at(&mut app, 100, 40).contains("Postgres queue"));
+}
+
+#[test]
+fn settings_decisions_tab_dates_turn_red_past_the_global_threshold() {
+    let (_dir, mut app) = decisions_settings_app();
+    let store = crate::core::decision::DecisionStore::new(_dir.path());
+    let fresh_date = store
+        .get(&crate::core::decision::format_id(2))
+        .unwrap()
+        .unwrap()
+        .updated_at
+        .format("%d.%m.%Y")
+        .to_string();
+    {
+        // Age D-1 well past the threshold, written straight to the file
+        // because `save` would stamp it fresh again.
+        let mut decision = store
+            .get(&crate::core::decision::format_id(1))
+            .unwrap()
+            .unwrap();
+        decision.updated_at = crate::core::timefmt::now() - chrono::Duration::days(100);
+        let old_date = decision.updated_at.format("%d.%m.%Y").to_string();
+        std::fs::write(
+            store.dir().join(format!("{}.md", decision.id)),
+            crate::core::decision::render(&decision).unwrap(),
+        )
+        .unwrap();
+        store.rebuild().unwrap();
+
+        open_decisions_tab(&mut app);
+        // The global threshold (default 60) is captured at open; 0 disables.
+        let modal = app.modal.as_ref().unwrap();
+        assert_eq!(
+            modal.decision_stale_threshold,
+            crate::core::global::DEFAULT_DECISION_STALE_DAYS
+        );
+        assert!(modal.decision_is_stale(&modal.decisions[0], crate::core::timefmt::now()));
+
+        let rendered = render_at(&mut app, 100, 40);
+        let row = rendered
+            .lines()
+            .enumerate()
+            .find(|(_, line)| line.contains("Rust everywhere"))
+            .expect("stale decision row on screen");
+        let y = row.0 as u16;
+        let x = row.1.find(&old_date).expect("stale date on the title line") as u16;
+        assert_eq!(style_at(&mut app, 100, 40, x, y).fg, Some(app.theme.err));
+
+        let row = rendered
+            .lines()
+            .enumerate()
+            .find(|(_, line)| line.contains("Postgres queue"))
+            .expect("fresh decision row on screen");
+        let y = row.0 as u16;
+        let x = row
+            .1
+            .find(&fresh_date)
+            .expect("fresh date on the title line") as u16;
+        assert_eq!(style_at(&mut app, 100, 40, x, y).fg, Some(app.theme.muted));
+    }
+}
+
+#[test]
+fn settings_decisions_tab_keeps_tab_strip_behavior() {
+    let (_dir, mut app) = decisions_settings_app();
+    open_decisions_tab(&mut app);
+    assert_eq!(
+        app.modal.as_ref().unwrap().settings_tab,
+        SettingsTab::Decisions
+    );
+    // Left/Right still walk the strip from the Decisions tab.
+    app.handle_key(key(KeyCode::Right)).unwrap();
+    assert_eq!(
+        app.modal.as_ref().unwrap().settings_tab,
+        SettingsTab::Instructions
+    );
+    app.handle_key(key(KeyCode::Left)).unwrap();
+    assert_eq!(
+        app.modal.as_ref().unwrap().settings_tab,
+        SettingsTab::Decisions
+    );
+    app.handle_key(key(KeyCode::Left)).unwrap();
+    assert_eq!(
+        app.modal.as_ref().unwrap().settings_tab,
+        SettingsTab::Executor
+    );
 }
 
 /// The Prompt tab edits `instructions:` in the project config: Enter breaks
