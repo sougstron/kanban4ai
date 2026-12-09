@@ -1195,10 +1195,11 @@ pub struct ModalState {
     pub project_visibility: Vec<ProjectVisibility>,
     pub project_visibility_selected: usize,
     /// Project Settings → Decisions: every decision loaded at open in
-    /// numeric-id order; the visible rows are [`ModalState::filtered_decision_rows`].
+    /// numeric-id order; the visible rules are [`ModalState::filtered_decision_rows`].
+    /// The list always draws a leading "New decision" row in front of them.
     pub decisions: Vec<Decision>,
-    /// Cursor into the filtered decision rows, clamped on every filter
-    /// change so the highlight stays on screen.
+    /// Cursor into the visual Decisions list: `0` is "New decision", and
+    /// `1..` indexes [`ModalState::filtered_decision_rows`].
     pub decision_selected: usize,
     /// The tag checklist of the Decisions tab, one row per known tag.
     pub decision_tags: Vec<DecisionTag>,
@@ -1963,8 +1964,9 @@ impl ModalState {
         self.filter_error = None;
     }
 
-    /// Open the selected decision record in the editor popup. No-op while
-    /// any popup is open or the filtered list has no selection.
+    /// Open the selected decision record in the editor popup. The leading
+    /// "New decision" row is not a record; callers open a blank editor for
+    /// it. No-op while any popup is open.
     pub(crate) fn open_decision_editor(&mut self) {
         if self.sub_popup.is_some() {
             return;
@@ -2350,9 +2352,10 @@ impl ModalState {
         }
     }
 
-    /// Decisions tab rows passing the tag filter, as indices into
+    /// Decisions tab rules passing the tag filter, as indices into
     /// `decisions`: a decision matching any selected tag stays visible,
-    /// and with no tag selected every decision does.
+    /// and with no tag selected every decision does. The leading
+    /// "New decision" row is not included; it is always visual index 0.
     pub fn filtered_decision_rows(&self) -> Vec<usize> {
         let filter = DecisionFilter::all().with_tags(
             self.decision_tags
@@ -2367,12 +2370,44 @@ impl ModalState {
             .collect()
     }
 
-    /// The decision under the list cursor — the access point the Decisions
-    /// editor popup (a later step) will open on Enter.
+    /// Visual rows: the leading "New decision" action, then every rule that
+    /// passes the tag filter. The action row is always present.
+    pub fn decision_list_len(&self) -> usize {
+        self.filtered_decision_rows().len() + 1
+    }
+
+    /// The cursor sits on the leading "New decision" row.
+    pub fn decision_new_selected(&self) -> bool {
+        self.decision_selected == 0
+    }
+
+    /// Point the cursor at a visible rule. The visual index is the filtered
+    /// position plus the leading action row. A rule hidden by the tag filter
+    /// keeps the clamped slot instead.
+    pub fn select_visible_decision(&mut self, id: &str) {
+        let rows = self.filtered_decision_rows();
+        self.decision_selected = rows
+            .iter()
+            .position(|&index| self.decisions[index].id == id)
+            .map(|position| position + 1)
+            .unwrap_or_else(|| self.decision_selected.min(rows.len()));
+    }
+
+    /// Keep the cursor on a visual row after a delete or a reload.
+    pub fn clamp_decision_selected(&mut self) {
+        let last = self.decision_list_len().saturating_sub(1);
+        self.decision_selected = self.decision_selected.min(last);
+    }
+
+    /// The rule under the list cursor, or `None` on the leading
+    /// "New decision" row (and when the filter matches nothing).
     pub fn selected_decision(&self) -> Option<&Decision> {
         let rows = self.filtered_decision_rows();
-        rows.get(self.decision_selected.min(rows.len().saturating_sub(1)))
-            .map(|&index| &self.decisions[index])
+        let visual = self.decision_selected.min(rows.len());
+        if visual == 0 {
+            return None;
+        }
+        rows.get(visual - 1).map(|&index| &self.decisions[index])
     }
 
     /// `true` when the decision's last change is at least the global
@@ -2391,7 +2426,7 @@ impl ModalState {
 
     /// Flip one tag of the Decisions filter and keep the visible list
     /// selection: the same decision while it survives the filter, else the
-    /// clamped slot.
+    /// clamped visual slot. The leading "New decision" row always stays.
     fn toggle_decision_tag(&mut self, tag_index: usize) {
         let keep = self.selected_decision().map(|decision| decision.id.clone());
         let slot = self.decision_selected;
@@ -2403,15 +2438,17 @@ impl ModalState {
             .and_then(|id| {
                 rows.iter()
                     .position(|&index| self.decisions[index].id == id)
+                    .map(|position| position + 1)
             })
-            .unwrap_or(slot.min(rows.len().saturating_sub(1)));
+            .unwrap_or(slot.min(rows.len()));
     }
 
-    /// Up/Down walk the decision list, Home/End jump. The field owns the
-    /// vertical arrows (see `field_owns_vertical_arrows`).
+    /// Up/Down walk the visual list (the leading "New decision" row, then
+    /// the filtered rules), Home/End jump. The field owns the vertical
+    /// arrows (see `field_owns_vertical_arrows`).
     fn input_decision_list(&mut self, key: ratatui::crossterm::event::KeyEvent) {
         use ratatui::crossterm::event::KeyCode;
-        let len = self.filtered_decision_rows().len();
+        let len = self.decision_list_len();
         if len == 0 {
             return;
         }
@@ -2562,9 +2599,9 @@ impl ModalState {
             return;
         }
         if field == DialogField::DecisionList {
-            // The click position is a filtered row, exactly what the
-            // cursor indexes.
-            if index < self.filtered_decision_rows().len() {
+            // The click position is a visual row: 0 is "New decision", and
+            // the rest are filtered rules.
+            if index < self.decision_list_len() {
                 self.decision_selected = index;
             }
             return;
@@ -5457,15 +5494,11 @@ fn task_selector_max_height(modal: &ModalState, field: DialogField) -> u16 {
         return modal.chain_options.len().saturating_add(3).clamp(4, 8) as u16;
     }
     if field == DialogField::DecisionList {
-        // Borders + two rows per decision (title with date, summary),
+        // Borders + the one-line "New decision" row + two lines per rule,
         // capped so a long list never crowds the page; the viewport
         // scrolls within the field.
-        return modal
-            .filtered_decision_rows()
-            .len()
-            .saturating_mul(2)
-            .saturating_add(2)
-            .clamp(4, 12) as u16;
+        let lines = 1 + modal.filtered_decision_rows().len().saturating_mul(2);
+        return lines.saturating_add(2).clamp(4, 12) as u16;
     }
     if field == DialogField::DecisionTags {
         return modal.decision_tags.len().saturating_add(2).clamp(4, 8) as u16;
@@ -6797,10 +6830,7 @@ fn register_task_options(
             modal.project_visibility.len(),
             modal.project_visibility_selected,
         ),
-        DialogField::DecisionList => {
-            let rows = modal.filtered_decision_rows();
-            (rows.len(), modal.decision_selected)
-        }
+        DialogField::DecisionList => (modal.decision_list_len(), modal.decision_selected),
         DialogField::DecisionTags => (modal.decision_tags.len(), modal.decision_tags_selected),
         DialogField::LimitsVisibility => (
             modal.limits_visibility.len(),
@@ -6887,6 +6917,10 @@ fn register_task_options(
         ),
         _ => (0, 0),
     };
+    if field == DialogField::DecisionList {
+        register_decision_rows(hitboxes, area, modal);
+        return;
+    }
     if modal.field_filter(field).is_some() {
         register_filtered_options(
             hitboxes,
@@ -7189,15 +7223,15 @@ fn render_list_in(
     let selected = selected.min(items.len().saturating_sub(1));
     state.select(highlight.then_some(selected));
     let chrome = if block.is_some() { 2 } else { 0 };
-    // Rows may span several lines (the Decisions list renders two per
-    // decision); count the viewport in rows, the way the row hitboxes in
-    // `register_options` do, so a scrolled list stays click-aligned.
-    let row_height = items.first().map_or(1, ListItem::height);
-    *state.offset_mut() = list_viewport_start(
+    // First drawn row. Mixed-height rows (the Decisions list) cannot reuse
+    // the first row's height, so this is the same window the hitboxes use.
+    let heights: Vec<usize> = items.iter().map(ListItem::height).collect();
+    let (start, _) = list_window(
+        &heights,
         selected,
-        items.len(),
-        (area.height.saturating_sub(chrome) as usize) / row_height,
+        area.height.saturating_sub(chrome) as usize,
     );
+    *state.offset_mut() = start;
     let highlight_style = if coloured {
         Style::default()
             .fg(app.theme.focus)
@@ -7478,6 +7512,84 @@ fn register_field(hitboxes: &mut Vec<Hitbox>, area: Rect, field: DialogField) {
     });
 }
 
+/// Terminal lines one Decisions-list visual row occupies. Index 0 is the
+/// leading "New decision" action; every rule is two lines.
+fn decision_visual_row_height(index: usize) -> usize {
+    if index == 0 { 1 } else { 2 }
+}
+
+/// First visible index and exclusive end for a top-to-bottom list, matching
+/// ratatui `List` with scroll padding 0: start at the top and scroll just
+/// far enough to show `selected`. An item that does not fully fit is omitted.
+fn list_window(heights: &[usize], selected: usize, max_height: usize) -> (usize, usize) {
+    if heights.is_empty() || max_height == 0 {
+        return (0, 0);
+    }
+    let selected = selected.min(heights.len() - 1);
+    let mut first = 0;
+    let mut last = 0;
+    let mut height = 0;
+    for &item in heights {
+        if height + item > max_height {
+            break;
+        }
+        height += item;
+        last += 1;
+    }
+    let mut guard = heights.len().saturating_add(1);
+    while selected >= last && last < heights.len() && guard > 0 {
+        guard -= 1;
+        height += heights[last];
+        last += 1;
+        while height > max_height && first + 1 < last {
+            height = height.saturating_sub(heights[first]);
+            first += 1;
+        }
+        if heights[last - 1] > max_height {
+            return (last - 1, last);
+        }
+    }
+    while selected < first {
+        first -= 1;
+        height += heights[first];
+        while height > max_height && last > first + 1 {
+            last -= 1;
+            height = height.saturating_sub(heights[last]);
+        }
+    }
+    (first, last)
+}
+
+/// Hitboxes for the Decisions list. The leading row is one line and each
+/// rule is two, so a uniform row step would land clicks on the wrong rule.
+fn register_decision_rows(hitboxes: &mut Vec<Hitbox>, area: Rect, modal: &ModalState) {
+    let count = modal.decision_list_len();
+    let heights: Vec<usize> = (0..count).map(decision_visual_row_height).collect();
+    let max_height = area.height.saturating_sub(2) as usize;
+    let selected = modal.decision_selected.min(count.saturating_sub(1));
+    let (start, end) = list_window(&heights, selected, max_height);
+    let mut y = area.y.saturating_add(1);
+    for (index, &row_height) in heights.iter().enumerate().take(end).skip(start) {
+        let height = row_height as u16;
+        hitboxes.insert(
+            0,
+            Hitbox {
+                area: Rect {
+                    x: area.x.saturating_add(1),
+                    y,
+                    width: area.width.saturating_sub(2),
+                    height,
+                },
+                action: HitAction::ModalOption {
+                    field: DialogField::DecisionList,
+                    index,
+                },
+            },
+        );
+        y = y.saturating_add(height);
+    }
+}
+
 fn register_options(
     hitboxes: &mut Vec<Hitbox>,
     area: Rect,
@@ -7506,16 +7618,11 @@ fn register_options(
     }
 }
 
-/// Terminal lines one option-list row occupies. The Decisions list renders
-/// two lines per decision (title with date, then summary — see
-/// `render_decision_list`); every other option list renders one. The row
-/// hitboxes must span the full row and step by it, so a click on either
-/// line of a decision selects that decision.
-fn option_row_height(field: DialogField) -> usize {
-    match field {
-        DialogField::DecisionList => 2,
-        _ => 1,
-    }
+/// Terminal lines one option-list row occupies. The Decisions list is not
+/// registered here (`register_decision_rows`): its leading row is one line
+/// and each rule is two. Every selector this function serves is one line.
+fn option_row_height(_field: DialogField) -> usize {
+    1
 }
 
 fn list_viewport_start(selected: usize, count: usize, visible: usize) -> usize {
@@ -7659,61 +7766,60 @@ fn render_project_visibility(frame: &mut Frame<'_>, app: &App, modal: &ModalStat
     );
 }
 
-/// The Decisions tab list, two lines per rule with a fixed start so a long
-/// title or summary can only push its own end off: the last-change date
-/// leads line one (red once it passes the global stale threshold, whatever
-/// the status) and the status leads line two before the summary. The hitbox
-/// position is the filtered row, matching `select_option`.
+/// The Decisions tab list. The first row is always "New decision" (one
+/// line, Enter or click opens a blank record). Each rule is two lines with
+/// a fixed start so a long title or summary can only push its own end off:
+/// the last-change date leads line one (red once it passes the global stale
+/// threshold, whatever the status) and the status leads line two before the
+/// summary. Hitbox positions are visual rows, matching `select_option`.
 fn render_decision_list(frame: &mut Frame<'_>, app: &App, modal: &ModalState, area: Rect) {
     let field = DialogField::DecisionList;
     let active = modal.active_field() == field || app.is_hovered(HitAction::ModalField(field));
     let rows = modal.filtered_decision_rows();
     let now = crate::core::timefmt::now();
     let muted = Style::default().fg(app.theme.muted);
-    let items = if rows.is_empty() {
-        let label = if modal.decisions.is_empty() {
-            "No decisions"
+    let mut items = Vec::with_capacity(rows.len() + 1);
+    items.push(ListItem::new("New decision").style(option_hover_style(
+        app,
+        HitAction::ModalOption { field, index: 0 },
+    )));
+    items.extend(rows.iter().enumerate().map(|(position, &index)| {
+        let decision = &modal.decisions[index];
+        let date = decision.updated_at.format("%d.%m.%Y").to_string();
+        let date_style = if modal.decision_is_stale(decision, now) {
+            Style::default().fg(app.theme.err)
         } else {
-            "No decisions match the selected tags"
+            muted
         };
-        vec![ListItem::new(label).style(muted)]
-    } else {
-        rows.iter()
-            .enumerate()
-            .map(|(position, &index)| {
-                let decision = &modal.decisions[index];
-                let date = decision.updated_at.format("%d.%m.%Y").to_string();
-                let date_style = if modal.decision_is_stale(decision, now) {
-                    Style::default().fg(app.theme.err)
-                } else {
-                    muted
-                };
-                ListItem::new(vec![
-                    Line::from(vec![
-                        Span::styled(date, date_style),
-                        Span::raw("  "),
-                        Span::raw(sanitize_terminal_text(&decision.title)),
-                    ]),
-                    Line::from(vec![
-                        Span::styled(decision.status.to_string(), muted),
-                        Span::raw("  "),
-                        Span::styled(sanitize_terminal_text(&decision.summary), muted),
-                    ]),
-                ])
-                .style(option_hover_style(
-                    app,
-                    HitAction::ModalOption {
-                        field,
-                        index: position,
-                    },
-                ))
-            })
-            .collect()
-    };
+        ListItem::new(vec![
+            Line::from(vec![
+                Span::styled(date, date_style),
+                Span::raw("  "),
+                Span::raw(sanitize_terminal_text(&decision.title)),
+            ]),
+            Line::from(vec![
+                Span::styled(decision.status.to_string(), muted),
+                Span::raw("  "),
+                Span::styled(sanitize_terminal_text(&decision.summary), muted),
+            ]),
+        ])
+        .style(option_hover_style(
+            app,
+            HitAction::ModalOption {
+                field,
+                index: position + 1,
+            },
+        ))
+    }));
     let focused = modal.active_field() == field;
+    let title = if !modal.decisions.is_empty() && rows.is_empty() {
+        " Decisions · no tag match "
+    } else {
+        " Decisions "
+    };
     let block = inside_border(
         Block::default()
-            .title(" Decisions ")
+            .title(title)
             .borders(Borders::ALL)
             .border_style(Style::default().fg(select_border(app, active, false))),
         focused,
