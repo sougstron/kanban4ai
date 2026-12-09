@@ -1,3 +1,12 @@
+# kanban4ai 0.9.1
+
+Notes are from the reviewed diff since 0.9.0. There were no `.changes/` logs.
+
+- **The Decisions list starts with `New decision`.** Project Settings → Decisions always shows `New decision` as its first row. Enter or a click on it opens a blank record, including when the tag filter hides every rule; `n` from the list still creates one too. The placeholders `No decisions` and `No decisions match the selected tags` are gone: with rules loaded and nothing matching the filter, the list title reads `Decisions · no tag match`.
+- **Clicks follow the drawn rows.** The leading row is one line and every rule under it stays two (date then title, status then summary). Mouse hitboxes and the scroll offset are now computed from each row's own height instead of one uniform step, so a click in a scrolled list selects the rule it landed on.
+
+No task-file, `config.yaml`, sync-journal, or protocol changes.
+
 # kanban4ai 0.9.0
 
 Notes are from the reviewed diff since 0.8.37. There were no `.changes/` logs.
