@@ -310,7 +310,11 @@ fn index(journal: &Journal) -> Result<BTreeMap<String, Entry>> {
         }
         let (path, entry): (String, Option<Entry>) =
             serde_json::from_str(&line).map_err(|e| invalid(&e.to_string()))?;
-        transport::allowed_path(&path)?;
+        // This local cache can outlive a change to the replication allowlist.
+        // Discard stale paths before reconciliation can resolve them on disk.
+        if path.starts_with("sync/") || transport::allowed_path(&path).is_err() {
+            continue;
+        }
         if let Some(entry) = entry {
             entries.insert(path, entry);
         } else {

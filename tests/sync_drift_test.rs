@@ -42,6 +42,23 @@ fn git(path: &Path, args: &[&str]) {
 }
 
 #[test]
+fn stale_local_drift_path_does_not_block_task_saves() {
+    use std::io::Write;
+    let root = tempfile::tempdir().unwrap();
+    let board = board(root.path());
+    fs::OpenOptions::new()
+        .append(true)
+        .open(root.path().join("sync/drift.jsonl"))
+        .unwrap()
+        .write_all(b"[\"projects/demo/.kanban/context/local.md\",null]\n")
+        .unwrap();
+    let path = board.join(".kanban/tasks/todo/TASK-001.md");
+    atomic_write_text(&path, &task("first")).unwrap();
+    atomic_write_text(&path, &task("edited")).unwrap();
+    assert_eq!(fs::read_to_string(path).unwrap(), task("edited"));
+}
+
+#[test]
 fn external_edits_checkout_create_delete_and_repeat_replicate() {
     let a = tempfile::tempdir().unwrap();
     let b = tempfile::tempdir().unwrap();
