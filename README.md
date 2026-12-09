@@ -201,7 +201,7 @@ archived tasks, `l` to view running sessions, `P` to open the projects list,
 fresh ID. `Ctrl+C` twice within 3 seconds still quits when no task is selected.
 Press `s` on the board or task
 detail to open Project Settings, where you can edit the project name, default
-agent settings through a nested backend/model/effort/persona popup, theme, and task sorting
+agent settings through a nested backend/model/effort popup, theme, and task sorting
 (task number or modification date, oldest or newest first); the Board
 status-bar hint is clickable when
 it fits. `Ctrl+T` remains the quick theme toggle. All action keys work from

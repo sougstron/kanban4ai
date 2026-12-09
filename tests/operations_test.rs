@@ -3987,7 +3987,7 @@ fn create_and_update_snapshot_default_launch_settings() {
     assert_eq!(task.agent_backend.as_deref(), Some("opencode"));
     assert_eq!(task.ai_model.as_deref(), Some("openai/gpt-5.5"));
     assert_eq!(task.ai_effort, None);
-    assert_eq!(task.agent_name, None);
+    assert_eq!(task.agent_name.as_deref(), Some("sisyphus"));
 
     let pinned = ops
         .create_task(NewTask {
@@ -4032,6 +4032,7 @@ fn default_snapshot_uses_the_selected_backend_config() {
         .unwrap();
     assert_eq!(task.agent_backend.as_deref(), Some("claude"));
     assert_eq!(task.ai_model.as_deref(), Some("sonnet"));
+    assert_eq!(task.agent_name, None);
 }
 
 #[test]

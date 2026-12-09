@@ -119,6 +119,14 @@ fn default_opencode_agent_options_exclude_obsolete_hephaestus() {
         .collect::<Vec<_>>();
 
     assert_eq!(options, ["sisyphus", "prometheus", "atlas"]);
+    assert_eq!(
+        board
+            .agents
+            .get("opencode")
+            .and_then(|value| value.get("agent"))
+            .and_then(|value| value.as_str()),
+        Some("sisyphus")
+    );
 }
 
 #[test]
