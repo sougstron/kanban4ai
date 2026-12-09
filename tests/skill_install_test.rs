@@ -33,6 +33,14 @@ fn installs_thin_skill_in_selected_locations() {
                     content
                         .contains("guide agent` for executor, designer, promptmaxer, or reviewer")
                 );
+                assert!(content.contains("decision index"));
+                assert!(content.contains("decision list --all --tag"));
+                assert!(content.contains("decision show <D-ID>"));
+                assert!(content.contains("decision create <TITLE>"));
+                assert!(content.contains("decision edit <D-ID>"));
+                assert!(content.contains("decision delete <D-ID>"));
+                assert!(content.contains("decision tag <TAG>"));
+                assert!(content.contains("stale active rule"));
                 for topic in ["subagent", "orchestrator", "planner", "controls"] {
                     assert!(content.contains(&format!("guide {topic}")));
                 }

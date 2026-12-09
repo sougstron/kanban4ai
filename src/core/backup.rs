@@ -39,6 +39,7 @@ const BOARD_DIRS: &[&str] = &[
     "assets/images",
     "context",
     "stats",
+    "decisions",
 ];
 const SYNC_FILES: &[&str] = &[
     "FORMAT",
@@ -1717,6 +1718,7 @@ fn core_items(store: &Path, boards: &[Board]) -> Result<Vec<Item>> {
             ("instructions", "instructions"),
             ("context", "context"),
             ("stats", "stats"),
+            ("decisions", "decisions"),
         ] {
             walk_files(
                 &kanban.join(dir),
@@ -2648,6 +2650,63 @@ mod tests {
                 &task.id
             ),
             task_bytes(&fix.data_root, &task.id)
+        );
+    }
+
+    #[test]
+    fn create_restore_board_round_trips_decisions() {
+        use crate::core::decision::{DecisionFilter, DecisionStatus, DecisionStore, NewDecision};
+
+        let fix = fix();
+        let decisions = DecisionStore::new(&fix.data_root);
+        let mut new = NewDecision::titled("Ship atomic writes");
+        new.tags = vec!["release".to_owned()];
+        let active = decisions.create(new).unwrap();
+        let mut old = decisions.create(NewDecision::titled("Old rule")).unwrap();
+        old.status = DecisionStatus::Superseded;
+        decisions.save(&old).unwrap();
+        decisions
+            .set_tag_purpose("release", "Rules about shipping")
+            .unwrap();
+
+        let created = create(&fix.store, &request(&fix.dir, true)).unwrap();
+        let manifest = verify(&created.core.path).unwrap();
+        for name in ["D-001.md", "D-002.md", "tags.yaml", "INDEX.md"] {
+            assert!(
+                manifest
+                    .files
+                    .iter()
+                    .any(|file| file.path.ends_with(&format!(".kanban/decisions/{name}"))),
+                "decisions/{name} missing from the archive"
+            );
+        }
+
+        fs::remove_dir_all(fix.data_root.join(".kanban/decisions")).unwrap();
+        restore(
+            &fix.store,
+            &restore_of(&fix, &created.core.path, RestoreMode::Board, false, false),
+        )
+        .unwrap();
+
+        let decisions = DecisionStore::new(&fix.data_root);
+        let listed = decisions.list(&DecisionFilter::default()).unwrap();
+        assert_eq!(listed.len(), 2, "both decisions survive the restore");
+        let restored = decisions.get("D-001").unwrap().unwrap();
+        assert_eq!(restored.id, active.id);
+        assert_eq!(restored.title, "Ship atomic writes");
+        assert_eq!(restored.status, DecisionStatus::Active);
+        assert_eq!(restored.tags, vec!["release".to_owned()]);
+        let restored_old = decisions.get("D-002").unwrap().unwrap();
+        assert_eq!(restored_old.status, DecisionStatus::Superseded);
+        assert_eq!(
+            decisions.tags().unwrap().get("release").map(String::as_str),
+            Some("Rules about shipping")
+        );
+        let index = fs::read_to_string(fix.data_root.join(".kanban/decisions/INDEX.md")).unwrap();
+        assert!(
+            index.contains("release — Rules about shipping")
+                && index.contains("- D-002 — Old rule\n"),
+            "{index}"
         );
     }
 

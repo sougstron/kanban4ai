@@ -159,6 +159,10 @@ pub(super) struct Uids {
     pub task_uids: BTreeMap<String, String>,
     #[serde(default)]
     pub task_aliases: BTreeMap<String, String>,
+    #[serde(default)]
+    pub decision_uids: BTreeMap<String, String>,
+    #[serde(default)]
+    pub decision_aliases: BTreeMap<String, String>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -194,6 +198,10 @@ pub(super) struct UidsDelta {
     pub task: MapDelta,
     #[serde(default)]
     pub alias: MapDelta,
+    #[serde(default)]
+    pub decision: MapDelta,
+    #[serde(default)]
+    pub decision_alias: MapDelta,
 }
 
 impl UidsDelta {
@@ -202,6 +210,8 @@ impl UidsDelta {
             && self.message.is_empty()
             && self.task.is_empty()
             && self.alias.is_empty()
+            && self.decision.is_empty()
+            && self.decision_alias.is_empty()
     }
 
     pub(super) fn apply(&self, uids: &mut Uids) {
@@ -209,6 +219,8 @@ impl UidsDelta {
         self.message.apply(&mut uids.message_uids);
         self.task.apply(&mut uids.task_uids);
         self.alias.apply(&mut uids.task_aliases);
+        self.decision.apply(&mut uids.decision_uids);
+        self.decision_alias.apply(&mut uids.decision_aliases);
     }
 }
 
@@ -252,6 +264,8 @@ pub(super) fn uids_of(state: &JournalState) -> Uids {
         message_uids: state.message_uids.clone(),
         task_uids: state.task_uids.clone(),
         task_aliases: state.task_aliases.clone(),
+        decision_uids: state.decision_uids.clone(),
+        decision_aliases: state.decision_aliases.clone(),
     }
 }
 
@@ -261,6 +275,8 @@ pub(super) fn uids_delta(before: &Uids, after: &JournalState) -> UidsDelta {
         message: delta(&before.message_uids, &after.message_uids),
         task: delta(&before.task_uids, &after.task_uids),
         alias: delta(&before.task_aliases, &after.task_aliases),
+        decision: delta(&before.decision_uids, &after.decision_uids),
+        decision_alias: delta(&before.decision_aliases, &after.decision_aliases),
     }
 }
 
@@ -270,6 +286,8 @@ pub(super) fn same_uids(uids: &Uids, state: &JournalState) -> bool {
         && uids.message_uids == state.message_uids
         && uids.task_uids == state.task_uids
         && uids.task_aliases == state.task_aliases
+        && uids.decision_uids == state.decision_uids
+        && uids.decision_aliases == state.decision_aliases
 }
 
 /// `Uids` borrowed from a state, so saving them does not clone the tables.
@@ -279,6 +297,8 @@ struct UidsRef<'a> {
     message_uids: &'a BTreeMap<String, String>,
     task_uids: &'a BTreeMap<String, String>,
     task_aliases: &'a BTreeMap<String, String>,
+    decision_uids: &'a BTreeMap<String, String>,
+    decision_aliases: &'a BTreeMap<String, String>,
 }
 
 fn apply_uids(state: &mut JournalState, uids: Uids) {
@@ -286,6 +306,8 @@ fn apply_uids(state: &mut JournalState, uids: Uids) {
     state.message_uids = uids.message_uids;
     state.task_uids = uids.task_uids;
     state.task_aliases = uids.task_aliases;
+    state.decision_uids = uids.decision_uids;
+    state.decision_aliases = uids.decision_aliases;
 }
 
 pub(super) fn real_entity(op: &Operation) -> &str {
@@ -343,6 +365,16 @@ pub(crate) fn apply_meta(state: &mut JournalState, op: &Operation) {
     if op.entity == "task"
         && let Some(id) = op.set.get("id").and_then(Value::as_str)
         && super::ids::number(id).is_some()
+        && life.claim.as_ref().is_none_or(|c| op.hlc < c.hlc)
+    {
+        life.claim = Some(Claim {
+            hlc: op.hlc.clone(),
+            id: id.to_owned(),
+        });
+    }
+    if op.entity == "decision"
+        && let Some(id) = op.set.get("id").and_then(Value::as_str)
+        && crate::core::decision::number(id).is_some()
         && life.claim.as_ref().is_none_or(|c| op.hlc < c.hlc)
     {
         life.claim = Some(Claim {
@@ -536,10 +568,10 @@ fn unprojected(sync: &Path, head: &Head) -> Result<Vec<Operation>> {
     Ok(ops)
 }
 
-/// Picks one of the three per-project tables.
+/// Picks one of the five per-project tables.
 type Table = fn(&mut ProjectUids) -> &mut BTreeMap<String, String>;
 
-/// One project's part of the message, task and alias tables.
+/// One project's part of the message, task, alias and decision tables.
 #[derive(Default, Serialize, Deserialize)]
 struct ProjectUids {
     #[serde(default)]
@@ -548,17 +580,27 @@ struct ProjectUids {
     task_uids: BTreeMap<String, String>,
     #[serde(default)]
     task_aliases: BTreeMap<String, String>,
+    #[serde(default)]
+    decision_uids: BTreeMap<String, String>,
+    #[serde(default)]
+    decision_aliases: BTreeMap<String, String>,
 }
 
 impl ProjectUids {
     fn is_empty(&self) -> bool {
-        self.message_uids.is_empty() && self.task_uids.is_empty() && self.task_aliases.is_empty()
+        self.message_uids.is_empty()
+            && self.task_uids.is_empty()
+            && self.task_aliases.is_empty()
+            && self.decision_uids.is_empty()
+            && self.decision_aliases.is_empty()
     }
 
     fn merge_into(self, uids: &mut Uids) {
         uids.message_uids.extend(self.message_uids);
         uids.task_uids.extend(self.task_uids);
         uids.task_aliases.extend(self.task_aliases);
+        uids.decision_uids.extend(self.decision_uids);
+        uids.decision_aliases.extend(self.decision_aliases);
     }
 }
 
@@ -628,6 +670,8 @@ pub(super) fn save_uids(sync: &Path, state: &JournalState) -> Result<()> {
             message_uids: &state.message_uids,
             task_uids: &state.task_uids,
             task_aliases: &state.task_aliases,
+            decision_uids: &state.decision_uids,
+            decision_aliases: &state.decision_aliases,
         },
     )
 }
@@ -640,6 +684,8 @@ pub(super) fn save_all_uids(sync: &Path, uids: &Uids) -> Result<()> {
             message_uids: &uids.message_uids,
             task_uids: &uids.task_uids,
             task_aliases: &uids.task_aliases,
+            decision_uids: &uids.decision_uids,
+            decision_aliases: &uids.decision_aliases,
         },
     )
 }
@@ -649,10 +695,12 @@ pub(super) fn save_all_uids(sync: &Path, uids: &Uids) -> Result<()> {
 /// part way leaves the previous authority in place.
 fn write_all_uids(sync: &Path, uids: UidsRef) -> Result<()> {
     let mut parts: BTreeMap<String, ProjectUids> = BTreeMap::new();
-    let tables: [(_, Table); 3] = [
+    let tables: [(_, Table); 5] = [
         (uids.message_uids, |p| &mut p.message_uids),
         (uids.task_uids, |p| &mut p.task_uids),
         (uids.task_aliases, |p| &mut p.task_aliases),
+        (uids.decision_uids, |p| &mut p.decision_uids),
+        (uids.decision_aliases, |p| &mut p.decision_aliases),
     ];
     for (source, table) in tables {
         for (k, v) in source {
@@ -707,10 +755,12 @@ pub(super) fn save_uids_delta(sync: &Path, delta: &UidsDelta) -> Result<()> {
     }
     split_uids(sync)?;
     let mut parts: BTreeMap<String, ProjectUids> = BTreeMap::new();
-    let tables: [(&MapDelta, Table); 3] = [
+    let tables: [(&MapDelta, Table); 5] = [
         (&delta.message, |p| &mut p.message_uids),
         (&delta.task, |p| &mut p.task_uids),
         (&delta.alias, |p| &mut p.task_aliases),
+        (&delta.decision, |p| &mut p.decision_uids),
+        (&delta.decision_alias, |p| &mut p.decision_aliases),
     ];
     for (changes, table) in tables {
         for (k, v) in &changes.set {

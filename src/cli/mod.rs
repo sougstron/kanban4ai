@@ -4,6 +4,7 @@
 mod backup;
 mod bridge;
 mod daemon;
+mod decision;
 mod guide;
 mod init;
 mod net;
@@ -81,6 +82,9 @@ enum Command {
         #[command(subcommand)]
         command: skill::SkillCommand,
     },
+    /// Read and write project decisions.
+    #[command(subcommand)]
+    Decision(decision::DecisionCommand),
     /// Create a new task.
     Create {
         title: String,
@@ -1318,6 +1322,7 @@ fn dispatch(cli: Cli) -> Result<ExitCode> {
     match command {
         Command::Guide { topic } => return guide::run(topic),
         Command::Skill { command } => return skill::run(command),
+        Command::Decision(command) => return decision::run(cli.project.as_deref(), command),
         Command::Init { path, copy, force } => return init::init(&path, copy, force),
         Command::Project(command) => return project::run(command),
         Command::Backup {
@@ -1535,7 +1540,9 @@ fn dispatch(cli: Cli) -> Result<ExitCode> {
                 println!("Planned launch at {}", timefmt::format(launch_at));
             }
         }
-        Command::Init { .. } | Command::Project(_) => unreachable!("handled before resolve"),
+        Command::Init { .. } | Command::Project(_) | Command::Decision(_) => {
+            unreachable!("handled before resolve")
+        }
         Command::List {
             status,
             search,

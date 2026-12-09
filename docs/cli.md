@@ -3,9 +3,18 @@
 Reference detail split out of [AGENTS.md](../AGENTS.md) so it is not
 auto-loaded into every agent session. Read it when you need the exact flags of a `kanban` subcommand (`kanban <cmd> --help` is authoritative).
 
+`kanban decision` reads and writes project rules (`index`, `list`, `show`, `create`, `edit`, `delete`, `tag`). The stale-age contract and the `decision_stale_days` store-config key are in `docs/decisions.md`.
+
 ## CLI Commands (implemented)
 - `kanban guide [agent|subagent|orchestrator|planner|controls]` - Print the installed version’s role guidance, live command help, or embedded TUI reference. Defaults to `agent`; works outside a board.
 - `kanban skill install [--codex|--agents|--claude]` - Install the bundled skill outside a board. By default installs for both agent and Claude locations; `--codex` / `--agents` select `~/.agents/skills`, and `--claude` selects `~/.claude/skills`.
+- `kanban decision index` - Print the tag navigator. Does not create a decisions directory
+- `kanban decision list [--all] [--tag TAG ...] [--json]` - List decisions. Active only unless `--all`. Repeated `--tag` keeps a rule that has any of those tags. Text rows are `ID  Status  title — summary  [tags]` (the summary is on the row so an agent picking rules by tag sees what each says), and append `stale` when an active rule is past the store threshold; JSON sets `"stale": true` or `false` on every rule
+- `kanban decision show <D-ID> [--json]` - Show one decision, including its body. Same stale mark as list. A retired id resolves to the current file
+- `kanban decision create <TITLE> [--summary TEXT] [--body TEXT] [--reason TEXT] [--status draft|active|superseded] [--tag TAG ...] [--json]` - Create a rule. The `D-NNN` id and both timestamps are assigned automatically; the default status is `active`. `--summary` is the short description, `--body` the long markdown description. `--json` prints the created rule like `show --json`. Writes go through the decision store, so a synced board journals the change
+- `kanban decision edit <D-ID> [--title TEXT] [--summary TEXT] [--body TEXT] [--reason TEXT] [--status STATUS] [--tag TAG ...] [--add-tag TAG ...] [--remove-tag TAG ...] [--json]` - Partial edit: omitted fields keep their values, and tags are untouched unless a tag flag is passed (`--tag` replaces the list, `--add-tag` / `--remove-tag` adjust it). `created_at` is preserved, `updated_at` is restamped. An edit with no field flags is refused. `--json` prints the updated rule like `show --json`.
+- `kanban decision delete <D-ID>` - Delete a rule; a synced board records the deletion as a tombstone. A retired id resolves to the current file
+- `kanban decision tag <TAG> [PURPOSE ...]` - Set what a tag is for; `decision index` shows the purpose. Omitting the purpose stores an empty one; `--remove` drops the tag entry. Never touches rule timestamps
 - Global `--project <id|name|path>` on every subcommand (overrides cwd / `$KANBAN_PROJECT`)
 - `kanban init [--path P] [--copy] [--force]` - Register the folder in the store and create the board there (never a local `.kanban/`). Migrates an existing `<P>/.kanban` into the store. Repeat init is a no-op exit 0
 - `kanban project list [--format table|json]` - List registered projects

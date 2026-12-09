@@ -1482,7 +1482,9 @@ impl App {
             return Ok(());
         }
         if let Some(mut modal) = self.modal.take() {
-            let pasteable = !modal.discard_confirm && !is_confirmation_modal(&modal.modal);
+            let pasteable = !modal.discard_confirm
+                && !modal.decision_delete_confirm
+                && !is_confirmation_modal(&modal.modal);
             // Pasting into a block picked from the outside steps inside it.
             if pasteable && modal.block_navigation() && modal.accepts_paste() {
                 modal.enter_block();
@@ -1559,6 +1561,7 @@ impl App {
     fn paste_target(&self) -> Option<bool> {
         if let Some(modal) = self.modal.as_ref() {
             if modal.discard_confirm
+                || modal.decision_delete_confirm
                 || is_confirmation_modal(&modal.modal)
                 || !modal.accepts_paste()
             {
@@ -5691,6 +5694,10 @@ impl App {
             resolve_inherited(&raw, &InheritFlags::all(true), &global, &mut Vec::new());
         let mut modal = ModalState::new(Modal::Settings);
         modal.isolation_status = Some(crate::core::vcs::availability(self.ops.work_path()));
+        // Decisions tab: the project's rules, their tags, and the stale
+        // threshold (global config, loaded below). A load failure leaves
+        // the tab empty but must not block the dialog.
+        self.reload_decision_rows(&mut modal);
         *modal.title = TextArea::new(vec![sanitize_terminal_text(&tui_string(
             &config.tui,
             "name",
@@ -5709,6 +5716,7 @@ impl App {
         modal.inherit = inherit;
         modal.global_view = Some(Box::new(global_view));
         modal.settings_base = Some(Box::new(config.clone()));
+        modal.decision_stale_threshold = global.decision_stale_days();
         self.fill_settings_form(&mut modal, &config);
         modal.capture_initial_values();
         self.modal = Some(modal);
@@ -5827,6 +5835,8 @@ impl App {
         modal.escape_to_projects = config.escape_to_projects();
         *modal.archive_retention_days =
             super::dialogs::one_line(&config.archive_retention_days().to_string());
+        *modal.decision_stale_days =
+            super::dialogs::one_line(&config.decision_stale_days().to_string());
         *modal.project_sort = super::dialogs::one_line(config.project_sort());
         modal.update_check_on_open = config.update_check_on_open();
         *modal.theme = TextArea::new(vec![
@@ -7936,6 +7946,25 @@ impl App {
             self.modal = Some(modal);
             return Ok(true);
         }
+        if modal.decision_delete_confirm {
+            match command.code {
+                KeyCode::Char('y') => return self.delete_decision_popup(modal).map(|_| true),
+                KeyCode::Char('n') | KeyCode::Esc => modal.decision_delete_confirm = false,
+                KeyCode::Left | KeyCode::Right if !key.modifiers.contains(KeyModifiers::ALT) => {
+                    modal.confirm_yes_selected = !modal.confirm_yes_selected;
+                }
+                KeyCode::Tab | KeyCode::BackTab => {
+                    modal.confirm_yes_selected = !modal.confirm_yes_selected;
+                }
+                KeyCode::Enter if modal.confirm_yes_selected => {
+                    return self.delete_decision_popup(modal).map(|_| true);
+                }
+                KeyCode::Enter => modal.decision_delete_confirm = false,
+                _ => {}
+            }
+            self.modal = Some(modal);
+            return Ok(true);
+        }
         if matches!(modal.modal, Modal::DeleteProject { .. })
             && matches!(command.code, KeyCode::Char(' '))
         {
@@ -7976,9 +8005,19 @@ impl App {
             let typing_target =
                 modal.text_field_mut(field).is_some() || modal.field_filter(field).is_some();
             match key.code {
+                KeyCode::Char('d')
+                    if key.modifiers == KeyModifiers::CONTROL
+                        && modal.decision_popup_id().is_some() =>
+                {
+                    modal.decision_delete_confirm = true;
+                    modal.confirm_yes_selected = false;
+                }
                 KeyCode::Char('s')
                     if key.modifiers == KeyModifiers::CONTROL && modal.popup_open() =>
                 {
+                    if modal.decision_popup_open() {
+                        return self.save_decision_popup(modal).map(|_| true);
+                    }
                     modal.save_popup();
                 }
                 KeyCode::Char('s')
@@ -7993,7 +8032,26 @@ impl App {
                 KeyCode::Esc => return self.request_modal_close(modal),
                 KeyCode::Tab => modal.next_field(),
                 KeyCode::BackTab => modal.prev_field(),
+                KeyCode::Enter
+                    if editing
+                        && modal.active_field() == DialogField::DecisionList
+                        && !modal.popup_open() =>
+                {
+                    modal.open_decision_editor();
+                }
                 KeyCode::Enter if editing => modal.enter_inside_block(),
+                // The Decisions tab's `n`: a blank record in the editor
+                // popup. The list ignores plain letters, so this is safe
+                // from inside the block too.
+                KeyCode::Char('n')
+                    if !key
+                        .modifiers
+                        .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT)
+                        && modal.active_field() == DialogField::DecisionList
+                        && !modal.popup_open() =>
+                {
+                    modal.open_decision_new();
+                }
                 _ if editing => modal.input(key),
                 KeyCode::Up | KeyCode::Down => {
                     modal.editing = false;
@@ -8011,15 +8069,26 @@ impl App {
                     });
                 }
                 KeyCode::Left | KeyCode::Right
-                    if matches!(field, DialogField::Confirm | DialogField::Cancel) =>
+                    if matches!(
+                        field,
+                        DialogField::Confirm | DialogField::Cancel | DialogField::DecisionDelete
+                    ) =>
                 {
-                    modal.focus_field(if field == DialogField::Confirm {
-                        DialogField::Cancel
-                    } else {
-                        DialogField::Confirm
-                    });
+                    modal.cycle_form_button(key.code == KeyCode::Left);
                 }
                 KeyCode::Enter => match field {
+                    DialogField::DecisionDelete if modal.decision_popup_open() => {
+                        // Same confirmation as Ctrl+D; a new record has no
+                        // Delete field, so the id is always present here.
+                        if modal.decision_popup_id().is_some() {
+                            modal.decision_delete_confirm = true;
+                            modal.confirm_yes_selected = false;
+                            modal.error = None;
+                        }
+                    }
+                    DialogField::Confirm if modal.decision_popup_open() => {
+                        return self.save_decision_popup(modal).map(|_| true);
+                    }
                     DialogField::Confirm if modal.popup_open() => modal.save_popup(),
                     DialogField::Cancel if modal.popup_open() => modal.cancel_popup(),
                     DialogField::Confirm => return self.submit_modal(modal).map(|_| true),
@@ -8191,12 +8260,47 @@ impl App {
                     self.modal = Some(modal);
                     Ok(())
                 }
+                // The editor draws no Delete button while a confirm is up.
+                ModalButton::Delete => {
+                    modal.discard_confirm = false;
+                    self.modal = Some(modal);
+                    Ok(())
+                }
             };
+        }
+        if modal.decision_delete_confirm {
+            return match button {
+                ModalButton::Yes => self.delete_decision_popup(modal),
+                _ => {
+                    modal.decision_delete_confirm = false;
+                    self.modal = Some(modal);
+                    Ok(())
+                }
+            };
+        }
+        if modal.decision_popup_open() && button == ModalButton::Delete {
+            // The editor's Delete button opens the same confirmation as
+            // Ctrl+D; the confirm itself deletes.
+            if modal.decision_popup_id().is_some() {
+                modal.decision_delete_confirm = true;
+                modal.confirm_yes_selected = false;
+                modal.error = None;
+            }
+            self.modal = Some(modal);
+            return Ok(());
         }
         if modal.popup_open() {
             match button {
-                ModalButton::Save | ModalButton::Yes => modal.save_popup(),
+                ModalButton::Save | ModalButton::Yes => {
+                    if modal.decision_popup_open() {
+                        return self.save_decision_popup(modal);
+                    }
+                    modal.save_popup();
+                }
                 ModalButton::Cancel | ModalButton::No => modal.cancel_popup(),
+                // Handled above for the Decision editor; no other popup
+                // draws a Delete button.
+                ModalButton::Delete => {}
             }
             self.modal = Some(modal);
             return Ok(());
@@ -8209,6 +8313,148 @@ impl App {
             }
             ModalButton::Save => self.submit_modal(modal),
             ModalButton::Cancel => self.request_modal_close(modal).map(|_| ()),
+            // Only the Decision editor draws a Delete button.
+            ModalButton::Delete => Ok(()),
+        }
+    }
+
+    /// Save the Decision editor popup through the store: `create` for a
+    /// blank-record popup, `save` for an existing one. The popup stays open
+    /// with the error shown when the store refuses the record; on success it
+    /// closes and the Decisions tab's rows, tags and selection are refreshed.
+    fn save_decision_popup(&mut self, mut modal: ModalState) -> Result<()> {
+        let Some(edits) = modal.decision_edits() else {
+            self.modal = Some(modal);
+            return Ok(());
+        };
+        if edits.title.trim().is_empty() {
+            modal.focus_field(DialogField::DecisionTitle);
+            modal.error = Some("Decision title must be a single non-empty line".to_string());
+            self.modal = Some(modal);
+            return Ok(());
+        }
+        let store = crate::core::decision::DecisionStore::new(self.ops.data_root());
+        let saved = match edits.snapshot {
+            Some(snapshot) => {
+                // The store re-checks the snapshot under the lock and refuses
+                // a stale save, so this error path keeps the unsaved input.
+                store
+                    .update(&snapshot.id, Some(&snapshot), |latest| {
+                        latest.title = edits.title;
+                        latest.summary = edits.summary;
+                        latest.body = edits.body;
+                        latest.reason = edits.reason;
+                        latest.status = edits.status;
+                        latest.tags = edits.tags;
+                        Ok(())
+                    })
+                    .map(|saved| saved.id)
+            }
+            None => store
+                .create(crate::core::decision::NewDecision {
+                    title: edits.title,
+                    summary: edits.summary,
+                    body: edits.body,
+                    reason: edits.reason,
+                    status: edits.status,
+                    tags: edits.tags,
+                })
+                .map(|saved| saved.id),
+        };
+        match saved {
+            Ok(id) => {
+                modal.close_popup(false);
+                self.reload_decision_rows(&mut modal);
+                modal.decision_selected = modal
+                    .filtered_decision_rows()
+                    .iter()
+                    .position(|&index| modal.decisions[index].id == id)
+                    .unwrap_or_else(|| {
+                        modal
+                            .decision_selected
+                            .min(modal.filtered_decision_rows().len().saturating_sub(1))
+                    });
+                self.status = "Decision saved".to_string();
+            }
+            Err(err) => {
+                modal.error = Some(decision_refusal("save", &err));
+                // The rows under the popup are a load-time copy; refresh them
+                // so "reopen to reload" really loads the current record.
+                self.reload_decision_rows(&mut modal);
+            }
+        }
+        self.modal = Some(modal);
+        Ok(())
+    }
+
+    fn delete_decision_popup(&mut self, mut modal: ModalState) -> Result<()> {
+        let Some(edits) = modal.decision_edits() else {
+            self.modal = Some(modal);
+            return Ok(());
+        };
+        let Some(snapshot) = edits.snapshot else {
+            modal.decision_delete_confirm = false;
+            self.modal = Some(modal);
+            return Ok(());
+        };
+        // The store re-checks under the board lock that the record the
+        // editor showed is still the one on disk, so a sync renumbering that
+        // put another rule under this id never deletes a record the user
+        // never saw.
+        let result = crate::core::decision::DecisionStore::new(self.ops.data_root())
+            .delete_if_unchanged(&snapshot.id, &snapshot);
+        modal.decision_delete_confirm = false;
+        match result {
+            Ok(true) => {
+                modal.close_popup(false);
+                self.status = "Decision deleted".to_string();
+                self.reload_decision_rows(&mut modal);
+                modal.decision_selected = modal
+                    .decision_selected
+                    .min(modal.filtered_decision_rows().len().saturating_sub(1));
+            }
+            Ok(false) => modal.error = Some("Could not delete decision: decision not found".into()),
+            // A refusal keeps the editor and its unsaved input; the error
+            // says how to load the current record, and the rows are
+            // refreshed so that reopening the row does load it.
+            Err(err) => {
+                modal.error = Some(decision_refusal("delete", &err));
+                self.reload_decision_rows(&mut modal);
+            }
+        }
+        self.modal = Some(modal);
+        Ok(())
+    }
+
+    /// Re-read the Decisions tab rows and tag checklist from the store. A
+    /// read failure keeps the previous rows and reports on the status line.
+    fn reload_decision_rows(&mut self, modal: &mut ModalState) {
+        let decisions = crate::core::decision::DecisionStore::new(self.ops.data_root())
+            .list(&crate::core::decision::DecisionFilter::all());
+        match decisions {
+            Ok(decisions) => {
+                let mut tags: Vec<String> = decisions
+                    .iter()
+                    .flat_map(|decision| decision.tags.iter().cloned())
+                    .collect();
+                tags.sort();
+                tags.dedup();
+                modal.decisions = decisions;
+                modal.decision_tags = tags
+                    .into_iter()
+                    .map(|tag| {
+                        let selected = modal
+                            .decision_tags
+                            .iter()
+                            .any(|row| row.tag == tag && row.selected);
+                        super::dialogs::DecisionTag { tag, selected }
+                    })
+                    .collect();
+                modal.decision_tags_selected = modal
+                    .decision_tags_selected
+                    .min(modal.decision_tags.len().saturating_sub(1));
+            }
+            Err(err) => self.status = format!("Could not load decisions: {err}"),
         }
     }
 
@@ -8283,6 +8529,20 @@ impl App {
                             .map_err(|_| {
                                 KanbanError::Invalid(
                                     "Archive retention must be a non-negative number of days"
+                                        .into(),
+                                )
+                            })?,
+                    );
+                    config.decision_stale_days = Some(
+                        modal
+                            .decision_stale_days
+                            .lines()
+                            .join("")
+                            .trim()
+                            .parse()
+                            .map_err(|_| {
+                                KanbanError::Invalid(
+                                    "Decision stale days must be a non-negative number of days"
                                         .into(),
                                 )
                             })?,
@@ -9979,6 +10239,7 @@ fn selector_index(modal: &ModalState, field: DialogField) -> Option<usize> {
         | DialogField::InheritDesigner
         | DialogField::InheritReviewer
         | DialogField::ArchiveRetentionDays
+        | DialogField::DecisionStaleDays
         | DialogField::SpawnMaxDepth
         | DialogField::SpawnMaxChildren
         | DialogField::InheritExecutor
@@ -9986,6 +10247,15 @@ fn selector_index(modal: &ModalState, field: DialogField) -> Option<usize> {
         | DialogField::SubagentMaxParallel
         | DialogField::ProjectVisibility
         | DialogField::LimitsVisibility
+        | DialogField::DecisionList
+        | DialogField::DecisionTags
+        | DialogField::DecisionTitle
+        | DialogField::DecisionSummary
+        | DialogField::DecisionBody
+        | DialogField::DecisionReason
+        | DialogField::DecisionTagList
+        | DialogField::DecisionStatus
+        | DialogField::DecisionDelete
         | DialogField::BackendOrder
         | DialogField::SyncPanel => None,
         DialogField::ProjectSort => Some(modal.project_sort_selected),
@@ -11340,6 +11610,22 @@ fn stop_task_if_running(ops: &Operations, task_id: &str) -> Result<bool> {
         Ok(stopped) => Ok(stopped.is_some()),
         Err(KanbanError::Invalid(_)) => Ok(false),
         Err(err) => Err(err),
+    }
+}
+
+/// The editor's footer text for a store refusal. The snapshot refusal
+/// (the record changed elsewhere) is the one the form cannot fix, so it
+/// gets the way out; every other error is fixed in the form itself.
+fn decision_refusal(verb: &str, err: &KanbanError) -> String {
+    if err
+        .to_string()
+        .starts_with(crate::core::decision::CHANGED_ELSEWHERE)
+    {
+        format!(
+            "{verb} refused: changed elsewhere since it was loaded. Esc closes; reopen to reload."
+        )
+    } else {
+        format!("Could not {verb} decision: {err}")
     }
 }
 

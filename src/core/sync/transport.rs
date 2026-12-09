@@ -856,6 +856,10 @@ fn finish_bootstrap_durably(
         fs::File::open(threads)?.sync_all()?;
         fs::File::open(board.join(".kanban/tasks"))?.sync_all()?;
         fs::File::open(board.join(".kanban"))?.sync_all()?;
+        // INDEX.md is derived and machine-local; bootstrap lands decisions and
+        // tags.yaml without decision ops, so rebuild the navigator here, as
+        // apply does after projecting decision writes.
+        crate::core::decision::rebuild_index(board)?;
     }
     sync_installed_directories(&data, store)?;
     let mut clock: Hlc = load(&root.join("hlc"))?;
@@ -928,6 +932,14 @@ pub(crate) fn allowed_path(path: &str) -> Result<()> {
             STATUSES.contains(status) && file.ends_with(".md")
         }
         ["projects", _, ".kanban", "threads", file] => file.ends_with(".yaml"),
+        ["projects", _, ".kanban", "decisions", file] => {
+            // tags.yaml replicates (author-written tag purposes); INDEX.md is
+            // derived and machine-local and never replicates or drifts.
+            *file == crate::core::decision::TAGS_FILE
+                || file
+                    .strip_suffix(".md")
+                    .is_some_and(crate::core::decision::is_id)
+        }
         ["projects", _, ".kanban", rest @ ..] => BOARD_TREES.iter().any(|tree| {
             let mut parts = rest.iter().copied();
             tree.split('/').all(|part| parts.next() == Some(part)) && parts.next().is_some()
@@ -1123,6 +1135,17 @@ pub(super) fn board_files(board: &Path) -> Result<Vec<PathBuf>> {
             .into_iter()
             .filter(|p| p.extension().is_some_and(|e| e == "yaml")),
     );
+    files.extend(
+        read_files(&board.join(".kanban/decisions"))?
+            .into_iter()
+            .filter(|p| {
+                let name = p.file_name().and_then(|name| name.to_str());
+                name == Some(crate::core::decision::TAGS_FILE)
+                    || p.file_stem()
+                        .and_then(|stem| stem.to_str())
+                        .is_some_and(crate::core::decision::is_id)
+            }),
+    );
     for tree in BOARD_TREES {
         let path = board.join(".kanban").join(tree);
         if !path.is_symlink() && !path.parent().is_some_and(Path::is_symlink) {
@@ -1187,6 +1210,73 @@ mod tests {
             "new offline edit"
         );
         assert!(!receiver.path().join("sync/bootstrap.json").exists());
+    }
+    #[test]
+    fn bootstrap_installs_decisions_tag_purposes_and_the_navigator() {
+        let source = node("server", "server");
+        let receiver = node("laptop", "laptop");
+        let work = tempfile::tempdir().unwrap();
+        let (project, _id) = seed(source.path(), &work.path().join("demo"));
+        let decisions = crate::core::decision::DecisionStore::new(&project.data_root);
+        let mut new = crate::core::decision::NewDecision::titled("Bootstrap keeps decisions");
+        new.tags = vec!["sync".to_owned()];
+        let created = decisions.create(new).unwrap();
+        decisions
+            .set_tag_purpose("sync", "Rules about replication")
+            .unwrap();
+        // Sync turns on after the decisions exist: activate's primary reconcile
+        // must capture them with stable identity before a client bootstraps.
+        activate(source.path()).unwrap();
+        let before = Journal::open(source.path())
+            .unwrap()
+            .task_state(&project.id, &[])
+            .unwrap();
+        let project_uid = before
+            .project_uids
+            .get(&project.id)
+            .expect("project registered")
+            .clone();
+        let key = |project: &str, id: &str| {
+            serde_json::to_string(&(project, "decision", id)).expect("string tuple")
+        };
+        let source_uid = before
+            .decision_uids
+            .get(&key(&project_uid, "D-001"))
+            .expect("display id bound to a uid")
+            .clone();
+
+        stage(source.path(), receiver.path())
+            .install(receiver.path())
+            .unwrap();
+
+        let board = receiver.path().join("projects").join(&project.id);
+        let decisions = crate::core::decision::DecisionStore::new(&board);
+        let restored = decisions
+            .get("D-001")
+            .unwrap()
+            .expect("decision installed by bootstrap");
+        assert_eq!(restored.title, "Bootstrap keeps decisions");
+        assert_eq!(
+            restored.status,
+            crate::core::decision::DecisionStatus::Active
+        );
+        assert_eq!(restored.tags, vec!["sync".to_owned()]);
+        assert_eq!(
+            decisions.tags().unwrap().get("sync").map(String::as_str),
+            Some("Rules about replication")
+        );
+        let index = fs::read_to_string(board.join(".kanban/decisions/INDEX.md")).unwrap();
+        assert!(index.contains("sync — Rules about replication"), "{index}");
+        let receiver_uid = Journal::open(receiver.path())
+            .unwrap()
+            .task_state(&project.id, &[])
+            .unwrap()
+            .decision_uids
+            .get(&key(&project_uid, "D-001"))
+            .expect("receiver binds the same display id")
+            .clone();
+        assert_eq!(receiver_uid, source_uid, "decision identity is replicated");
+        assert_eq!(receiver_uid, created.id);
     }
     #[test]
     fn lagging_snapshot_preserves_local_fields_and_removes_only_replicated_files() {

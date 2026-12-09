@@ -13,9 +13,14 @@ The snapshot logic lives in `src/core/backup.rs`. The CLI is a thin wrapper.
 Core archive, always:
 
 - `<store>/config.yaml`
+  `decision_stale_days` lives in this file, so a core archive already preserves
+  and restores the stale threshold.
 - `projects/*/project.yaml` and `project.yaml.removed`
 - each board `.kanban/`: `tasks/**`, `threads/**`, `config.yaml`,
-  `instructions/**`, `assets/images/**`, `context/**`, `stats/**`
+  `instructions/**`, `assets/images/**`, `context/**`, `stats/**`,
+  `decisions/**` (decision records with their statuses, `tags.yaml` tag
+  purposes, and the derived `INDEX.md`, archived with the records it was
+  rendered from; a restored board keeps a usable navigator)
 - `sync/` when it exists (a store with sync off has none, and that is not an
   error): `FORMAT`, `hlc`, `node.yaml`, `server.yaml`, `tokens.yaml`,
   `cursor.json`, `landing-intent.json`, `drift.jsonl`, `journal/**`,

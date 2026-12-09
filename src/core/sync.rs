@@ -31,7 +31,9 @@ pub use format::{
     MIN_SYNC_PROTOCOL, OP_FORMAT, STORE_FORMAT, SYNC_PROTOCOL, accept_store_protocol, enable_sync,
     enabled, max_op_version, negotiate, node_role, protocol_bounds,
 };
-pub(crate) use ids::{historical_max, renamed as renamed_task};
+pub(crate) use ids::{
+    decision_historical_max, historical_max, renamed as renamed_task, resolve_decision_alias,
+};
 pub use ids::{task_display, task_uid};
 pub(crate) use projection::apply_meta;
 pub use projection::{Claim, Lifecycle};
@@ -168,6 +170,12 @@ pub struct JournalState {
     /// Retired display ids of renumbered tasks -> task UID, for old references.
     #[serde(default)]
     pub task_aliases: BTreeMap<String, String>,
+    /// Local `(project, "decision", display id)` -> replicated decision UID.
+    #[serde(default)]
+    pub decision_uids: BTreeMap<String, String>,
+    /// Retired display ids of renumbered decisions -> decision UID.
+    #[serde(default)]
+    pub decision_aliases: BTreeMap<String, String>,
     pub compacted: VersionVector,
     /// Commutative creation / claim / tombstone clocks. Delivery order does not matter.
     #[serde(default)]
@@ -659,6 +667,19 @@ fn target(path: &Path) -> Option<Target> {
                 "config"
             } else if text.starts_with(".kanban/tasks/") && text.ends_with(".md") {
                 "task"
+            } else if text == ".kanban/decisions/tags.yaml" {
+                // Author-written tag purposes replicate as per-tag field ops.
+                // INDEX.md stays uncaptured (derived, a raw write already).
+                "decision_tag"
+            } else if text.starts_with(".kanban/decisions/")
+                && text.ends_with(".md")
+                && crate::core::decision::is_id(
+                    &text[".kanban/decisions/".len()..text.len() - ".md".len()],
+                )
+            {
+                // A D-NNN rule file; INDEX.md is not a decision and stays
+                // uncaptured.
+                "decision"
             } else if text.starts_with(".kanban/threads/") && text.ends_with(".yaml") {
                 "message"
             } else if text.starts_with(".kanban/sessions/") && text.ends_with(".yaml") {
@@ -704,6 +725,24 @@ fn parse(text: &str, entity: &str) -> Result<Value> {
             .ok_or_else(|| invalid("task is not a mapping"))?
             .insert("description".into(), Value::String(body.trim().into()));
         Ok(value)
+    } else if entity == "decision" {
+        let (frontmatter, body) =
+            split_task_file(text).ok_or_else(|| invalid("missing decision frontmatter"))?;
+        let mut value: Value = serde_yaml_ng::from_str(frontmatter)?;
+        value
+            .as_object_mut()
+            .ok_or_else(|| invalid("decision is not a mapping"))?
+            .insert(
+                crate::core::decision::BODY_FIELD.into(),
+                Value::String(body.trim().into()),
+            );
+        Ok(value)
+    } else if entity == "decision_tag" {
+        // The whole file is one map; `fields` keeps its top-level keys as
+        // per-tag fields. An empty file means no purposes, like `read_tags`.
+        let purposes: Option<BTreeMap<String, String>> = serde_yaml_ng::from_str(text)?;
+        Ok(serde_json::to_value(purposes.unwrap_or_default())
+            .map_err(|e| invalid(&e.to_string()))?)
     } else {
         Ok(serde_yaml_ng::from_str(text)?)
     }
@@ -916,11 +955,36 @@ fn plan_capture(
             Err(e) => return Err(e.into()),
         }
     };
-    let before = before_text
-        .as_deref()
-        .map(|s| parse(s, target.entity))
-        .transpose()?
-        .unwrap_or(Value::Null);
+    // A rule file `decision::readable` rejects (bad frontmatter, an id that is
+    // missing or belongs to another file) is invisible to the journal, as it
+    // is to `decision list` and the navigator: a hand-broken file is neither
+    // a field-nulling update nor a tombstone. The drift index still records
+    // it, so the scan stays stat-first and a backup restore reconciles the
+    // same way.
+    let unreadable = |text: &str| {
+        target.entity == "decision" && !crate::core::decision::readable(text, &target.id)
+    };
+    if content.is_some_and(unreadable) {
+        return Ok(());
+    }
+    let before = match before_text.as_deref() {
+        Some(text) if !unreadable(text) => Some(parse(text, target.entity)?),
+        // The journal never knew the unreadable bytes: a repair diffs against
+        // the rule's last readable state and a removal tombstones it.
+        Some(_) => {
+            let uid = state
+                .decision_uids
+                .get(&key(&project, "decision", &target.id))
+                .cloned()
+                .unwrap_or_else(|| target.id.clone());
+            state
+                .fields
+                .get(&key(&project, "decision", &uid))
+                .map(|fields| Value::Object(fields.values.clone().into_iter().collect()))
+        }
+        None => None,
+    }
+    .unwrap_or(Value::Null);
     let after = content
         .map(|s| parse(s, target.entity))
         .transpose()?
@@ -931,6 +995,19 @@ fn plan_capture(
             &project,
             &target.id,
             before.is_null(),
+        )?)
+    } else {
+        None
+    };
+    let decision_uid = if target.entity == "decision" {
+        Some(ids::capture_decision_uid(
+            state,
+            &project,
+            &target.id,
+            // Only the write hook can observe a creation: a folded file
+            // (drift scan, reconcile) predates its capture, so a decision
+            // created outside sync keeps its display id as uid.
+            before.is_null() && before_override.is_none(),
         )?)
     } else {
         None
@@ -1017,7 +1094,10 @@ fn plan_capture(
             .checked_add(1)
             .ok_or_else(|| invalid("operation sequence exhausted"))?;
         let op_id = format!("{}:{seq}", journal.node.node_id);
-        let mut id = task_uid.clone().unwrap_or_else(|| display_id.clone());
+        let mut id = task_uid
+            .clone()
+            .or(decision_uid.clone())
+            .unwrap_or_else(|| display_id.clone());
         if target.entity == "task" {
             ids::references_to_uids(state, &project, &mut set);
         }
@@ -1280,10 +1360,236 @@ fn capture_batch(journal: &Journal, files: Vec<Observed>) -> Result<()> {
 #[cfg(test)]
 mod local_first_tests {
     use super::*;
+    use crate::core::decision::{BODY_FIELD, DecisionStatus, DecisionStore, NewDecision};
+    use crate::core::storage::Storage;
     use std::path::Path;
 
     fn task_path(store: &Path) -> std::path::PathBuf {
         store.join("projects/demo/.kanban/tasks/todo/TASK-001.md")
+    }
+
+    fn decision_path(store: &Path) -> std::path::PathBuf {
+        store.join("projects/demo/.kanban/decisions/D-001.md")
+    }
+
+    #[test]
+    fn decision_create_edit_delete_are_captured_with_stable_identity() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = dir.path();
+        enable_sync(store).unwrap();
+        let board = store.join("projects/demo");
+        Storage::new(&board).init_board().unwrap();
+
+        let decisions = DecisionStore::new(&board);
+        let created = decisions
+            .create(NewDecision {
+                title: "Use Rust".into(),
+                summary: "Rust only".into(),
+                body: "All services are written in Rust.".into(),
+                reason: "Team choice".into(),
+                status: DecisionStatus::Active,
+                tags: vec!["lang".into()],
+            })
+            .unwrap();
+        assert_eq!(created.id, "D-001");
+
+        let journal = Journal::open(store).unwrap();
+        let state = journal.task_state("demo", &[]).unwrap();
+        let project = state
+            .project_uids
+            .get("demo")
+            .expect("project registered")
+            .clone();
+        let uid = state
+            .decision_uids
+            .get(&key(&project, "decision", "D-001"))
+            .expect("display id bound to a uid")
+            .clone();
+        let create = journal
+            .operations(None)
+            .unwrap()
+            .into_iter()
+            .find(|op| op.entity == "decision")
+            .expect("decision create captured");
+        assert_eq!(create.id, uid, "op id is the uid, not the display id");
+        assert_eq!(
+            create.set.get("title").and_then(Value::as_str),
+            Some("Use Rust")
+        );
+        assert_eq!(
+            create.set.get("id").and_then(Value::as_str),
+            Some("D-001"),
+            "display claim rides in set"
+        );
+        assert_eq!(
+            create.set.get(BODY_FIELD).and_then(Value::as_str),
+            Some("All services are written in Rust.")
+        );
+        apply::validate(&create, &journal.node.store_id).unwrap();
+
+        // An edit journals only the changed fields.
+        let mut edited = created.clone();
+        edited.title = "Use Rust everywhere".into();
+        decisions.save(&edited).unwrap();
+        let update = journal
+            .operations(None)
+            .unwrap()
+            .into_iter()
+            .rev()
+            .find(|op| op.entity == "decision")
+            .unwrap();
+        assert_eq!(update.id, uid);
+        assert!(update.set.contains_key("title"));
+        assert!(!update.set.contains_key(BODY_FIELD));
+        assert!(!update.set.contains_key("id"));
+        apply::validate(&update, &journal.node.store_id).unwrap();
+
+        // A decision created before sync keeps its display id as uid.
+        let legacy = store.join("projects/demo/.kanban/decisions/D-003.md");
+        fs::write(
+            &legacy,
+            "---\nid: D-003\ntitle: Legacy\nsummary: \"\"\nreason: \"\"\nstatus: active\ntags: []\ncreated_at: '2026-01-01T00:00:00'\nupdated_at: '2026-01-01T00:00:00'\n---\nold body\n",
+        )
+        .unwrap();
+        let mut rule = crate::core::decision::parse(&fs::read_to_string(&legacy).unwrap()).unwrap();
+        rule.title = "Legacy edited".into();
+        decisions.save(&rule).unwrap();
+        let state = journal.task_state("demo", &[]).unwrap();
+        assert_eq!(
+            state
+                .decision_uids
+                .get(&key(&project, "decision", "D-003"))
+                .map(String::as_str),
+            Some("D-003"),
+            "legacy decision keeps its display id"
+        );
+
+        assert!(decisions.delete("D-001").unwrap());
+        assert!(!decision_path(store).exists());
+        let tombstone = journal
+            .operations(None)
+            .unwrap()
+            .into_iter()
+            .find(|op| op.entity == "tombstone")
+            .expect("delete captured");
+        assert_eq!(tombstone.id, uid);
+        assert_eq!(
+            tombstone.set.get("entity").and_then(Value::as_str),
+            Some("decision")
+        );
+        apply::validate(&tombstone, &journal.node.store_id).unwrap();
+        assert_eq!(decision_historical_max(&Storage::new(&board)).unwrap(), 3);
+
+        let again = decisions.create(NewDecision::titled("Second")).unwrap();
+        assert_eq!(
+            again.id, "D-004",
+            "max(live, historical) + 1: D-001 stays deleted, D-003 is live"
+        );
+
+        // The derived navigator and uncaptured paths stay out of the journal.
+        for op in journal.operations(None).unwrap() {
+            assert_ne!(op.entity, "file");
+        }
+    }
+
+    #[test]
+    fn tag_purpose_create_edit_remove_are_captured_per_tag() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = dir.path();
+        enable_sync(store).unwrap();
+        let board = store.join("projects/demo");
+        Storage::new(&board).init_board().unwrap();
+        let journal = Journal::open(store).unwrap();
+        let decisions = DecisionStore::new(&board);
+        let tags_path = board.join(".kanban/decisions/tags.yaml");
+
+        let next_tag_op = || {
+            journal
+                .operations(None)
+                .unwrap()
+                .into_iter()
+                .rev()
+                .find(|op| op.entity == "decision_tag")
+                .expect("tag purpose captured")
+        };
+
+        // Create: the whole map lands as per-tag fields, id is the file stem.
+        decisions
+            .set_tag_purpose("lang", "Language choices")
+            .unwrap();
+        let create = next_tag_op();
+        assert_eq!(create.id, "tags");
+        assert_eq!(
+            create.project,
+            journal.state().unwrap().project_uids["demo"].clone()
+        );
+        assert_eq!(
+            create.set.get("lang").and_then(Value::as_str),
+            Some("Language choices")
+        );
+        assert_eq!(create.set.len(), 1);
+        apply::validate(&create, &journal.node.store_id).unwrap();
+
+        // A second tag journals only the new tag: the unrelated tag is absent
+        // from the op, so replicas holding it keep it untouched.
+        decisions.set_tag_purpose("review", "Review gates").unwrap();
+        let second = next_tag_op();
+        assert_eq!(second.set.len(), 1);
+        assert!(!second.set.contains_key("lang"));
+        assert_eq!(
+            second.set.get("review").and_then(Value::as_str),
+            Some("Review gates")
+        );
+        apply::validate(&second, &journal.node.store_id).unwrap();
+
+        // Edit journals only the edited tag.
+        decisions
+            .set_tag_purpose("lang", "Which languages")
+            .unwrap();
+        let edit = next_tag_op();
+        assert_eq!(edit.set.len(), 1);
+        assert_eq!(
+            edit.set.get("lang").and_then(Value::as_str),
+            Some("Which languages")
+        );
+        assert_eq!(
+            fs::read_to_string(&tags_path).unwrap(),
+            "lang: Which languages\nreview: Review gates\n"
+        );
+        let index = fs::read_to_string(board.join(".kanban/decisions/INDEX.md")).unwrap();
+        assert!(index.contains("- lang — Which languages"), "{index}");
+
+        // Removal journals a null for that tag only.
+        assert!(decisions.remove_tag_purpose("lang").unwrap());
+        let removal = next_tag_op();
+        assert_eq!(removal.set.len(), 1);
+        assert_eq!(removal.set.get("lang"), Some(&Value::Null));
+        apply::validate(&removal, &journal.node.store_id).unwrap();
+        assert_eq!(
+            fs::read_to_string(&tags_path).unwrap(),
+            "review: Review gates\n"
+        );
+        let index = fs::read_to_string(board.join(".kanban/decisions/INDEX.md")).unwrap();
+        assert!(!index.contains("lang"), "{index}");
+
+        // Removing a missing tag is a no-op without an operation.
+        let before = journal.operations(None).unwrap().len();
+        assert!(!decisions.remove_tag_purpose("lang").unwrap());
+        assert_eq!(journal.operations(None).unwrap().len(), before);
+
+        // tags.yaml journals as decision_tag ops, never as a file or blob.
+        for op in journal.operations(None).unwrap() {
+            assert_ne!(op.entity, "file");
+        }
+    }
+
+    #[test]
+    fn decision_capture_when_disabled_does_not_create_sync() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = decision_path(dir.path());
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        assert!(!capture(&path, Some("---\nid: D-001\ntitle: x\n---\n")).unwrap());
+        assert!(!dir.path().join("sync").exists());
     }
 
     #[test]

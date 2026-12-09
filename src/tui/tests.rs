@@ -1803,6 +1803,11 @@ fn settings_tabs_split_fields_and_keep_buttons_on_every_tab() {
             ][..],
             &[DialogField::Title, DialogField::ReviewerEnabled][..],
         ),
+        (
+            SettingsTab::Decisions,
+            &[DialogField::DecisionList, DialogField::DecisionTags][..],
+            &[DialogField::Title, DialogField::ReviewerEnabled][..],
+        ),
     ] {
         app.modal.as_mut().expect("settings").set_settings_tab(tab);
         let modal = app.modal.as_ref().expect("settings");
@@ -2408,8 +2413,1130 @@ fn settings_tab_pages_render() {
     modal.set_settings_tab(SettingsTab::Executor);
     insta::assert_snapshot!("settings_tab_executor", render_at(&mut app, 80, 24));
     let modal = app.modal.as_mut().unwrap();
+    modal.set_settings_tab(SettingsTab::Decisions);
+    insta::assert_snapshot!("settings_tab_decisions", render_at(&mut app, 80, 24));
+    let modal = app.modal.as_mut().unwrap();
     modal.set_settings_tab(SettingsTab::Instructions);
     insta::assert_snapshot!("settings_tab_instructions", render_at(&mut app, 80, 24));
+}
+
+/// A settings app whose project carries two tagged decision rules:
+/// D-1 "Rust everywhere" (lang, arch) and D-2 "Postgres queue" (storage).
+/// D-001's `updated_at` is pinned to 2026-12-08 so the editor snapshot does
+/// not move at midnight. D-002 stays stamped with `now()`: the stale-threshold
+/// test reads that date and asserts it is not stale.
+fn decisions_settings_app() -> (tempfile::TempDir, App) {
+    let (dir, app) = settings_app();
+    let store = crate::core::decision::DecisionStore::new(dir.path());
+    for (title, summary, tags) in [
+        (
+            "Rust everywhere",
+            "Core tooling stays Rust",
+            vec!["lang", "arch"],
+        ),
+        (
+            "Postgres queue",
+            "Queue rows live in Postgres",
+            vec!["storage"],
+        ),
+    ] {
+        store
+            .create(crate::core::decision::NewDecision {
+                title: title.into(),
+                summary: summary.into(),
+                body: "body".into(),
+                reason: "because".into(),
+                status: crate::core::decision::DecisionStatus::Active,
+                tags: tags.into_iter().map(Into::into).collect(),
+            })
+            .expect("create decision");
+    }
+    // `save` would stamp the file fresh again, so rewrite it directly.
+    let mut first = store
+        .get(&crate::core::decision::format_id(1))
+        .expect("load D-001")
+        .expect("D-001 exists");
+    first.updated_at = crate::core::timefmt::parse("2026-12-08T00:00:00").expect("pinned date");
+    std::fs::write(
+        store.dir().join(format!("{}.md", first.id)),
+        crate::core::decision::render(&first).expect("render D-001"),
+    )
+    .expect("rewrite D-001");
+    store.rebuild().expect("rebuild decisions");
+    (dir, app)
+}
+
+fn open_decisions_tab(app: &mut App) {
+    app.handle_key(key(KeyCode::Char('s')))
+        .expect("open settings");
+    assert_eq!(app.modal.as_ref().unwrap().modal, Modal::Settings);
+    app.modal
+        .as_mut()
+        .unwrap()
+        .set_settings_tab(SettingsTab::Decisions);
+}
+
+#[test]
+fn settings_decisions_tab_lists_rows_and_filters_by_any_tag() {
+    let (_dir, mut app) = decisions_settings_app();
+    open_decisions_tab(&mut app);
+
+    // Every decision shows: title with date on line one, summary below.
+    let rendered = render_at(&mut app, 100, 40);
+    assert!(rendered.contains("Rust everywhere"));
+    assert!(rendered.contains("Core tooling stays Rust"));
+    assert!(rendered.contains("Postgres queue"));
+    assert!(rendered.contains("Filter by tag"));
+    assert!(rendered.contains("☐ lang"));
+
+    // Enter steps into the list and the arrows walk its rows.
+    let modal = app.modal.as_mut().unwrap();
+    modal.focus_field(DialogField::DecisionList);
+    assert!(modal.enter_block());
+    app.handle_key(key(KeyCode::Down)).unwrap();
+    app.handle_key(key(KeyCode::Down)).unwrap();
+    let modal = app.modal.as_ref().unwrap();
+    assert_eq!(modal.decision_selected, 1);
+    assert_eq!(
+        modal
+            .selected_decision()
+            .map(|decision| decision.title.as_str()),
+        Some("Postgres queue")
+    );
+
+    // The tag checklist filters on any selected tag.
+    let modal = app.modal.as_mut().unwrap();
+    modal.focus_field(DialogField::DecisionTags);
+    assert!(modal.enter_block());
+    app.handle_key(key(KeyCode::Down)).unwrap(); // lang
+    app.handle_key(key(KeyCode::Char(' '))).unwrap();
+    let rendered = render_at(&mut app, 100, 40);
+    assert!(rendered.contains("Rust everywhere"));
+    assert!(!rendered.contains("Postgres queue"));
+    let modal = app.modal.as_ref().unwrap();
+    assert_eq!(
+        modal
+            .selected_decision()
+            .map(|decision| decision.title.as_str()),
+        Some("Rust everywhere"),
+        "filtering keeps the selected decision visible"
+    );
+
+    app.handle_key(key(KeyCode::Down)).unwrap(); // storage
+    app.handle_key(key(KeyCode::Char(' '))).unwrap();
+    let rendered = render_at(&mut app, 100, 40);
+    assert!(rendered.contains("Rust everywhere"));
+    assert!(
+        rendered.contains("Postgres queue"),
+        "match any selected tag"
+    );
+
+    app.handle_key(key(KeyCode::Up)).unwrap(); // lang
+    app.handle_key(key(KeyCode::Char(' '))).unwrap();
+    let rendered = render_at(&mut app, 100, 40);
+    assert!(!rendered.contains("Rust everywhere"));
+    assert!(rendered.contains("Postgres queue"));
+    let modal = app.modal.as_ref().unwrap();
+    assert_eq!(
+        modal
+            .selected_decision()
+            .map(|decision| decision.title.as_str()),
+        Some("Postgres queue"),
+        "a filtered-out selection falls back to the clamped slot"
+    );
+
+    app.handle_key(key(KeyCode::Down)).unwrap(); // storage
+    app.handle_key(key(KeyCode::Char(' '))).unwrap();
+    let rendered = render_at(&mut app, 100, 40);
+    assert!(rendered.contains("Rust everywhere"));
+    assert!(rendered.contains("Postgres queue"), "no tag shows all");
+}
+
+#[test]
+fn settings_decisions_tab_resets_filter_when_settings_reopen() {
+    let (_dir, mut app) = decisions_settings_app();
+    open_decisions_tab(&mut app);
+    let modal = app.modal.as_mut().unwrap();
+    modal.focus_field(DialogField::DecisionTags);
+    assert!(modal.enter_block());
+    app.handle_key(key(KeyCode::Down)).unwrap(); // lang
+    app.handle_key(key(KeyCode::Char(' '))).unwrap();
+    assert!(!render_at(&mut app, 100, 40).contains("Postgres queue"));
+
+    // Esc leaves the block, Esc closes the dialog; a browse filter is not
+    // a dirty edit, so the close needs no confirmation.
+    app.handle_key(key(KeyCode::Esc)).unwrap();
+    app.handle_key(key(KeyCode::Esc)).unwrap();
+    assert!(app.modal.is_none());
+
+    open_decisions_tab(&mut app);
+    let modal = app.modal.as_ref().unwrap();
+    assert!(modal.decision_tags.iter().all(|row| !row.selected));
+    assert_eq!(modal.decision_selected, 0);
+    assert!(render_at(&mut app, 100, 40).contains("Postgres queue"));
+}
+
+/// Click on either line of a two-line decision row — the title line or the
+/// summary line — selects that decision, not its neighbour.
+#[test]
+fn settings_decisions_tab_clicks_select_the_clicked_two_line_row() {
+    let (_dir, mut app) = decisions_settings_app();
+    open_decisions_tab(&mut app);
+    let modal = app.modal.as_mut().unwrap();
+    modal.focus_field(DialogField::DecisionList);
+
+    let buffer = rendered_buffer(&mut app, 100, 40);
+    let row_hitbox = |app: &App, index: usize| {
+        app.hitboxes
+            .iter()
+            .find(|hitbox| {
+                matches!(
+                    hitbox.action,
+                    HitAction::ModalOption {
+                        field: DialogField::DecisionList,
+                        index: found,
+                    } if found == index
+                )
+            })
+            .copied()
+            .expect("decision row hitbox")
+    };
+    let click = |app: &mut App, x: u16, y: u16| {
+        app.handle_mouse(MouseEvent {
+            kind: MouseEventKind::Down(MouseButton::Left),
+            column: x,
+            row: y,
+            modifiers: KeyModifiers::NONE,
+        })
+        .expect("click decision row");
+    };
+
+    // Each row hitbox spans both lines of its decision...
+    let hit = row_hitbox(&app, 0);
+    assert_eq!(hit.area.height, 2);
+    assert!(row_text(&buffer, hit.area.y).contains("Rust everywhere"));
+    click(&mut app, hit.area.x, hit.area.y);
+    {
+        let modal = app.modal.as_ref().unwrap();
+        assert_eq!(modal.decision_selected, 0);
+        assert_eq!(
+            modal
+                .selected_decision()
+                .map(|decision| decision.title.as_str()),
+            Some("Rust everywhere")
+        );
+    }
+
+    // ...so the summary line of the first row still selects the first
+    // decision instead of bleeding into the second one.
+    let hit = row_hitbox(&app, 0);
+    assert!(row_text(&buffer, hit.area.y + 1).contains("Core tooling stays Rust"));
+    click(&mut app, hit.area.x, hit.area.y + 1);
+    {
+        let modal = app.modal.as_ref().unwrap();
+        assert_eq!(modal.decision_selected, 0);
+        assert_eq!(
+            modal
+                .selected_decision()
+                .map(|decision| decision.title.as_str()),
+            Some("Rust everywhere")
+        );
+    }
+
+    // And the summary line of the second row selects the second decision.
+    let hit = row_hitbox(&app, 1);
+    assert_eq!(hit.area.height, 2);
+    click(&mut app, hit.area.x, hit.area.y + 1);
+    {
+        let modal = app.modal.as_ref().unwrap();
+        assert_eq!(modal.decision_selected, 1);
+        assert_eq!(
+            modal
+                .selected_decision()
+                .map(|decision| decision.title.as_str()),
+            Some("Postgres queue")
+        );
+    }
+}
+
+/// The row hitboxes follow the tag filter: a click lands on the filtered
+/// row under the pointer, not on the slot the unfiltered list would have.
+#[test]
+fn settings_decisions_tab_clicks_select_through_the_tag_filter() {
+    let (_dir, mut app) = decisions_settings_app();
+    open_decisions_tab(&mut app);
+    {
+        let modal = app.modal.as_mut().unwrap();
+        modal.focus_field(DialogField::DecisionTags);
+        assert!(modal.enter_block());
+    }
+    app.handle_key(key(KeyCode::Down)).unwrap(); // lang
+    app.handle_key(key(KeyCode::Down)).unwrap(); // storage
+    app.handle_key(key(KeyCode::Char(' '))).unwrap();
+    let modal = app.modal.as_mut().unwrap();
+    modal.focus_field(DialogField::DecisionList);
+
+    let buffer = rendered_buffer(&mut app, 100, 40);
+    let hit = app
+        .hitboxes
+        .iter()
+        .find(|hitbox| {
+            matches!(
+                hitbox.action,
+                HitAction::ModalOption {
+                    field: DialogField::DecisionList,
+                    index: 0,
+                }
+            )
+        })
+        .copied()
+        .expect("filtered decision row hitbox");
+    assert_eq!(hit.area.height, 2);
+    assert!(row_text(&buffer, hit.area.y).contains("Postgres queue"));
+    app.handle_mouse(MouseEvent {
+        kind: MouseEventKind::Down(MouseButton::Left),
+        column: hit.area.x,
+        row: hit.area.y + 1,
+        modifiers: KeyModifiers::NONE,
+    })
+    .expect("click filtered row");
+    let modal = app.modal.as_ref().unwrap();
+    assert_eq!(modal.decision_selected, 0);
+    assert_eq!(
+        modal
+            .selected_decision()
+            .map(|decision| decision.title.as_str()),
+        Some("Postgres queue")
+    );
+}
+
+/// With more decisions than the viewport shows, the row hitboxes follow the
+/// scroll: every visible row's two lines match the rule rendered there.
+#[test]
+fn settings_decisions_tab_clicks_track_a_scrolled_two_line_list() {
+    let (dir, mut app) = settings_app();
+    let store = crate::core::decision::DecisionStore::new(dir.path());
+    for n in 1..=7 {
+        store
+            .create(crate::core::decision::NewDecision {
+                title: format!("Rule {n}"),
+                summary: format!("Summary {n}"),
+                body: "body".into(),
+                reason: "because".into(),
+                status: crate::core::decision::DecisionStatus::Active,
+                tags: Vec::new(),
+            })
+            .expect("create decision");
+    }
+    open_decisions_tab(&mut app);
+    {
+        let modal = app.modal.as_mut().unwrap();
+        modal.focus_field(DialogField::DecisionList);
+        assert!(modal.enter_block());
+    }
+    app.handle_key(key(KeyCode::End)).unwrap(); // scroll to the last row
+
+    // Walk the visible rows bottom-up so every click leaves the next row
+    // on screen, re-rendering between clicks the way the live TUI does.
+    for index in (2..7).rev() {
+        let expected_title = format!("Rule {}", index + 1);
+        let buffer = rendered_buffer(&mut app, 100, 40);
+        let hit = app
+            .hitboxes
+            .iter()
+            .find(|hitbox| {
+                matches!(
+                    hitbox.action,
+                    HitAction::ModalOption {
+                        field: DialogField::DecisionList,
+                        index: found,
+                    } if found == index
+                )
+            })
+            .copied()
+            .expect("scrolled decision row hitbox");
+        assert_eq!(hit.area.height, 2);
+        // Both lines of the hitbox sit on the rule it selects: the title
+        // line and the summary line beneath it.
+        assert!(
+            row_text(&buffer, hit.area.y).contains(&format!("Rule {}", index + 1)),
+            "row hitbox {index} must start on its own title line"
+        );
+        assert!(
+            row_text(&buffer, hit.area.y + 1).contains(&format!("Summary {}", index + 1)),
+            "row hitbox {index} must cover its own summary line"
+        );
+        app.handle_mouse(MouseEvent {
+            kind: MouseEventKind::Down(MouseButton::Left),
+            column: hit.area.x,
+            row: hit.area.y + 1,
+            modifiers: KeyModifiers::NONE,
+        })
+        .expect("click scrolled row");
+        let modal = app.modal.as_ref().unwrap();
+        assert_eq!(modal.decision_selected, index);
+        assert_eq!(
+            modal
+                .selected_decision()
+                .map(|decision| decision.title.as_str()),
+            Some(expected_title.as_str()),
+        );
+    }
+}
+
+#[test]
+fn decisions_popup_opens_on_enter_and_n_and_cancels_without_changes() {
+    let (dir, mut app) = decisions_settings_app();
+    let store = crate::core::decision::DecisionStore::new(dir.path());
+    open_decisions_tab(&mut app);
+
+    // Enter inside the list opens the record under the cursor.
+    let modal = app.modal.as_mut().unwrap();
+    modal.focus_field(DialogField::DecisionList);
+    assert!(modal.enter_block());
+    app.handle_key(key(KeyCode::Down)).unwrap(); // D-002
+    app.handle_key(key(KeyCode::Enter)).unwrap();
+    {
+        let modal = app.modal.as_ref().unwrap();
+        assert!(modal.popup_open());
+        assert_eq!(modal.active_field(), DialogField::DecisionTitle);
+        let edits = modal.decision_edits().expect("popup edits");
+        assert_eq!(
+            edits.snapshot.as_ref().map(|d| d.id.as_str()),
+            Some("D-002")
+        );
+        assert_eq!(edits.title, "Postgres queue");
+        assert_eq!(edits.status, crate::core::decision::DecisionStatus::Active);
+    }
+    assert!(render_at(&mut app, 100, 40).contains("D-002 · last change"));
+
+    // Typing edits the staged copy only; Esc leaves the block, Esc cancels.
+    type_text(&mut app, "X");
+    app.handle_key(key(KeyCode::Esc)).unwrap();
+    app.handle_key(key(KeyCode::Esc)).unwrap();
+    {
+        let modal = app.modal.as_ref().unwrap();
+        assert!(!modal.popup_open());
+        assert_eq!(modal.active_field(), DialogField::DecisionList);
+    }
+    let decision = store.get("D-002").unwrap().expect("decision survives");
+    assert_eq!(decision.title, "Postgres queue");
+
+    // `n` opens a blank record; cancelling it creates nothing.
+    app.handle_key(key(KeyCode::Char('n'))).unwrap();
+    {
+        let modal = app.modal.as_ref().unwrap();
+        assert!(modal.popup_open());
+        let edits = modal.decision_edits().expect("blank edits");
+        assert!(edits.snapshot.is_none());
+        assert_eq!(edits.title, "");
+        assert_eq!(edits.status, crate::core::decision::DecisionStatus::Active);
+    }
+    assert!(render_at(&mut app, 100, 40).contains("New decision"));
+    app.handle_key(key(KeyCode::Esc)).unwrap();
+    assert!(!app.modal.as_ref().unwrap().popup_open());
+    assert!(store.get("D-003").unwrap().is_none());
+}
+
+#[test]
+fn decisions_popup_creates_a_record_and_refreshes_rows_and_tags() {
+    let (dir, mut app) = decisions_settings_app();
+    let store = crate::core::decision::DecisionStore::new(dir.path());
+    open_decisions_tab(&mut app);
+
+    app.handle_key(key(KeyCode::Char('n'))).unwrap();
+
+    // An empty title refuses the save and keeps the popup open.
+    app.handle_key(KeyEvent::new(KeyCode::Char('s'), KeyModifiers::CONTROL))
+        .unwrap();
+    {
+        let modal = app.modal.as_ref().unwrap();
+        assert!(modal.popup_open());
+        assert_eq!(modal.active_field(), DialogField::DecisionTitle);
+    }
+    assert!(
+        render_at(&mut app, 100, 40).contains("single non-empty line"),
+        "empty-title error on screen"
+    );
+    assert!(store.get("D-003").unwrap().is_none());
+
+    // Fill the record: Title → Summary → Body → Reason → Tags → Status.
+    type_text(&mut app, "No Windows-only steps");
+    app.handle_key(key(KeyCode::Tab)).unwrap();
+    type_text(&mut app, "CI runs on Linux");
+    app.handle_key(key(KeyCode::Tab)).unwrap();
+    type_text(&mut app, "Every workflow step runs in containers.");
+    app.handle_key(key(KeyCode::Tab)).unwrap();
+    type_text(&mut app, "Reproducibility");
+    app.handle_key(key(KeyCode::Tab)).unwrap();
+    type_text(&mut app, "ci, windows");
+    app.handle_key(key(KeyCode::Tab)).unwrap();
+    app.handle_key(key(KeyCode::Char(' '))).unwrap(); // Active → Superseded
+    // Esc leaves the block, Down walks to Save; Enter only presses a button
+    // from block-pick mode (the same flow as the Options popup).
+    app.handle_key(key(KeyCode::Esc)).unwrap();
+    app.handle_key(key(KeyCode::Down)).unwrap(); // to Save
+    assert_eq!(
+        app.modal.as_ref().unwrap().active_field(),
+        DialogField::Confirm
+    );
+    assert_eq!(
+        app.modal
+            .as_ref()
+            .unwrap()
+            .decision_edits()
+            .expect("edits")
+            .status,
+        crate::core::decision::DecisionStatus::Superseded
+    );
+    app.handle_key(key(KeyCode::Enter)).unwrap();
+    assert!(!app.modal.as_ref().unwrap().popup_open());
+
+    let created = store.get("D-003").unwrap().expect("created");
+    assert_eq!(created.title, "No Windows-only steps");
+    assert_eq!(created.summary, "CI runs on Linux");
+    assert_eq!(created.body, "Every workflow step runs in containers.");
+    assert_eq!(created.reason, "Reproducibility");
+    assert_eq!(created.tags, vec!["ci", "windows"]);
+    assert_eq!(
+        created.status,
+        crate::core::decision::DecisionStatus::Superseded
+    );
+
+    // The tab shows the new record and its tags joined the checklist.
+    let modal = app.modal.as_ref().unwrap();
+    assert!(modal.decisions.iter().any(|d| d.id == "D-003"));
+    assert!(modal.decision_tags.iter().any(|row| row.tag == "ci"));
+    assert!(modal.decision_tags.iter().any(|row| row.tag == "windows"));
+    assert_eq!(
+        modal
+            .selected_decision()
+            .map(|decision| decision.title.as_str()),
+        Some("No Windows-only steps"),
+        "selection follows the saved record"
+    );
+    let rendered = render_at(&mut app, 100, 40);
+    assert!(rendered.contains("No Windows-only steps"));
+    assert!(rendered.contains("☐ windows"));
+}
+
+#[test]
+fn decisions_popup_edits_an_existing_record_via_ctrl_s() {
+    let (dir, mut app) = decisions_settings_app();
+    let store = crate::core::decision::DecisionStore::new(dir.path());
+    open_decisions_tab(&mut app);
+
+    let modal = app.modal.as_mut().unwrap();
+    modal.focus_field(DialogField::DecisionList);
+    assert!(modal.enter_block());
+    app.handle_key(key(KeyCode::Enter)).unwrap(); // D-001 under the cursor
+    assert!(app.modal.as_ref().unwrap().popup_open());
+    let before = store.get("D-001").unwrap().unwrap();
+
+    // Title → Summary → Body → Reason → TagList, then replace the tags.
+    for _ in 0..4 {
+        app.handle_key(key(KeyCode::Down)).unwrap();
+    }
+    assert_eq!(
+        app.modal.as_ref().unwrap().active_field(),
+        DialogField::DecisionTagList
+    );
+    // The prefilled field starts with the cursor at line start: step inside
+    // the block, jump to the end, then append.
+    app.handle_key(key(KeyCode::Enter)).unwrap();
+    app.handle_key(key(KeyCode::End)).unwrap();
+    type_text(&mut app, ", tooling");
+    app.handle_key(KeyEvent::new(KeyCode::Char('s'), KeyModifiers::CONTROL))
+        .unwrap();
+    assert!(!app.modal.as_ref().unwrap().popup_open());
+
+    let edited = store.get("D-001").unwrap().unwrap();
+    assert_eq!(edited.title, "Rust everywhere", "title untouched");
+    assert_eq!(edited.tags, vec!["lang", "arch", "tooling"]);
+    assert_eq!(edited.created_at, before.created_at, "created_at survives");
+    let modal = app.modal.as_ref().unwrap();
+    assert_eq!(
+        modal
+            .selected_decision()
+            .map(|decision| decision.id.as_str()),
+        Some("D-001"),
+        "selection stays on the edited record"
+    );
+}
+
+#[test]
+fn decision_tag_editor_text_round_trips_comma_bearing_tags() {
+    use super::dialogs::{decision_tags_editor_text, parse_decision_tags_editor_text};
+
+    // Ordinary entry is unchanged: plain commas split into separate tags.
+    assert_eq!(
+        parse_decision_tags_editor_text("ci, windows"),
+        vec!["ci", "windows"]
+    );
+    assert_eq!(parse_decision_tags_editor_text("rust,"), vec!["rust"]);
+    assert_eq!(parse_decision_tags_editor_text(""), Vec::<String>::new());
+
+    // The staged text escapes commas inside a stored tag; the round trip
+    // through the editor keeps it one tag next to plain tags.
+    let tags = vec!["lang".to_owned(), "ci, windows".to_owned()];
+    let text = decision_tags_editor_text(&tags);
+    assert_eq!(text, "lang, ci\\, windows");
+    assert_eq!(parse_decision_tags_editor_text(&text), tags);
+
+    // A lone comma tag and a literal-backslash tag round trip too.
+    for tags in [vec!["a,b".to_owned()], vec!["C:\\path".to_owned()]] {
+        assert_eq!(
+            parse_decision_tags_editor_text(&decision_tags_editor_text(&tags)),
+            tags
+        );
+    }
+
+    // A typed escape is the deliberate way to enter a comma tag, while a
+    // backslash that escapes nothing keeps its literal meaning.
+    assert_eq!(parse_decision_tags_editor_text("a\\,b"), vec!["a,b"]);
+    assert_eq!(
+        parse_decision_tags_editor_text("C:\\path"),
+        vec!["C:\\path"]
+    );
+}
+
+#[test]
+fn decisions_popup_preserves_comma_bearing_tags_through_edit_and_save() {
+    let (dir, mut app) = decisions_settings_app();
+    let store = crate::core::decision::DecisionStore::new(dir.path());
+    store
+        .create(crate::core::decision::NewDecision {
+            title: "Comma tag rule".into(),
+            summary: "Carries a tag with a comma".into(),
+            body: "body".into(),
+            reason: "because".into(),
+            status: crate::core::decision::DecisionStatus::Active,
+            tags: vec!["rust".into(), "ci, windows".into()],
+        })
+        .expect("create decision");
+    open_decisions_tab(&mut app);
+
+    // Select the new row (third in numeric-id order) and open the editor.
+    let modal = app.modal.as_mut().unwrap();
+    modal.focus_field(DialogField::DecisionList);
+    assert!(modal.enter_block());
+    app.handle_key(key(KeyCode::Down)).unwrap();
+    app.handle_key(key(KeyCode::Down)).unwrap();
+    app.handle_key(key(KeyCode::Enter)).unwrap();
+    assert!(app.modal.as_ref().unwrap().popup_open());
+
+    // The staged tag field keeps the comma tag escaped; saving without
+    // touching it stores the same two tags.
+    {
+        let modal = app.modal.as_ref().unwrap();
+        assert_eq!(
+            modal.decision_edits().expect("edits").tags,
+            vec!["rust", "ci, windows"]
+        );
+    }
+    app.handle_key(KeyEvent::new(KeyCode::Char('s'), KeyModifiers::CONTROL))
+        .unwrap();
+    assert!(!app.modal.as_ref().unwrap().popup_open());
+    let saved = store.get("D-003").unwrap().expect("saved");
+    assert_eq!(
+        saved.tags,
+        vec!["rust".to_owned(), "ci, windows".to_owned()]
+    );
+
+    // Reopen and append an ordinary tag: the appended comma splits while the
+    // escaped comma stays inside the one tag.
+    let modal = app.modal.as_mut().unwrap();
+    modal.focus_field(DialogField::DecisionList);
+    assert!(modal.enter_block());
+    app.handle_key(key(KeyCode::Down)).unwrap();
+    app.handle_key(key(KeyCode::Down)).unwrap();
+    app.handle_key(key(KeyCode::Enter)).unwrap();
+    for _ in 0..4 {
+        app.handle_key(key(KeyCode::Down)).unwrap();
+    }
+    assert_eq!(
+        app.modal.as_ref().unwrap().active_field(),
+        DialogField::DecisionTagList
+    );
+    app.handle_key(key(KeyCode::Enter)).unwrap();
+    app.handle_key(key(KeyCode::End)).unwrap();
+    type_text(&mut app, ", tooling");
+    app.handle_key(KeyEvent::new(KeyCode::Char('s'), KeyModifiers::CONTROL))
+        .unwrap();
+    let edited = store.get("D-003").unwrap().unwrap();
+    assert_eq!(
+        edited.tags,
+        vec![
+            "rust".to_owned(),
+            "ci, windows".to_owned(),
+            "tooling".to_owned()
+        ]
+    );
+}
+
+#[test]
+fn decisions_popup_delete_cancel_confirm_and_last_item() {
+    let (dir, mut app) = decisions_settings_app();
+    let store = crate::core::decision::DecisionStore::new(dir.path());
+    open_decisions_tab(&mut app);
+    let modal = app.modal.as_mut().unwrap();
+    modal.focus_field(DialogField::DecisionTags);
+    assert!(modal.enter_block());
+    app.handle_key(key(KeyCode::Down)).unwrap(); // lang
+    app.handle_key(key(KeyCode::Char(' '))).unwrap();
+    let modal = app.modal.as_mut().unwrap();
+    modal.focus_field(DialogField::DecisionList);
+    assert!(modal.enter_block());
+    app.handle_key(key(KeyCode::Enter)).unwrap();
+    type_text(&mut app, "X");
+    let staged = app.modal.as_ref().unwrap().decision_edits().unwrap().title;
+    let delete = KeyEvent::new(KeyCode::Char('d'), KeyModifiers::CONTROL);
+    app.handle_key(delete).unwrap();
+    assert!(render_at(&mut app, 100, 40).contains("Delete decision D-001?"));
+    app.handle_key(key(KeyCode::Enter)).unwrap(); // default No
+    assert_eq!(
+        app.modal.as_ref().unwrap().decision_edits().unwrap().title,
+        staged
+    );
+    assert_eq!(
+        store.get("D-001").unwrap().unwrap().title,
+        "Rust everywhere"
+    );
+
+    app.handle_key(delete).unwrap();
+    app.handle_key(key(KeyCode::Char('y'))).unwrap();
+    assert!(store.get("D-001").unwrap().is_none());
+    assert!(store.get("D-002").unwrap().is_some());
+    let modal = app.modal.as_ref().unwrap();
+    assert!(!modal.popup_open());
+    assert_eq!(modal.selected_decision().unwrap().id, "D-002");
+    assert_eq!(modal.decision_selected, 0);
+
+    let modal = app.modal.as_mut().unwrap();
+    modal.focus_field(DialogField::DecisionList);
+    assert!(modal.enter_block());
+    app.handle_key(key(KeyCode::Enter)).unwrap();
+    app.handle_key(delete).unwrap();
+    app.handle_key(key(KeyCode::Char('y'))).unwrap();
+    let modal = app.modal.as_ref().unwrap();
+    assert!(!modal.popup_open());
+    assert!(modal.selected_decision().is_none());
+    assert_eq!(modal.decision_selected, 0);
+    assert!(store.get("D-002").unwrap().is_none());
+
+    app.handle_key(key(KeyCode::Char('n'))).unwrap();
+    app.handle_key(delete).unwrap();
+    assert!(!app.modal.as_ref().unwrap().decision_delete_confirm);
+    assert!(!render_at(&mut app, 100, 40).contains("Ctrl+D delete"));
+}
+
+#[test]
+fn decisions_popup_delete_missing_keeps_editor_and_edits() {
+    let (dir, mut app) = decisions_settings_app();
+    let store = crate::core::decision::DecisionStore::new(dir.path());
+    open_decisions_tab(&mut app);
+    let modal = app.modal.as_mut().unwrap();
+    modal.focus_field(DialogField::DecisionList);
+    assert!(modal.enter_block());
+    app.handle_key(key(KeyCode::Enter)).unwrap();
+    type_text(&mut app, "X");
+    let staged = app.modal.as_ref().unwrap().decision_edits().unwrap().title;
+    assert!(store.delete("D-001").unwrap());
+    app.handle_key(KeyEvent::new(KeyCode::Char('d'), KeyModifiers::CONTROL))
+        .unwrap();
+    app.handle_key(key(KeyCode::Char('y'))).unwrap();
+    let modal = app.modal.as_ref().unwrap();
+    assert!(modal.popup_open());
+    assert_eq!(modal.decision_edits().unwrap().title, staged);
+    assert!(modal.error.as_deref().unwrap().contains("not found"));
+}
+
+#[test]
+fn decisions_popup_stale_save_is_refused_and_keeps_unsaved_input() {
+    let (dir, mut app) = decisions_settings_app();
+    let store = crate::core::decision::DecisionStore::new(dir.path());
+    open_decisions_tab(&mut app);
+    let modal = app.modal.as_mut().unwrap();
+    modal.focus_field(DialogField::DecisionList);
+    assert!(modal.enter_block());
+    app.handle_key(key(KeyCode::Enter)).unwrap(); // D-001 under the cursor
+    type_text(&mut app, "X");
+    let staged = app.modal.as_ref().unwrap().decision_edits().unwrap().title;
+
+    // Another writer lands while the popup is open.
+    store
+        .update("D-001", None, |decision| {
+            decision.summary = "Changed underneath".into();
+            Ok(())
+        })
+        .unwrap();
+
+    app.handle_key(KeyEvent::new(KeyCode::Char('s'), KeyModifiers::CONTROL))
+        .unwrap();
+    let modal = app.modal.as_ref().unwrap();
+    assert!(modal.popup_open(), "a stale save keeps the editor open");
+    assert_eq!(modal.decision_edits().unwrap().title, staged);
+    let error = modal.error.as_deref().expect("the conflict is reported");
+    assert!(error.contains("changed elsewhere"), "{error}");
+
+    let decision = store.get("D-001").unwrap().unwrap();
+    assert_eq!(decision.title, "Rust everywhere", "stale title not written");
+    assert_eq!(decision.summary, "Changed underneath");
+}
+
+#[test]
+fn decisions_popup_save_after_an_external_delete_is_refused() {
+    let (dir, mut app) = decisions_settings_app();
+    let store = crate::core::decision::DecisionStore::new(dir.path());
+    open_decisions_tab(&mut app);
+    let modal = app.modal.as_mut().unwrap();
+    modal.focus_field(DialogField::DecisionList);
+    assert!(modal.enter_block());
+    app.handle_key(key(KeyCode::Enter)).unwrap(); // D-001 under the cursor
+    type_text(&mut app, "X");
+    let staged = app.modal.as_ref().unwrap().decision_edits().unwrap().title;
+    assert!(store.delete("D-001").unwrap());
+
+    app.handle_key(KeyEvent::new(KeyCode::Char('s'), KeyModifiers::CONTROL))
+        .unwrap();
+    let modal = app.modal.as_ref().unwrap();
+    assert!(modal.popup_open(), "a refused save keeps the editor open");
+    assert_eq!(modal.decision_edits().unwrap().title, staged);
+    let error = modal.error.as_deref().expect("the conflict is reported");
+    assert!(error.contains("not found"), "{error}");
+    assert!(store.get("D-001").unwrap().is_none());
+}
+
+#[test]
+fn decisions_popup_renders_the_record_editor() {
+    let (_dir, mut app) = decisions_settings_app();
+    open_decisions_tab(&mut app);
+    let modal = app.modal.as_mut().unwrap();
+    modal.focus_field(DialogField::DecisionList);
+    assert!(modal.enter_block());
+    app.handle_key(key(KeyCode::Enter)).unwrap(); // D-001 under the cursor
+    insta::assert_snapshot!("decisions_popup_editor", render_at(&mut app, 100, 40));
+}
+
+#[test]
+fn settings_decisions_tab_dates_turn_red_past_the_global_threshold() {
+    let (_dir, mut app) = decisions_settings_app();
+    let store = crate::core::decision::DecisionStore::new(_dir.path());
+    let fresh_date = store
+        .get(&crate::core::decision::format_id(2))
+        .unwrap()
+        .unwrap()
+        .updated_at
+        .format("%d.%m.%Y")
+        .to_string();
+    {
+        // Age D-1 well past the threshold, written straight to the file
+        // because `save` would stamp it fresh again.
+        let mut decision = store
+            .get(&crate::core::decision::format_id(1))
+            .unwrap()
+            .unwrap();
+        decision.updated_at = crate::core::timefmt::now() - chrono::Duration::days(100);
+        let old_date = decision.updated_at.format("%d.%m.%Y").to_string();
+        std::fs::write(
+            store.dir().join(format!("{}.md", decision.id)),
+            crate::core::decision::render(&decision).unwrap(),
+        )
+        .unwrap();
+        store.rebuild().unwrap();
+
+        open_decisions_tab(&mut app);
+        // The global threshold (default 60) is captured at open; 0 disables.
+        let modal = app.modal.as_ref().unwrap();
+        assert_eq!(
+            modal.decision_stale_threshold,
+            crate::core::global::DEFAULT_DECISION_STALE_DAYS
+        );
+        assert!(modal.decision_is_stale(&modal.decisions[0], crate::core::timefmt::now()));
+
+        let rendered = render_at(&mut app, 100, 40);
+        let row = rendered
+            .lines()
+            .enumerate()
+            .find(|(_, line)| line.contains("Rust everywhere"))
+            .expect("stale decision row on screen");
+        let y = row.0 as u16;
+        let x = row.1.find(&old_date).expect("stale date on the title line") as u16;
+        assert_eq!(style_at(&mut app, 100, 40, x, y).fg, Some(app.theme.err));
+
+        let row = rendered
+            .lines()
+            .enumerate()
+            .find(|(_, line)| line.contains("Postgres queue"))
+            .expect("fresh decision row on screen");
+        let y = row.0 as u16;
+        let x = row
+            .1
+            .find(&fresh_date)
+            .expect("fresh date on the title line") as u16;
+        assert_eq!(style_at(&mut app, 100, 40, x, y).fg, Some(app.theme.muted));
+    }
+}
+
+#[test]
+fn decisions_popup_delete_refuses_an_unseen_replacement_and_tells_how_to_reload() {
+    let (dir, mut app) = decisions_settings_app();
+    let store = crate::core::decision::DecisionStore::new(dir.path());
+    open_decisions_tab(&mut app);
+    let modal = app.modal.as_mut().unwrap();
+    modal.focus_field(DialogField::DecisionList);
+    assert!(modal.enter_block());
+    app.handle_key(key(KeyCode::Enter)).unwrap(); // D-001 under the cursor
+    type_text(&mut app, "X");
+    let staged = app.modal.as_ref().unwrap().decision_edits().unwrap().title;
+
+    // A sync collision renumbering seats another rule under D-001 while the
+    // editor shows the old one.
+    let mut winner = store.get("D-001").unwrap().unwrap();
+    winner.title = "The winner".into();
+    winner.summary = "written by sync".into();
+    std::fs::write(
+        store.dir().join("D-001.md"),
+        crate::core::decision::render(&winner).unwrap(),
+    )
+    .unwrap();
+
+    app.handle_key(KeyEvent::new(KeyCode::Char('d'), KeyModifiers::CONTROL))
+        .unwrap();
+    app.handle_key(key(KeyCode::Char('y'))).unwrap();
+    let modal = app.modal.as_ref().unwrap();
+    assert!(modal.popup_open(), "a refused delete keeps the editor");
+    assert!(!modal.decision_delete_confirm);
+    assert_eq!(modal.decision_edits().unwrap().title, staged);
+    let error = modal.error.as_deref().expect("the refusal is reported");
+    assert!(error.contains("delete refused"), "{error}");
+    assert!(error.contains("reopen to reload"), "{error}");
+    let rendered = render_at(&mut app, 100, 40);
+    assert!(
+        rendered.contains("reopen to reload"),
+        "the way out is on screen, not cut off: {rendered}"
+    );
+    assert_eq!(store.get("D-001").unwrap().unwrap().title, "The winner");
+
+    // The same record, reloaded, deletes; the editor closes. Esc leaves the
+    // block, Esc again closes the popup.
+    app.handle_key(key(KeyCode::Esc)).unwrap();
+    app.handle_key(key(KeyCode::Esc)).unwrap();
+    assert!(!app.modal.as_ref().unwrap().popup_open());
+    let modal = app.modal.as_mut().unwrap();
+    modal.focus_field(DialogField::DecisionList);
+    assert!(modal.enter_block());
+    app.handle_key(key(KeyCode::Enter)).unwrap();
+    app.handle_key(KeyEvent::new(KeyCode::Char('d'), KeyModifiers::CONTROL))
+        .unwrap();
+    app.handle_key(key(KeyCode::Char('y'))).unwrap();
+    assert!(store.get("D-001").unwrap().is_none());
+    assert!(!app.modal.as_ref().unwrap().popup_open());
+}
+
+#[test]
+fn decisions_popup_refused_save_tells_how_to_reload() {
+    let (dir, mut app) = decisions_settings_app();
+    let store = crate::core::decision::DecisionStore::new(dir.path());
+    open_decisions_tab(&mut app);
+    let modal = app.modal.as_mut().unwrap();
+    modal.focus_field(DialogField::DecisionList);
+    assert!(modal.enter_block());
+    app.handle_key(key(KeyCode::Enter)).unwrap();
+    store
+        .update("D-001", None, |decision| {
+            decision.summary = "Changed underneath".into();
+            Ok(())
+        })
+        .unwrap();
+    app.handle_key(KeyEvent::new(KeyCode::Char('s'), KeyModifiers::CONTROL))
+        .unwrap();
+    let error = app
+        .modal
+        .as_ref()
+        .unwrap()
+        .error
+        .as_deref()
+        .unwrap()
+        .to_string();
+    assert!(error.contains("save refused"), "{error}");
+    assert!(error.contains("reopen to reload"), "{error}");
+    assert!(
+        render_at(&mut app, 100, 40).contains("reopen to reload"),
+        "the way out is on screen"
+    );
+}
+
+#[test]
+fn decisions_popup_delete_button_opens_the_confirm_by_keyboard_and_mouse() {
+    let (dir, mut app) = decisions_settings_app();
+    let store = crate::core::decision::DecisionStore::new(dir.path());
+    open_decisions_tab(&mut app);
+    let modal = app.modal.as_mut().unwrap();
+    modal.focus_field(DialogField::DecisionList);
+    assert!(modal.enter_block());
+    app.handle_key(key(KeyCode::Enter)).unwrap(); // D-001
+    let rendered = render_at(&mut app, 100, 40);
+    assert!(
+        rendered.contains("[ Save ]  [ Delete ]  [ Cancel ]"),
+        "{rendered}"
+    );
+
+    // Keyboard: Right from Save reaches Delete, Enter asks.
+    let modal = app.modal.as_mut().unwrap();
+    modal.focus_field(DialogField::Confirm);
+    app.handle_key(key(KeyCode::Right)).unwrap();
+    assert_eq!(
+        app.modal.as_ref().unwrap().active_field(),
+        DialogField::DecisionDelete
+    );
+    app.handle_key(key(KeyCode::Left)).unwrap();
+    assert_eq!(
+        app.modal.as_ref().unwrap().active_field(),
+        DialogField::Confirm
+    );
+    app.handle_key(key(KeyCode::Right)).unwrap();
+    app.handle_key(key(KeyCode::Enter)).unwrap();
+    assert!(app.modal.as_ref().unwrap().decision_delete_confirm);
+    assert!(render_at(&mut app, 100, 40).contains("Delete decision D-001?"));
+    app.handle_key(key(KeyCode::Char('n'))).unwrap();
+    assert!(!app.modal.as_ref().unwrap().decision_delete_confirm);
+    assert!(store.get("D-001").unwrap().is_some(), "No keeps the record");
+
+    // Mouse: the Delete hitbox asks the same question.
+    render_at(&mut app, 100, 40);
+    let delete = app
+        .hitboxes
+        .iter()
+        .find(|hitbox| hitbox.action == HitAction::ModalButton(ModalButton::Delete))
+        .copied()
+        .expect("Delete is clickable");
+    app.handle_mouse(MouseEvent {
+        kind: MouseEventKind::Down(MouseButton::Left),
+        column: delete.area.x,
+        row: delete.area.y,
+        modifiers: KeyModifiers::empty(),
+    })
+    .unwrap();
+    app.handle_mouse(MouseEvent {
+        kind: MouseEventKind::Up(MouseButton::Left),
+        column: delete.area.x,
+        row: delete.area.y,
+        modifiers: KeyModifiers::empty(),
+    })
+    .unwrap();
+    assert!(app.modal.as_ref().unwrap().decision_delete_confirm);
+    app.handle_key(key(KeyCode::Char('y'))).unwrap();
+    assert!(store.get("D-001").unwrap().is_none());
+    assert!(!app.modal.as_ref().unwrap().popup_open());
+
+    // A new record has nothing to delete: no button, and Tab never lands on it.
+    let modal = app.modal.as_mut().unwrap();
+    modal.focus_field(DialogField::DecisionList);
+    app.handle_key(key(KeyCode::Char('n'))).unwrap();
+    let rendered = render_at(&mut app, 100, 40);
+    assert!(rendered.contains("[ Save ]  [ Cancel ]"), "{rendered}");
+    assert!(!rendered.contains("[ Delete ]"), "{rendered}");
+    assert!(
+        !app.hitboxes
+            .iter()
+            .any(|hitbox| hitbox.action == HitAction::ModalButton(ModalButton::Delete))
+    );
+    for _ in 0..10 {
+        app.handle_key(key(KeyCode::Tab)).unwrap();
+        assert_ne!(
+            app.modal.as_ref().unwrap().active_field(),
+            DialogField::DecisionDelete
+        );
+    }
+}
+
+#[test]
+fn settings_decisions_tab_rows_lead_with_date_and_status() {
+    let (dir, mut app) = decisions_settings_app();
+    let store = crate::core::decision::DecisionStore::new(dir.path());
+    let long = "A rule whose title goes on".to_string() + &" and on".repeat(30);
+    store
+        .create(crate::core::decision::NewDecision {
+            title: long.clone(),
+            summary: "short summary".into(),
+            body: String::new(),
+            reason: String::new(),
+            status: crate::core::decision::DecisionStatus::Superseded,
+            tags: Vec::new(),
+        })
+        .unwrap();
+    let third = store.get("D-003").unwrap().unwrap();
+    open_decisions_tab(&mut app);
+
+    // 80 columns: the list is about fifty wide and four rows tall, the
+    // title far longer.
+    let first = store.get("D-001").unwrap().unwrap();
+    let first_date = first.updated_at.format("%d.%m.%Y").to_string();
+    let rendered = render_at(&mut app, 80, 24);
+    let lines: Vec<&str> = rendered.lines().collect();
+    let first_row = lines
+        .iter()
+        .position(|line| line.contains("Rust everywhere"))
+        .expect("first row");
+    assert!(lines[first_row].contains(&first_date));
+    assert!(lines[first_row + 1].contains("active"));
+    assert!(lines[first_row + 1].contains("Core tooling stays Rust"));
+
+    // End selects the long superseded rule and scrolls it into view.
+    let modal = app.modal.as_mut().unwrap();
+    modal.focus_field(DialogField::DecisionList);
+    assert!(modal.enter_block());
+    app.handle_key(key(KeyCode::End)).unwrap();
+    let date = third.updated_at.format("%d.%m.%Y").to_string();
+    let rendered = render_at(&mut app, 80, 24);
+    let lines: Vec<&str> = rendered.lines().collect();
+    let title_row = lines
+        .iter()
+        .position(|line| line.contains("A rule whose title goes on"))
+        .expect("long title row");
+    assert!(
+        lines[title_row].contains(&date),
+        "the date survives a long title: {:?}",
+        &lines[title_row]
+    );
+    assert!(
+        lines[title_row].contains(&format!("› {date}  A rule whose title goes on")),
+        "date leads the row: {:?}",
+        &lines[title_row]
+    );
+    assert!(
+        lines[title_row + 1].contains("superseded"),
+        "status on the summary line: {:?}",
+        &lines[title_row + 1]
+    );
+    assert!(lines[title_row + 1].contains("short summary"));
+}
+
+#[test]
+fn settings_decisions_tab_keeps_tab_strip_behavior() {
+    let (_dir, mut app) = decisions_settings_app();
+    open_decisions_tab(&mut app);
+    assert_eq!(
+        app.modal.as_ref().unwrap().settings_tab,
+        SettingsTab::Decisions
+    );
+    // Left/Right still walk the strip from the Decisions tab.
+    app.handle_key(key(KeyCode::Right)).unwrap();
+    assert_eq!(
+        app.modal.as_ref().unwrap().settings_tab,
+        SettingsTab::Instructions
+    );
+    app.handle_key(key(KeyCode::Left)).unwrap();
+    assert_eq!(
+        app.modal.as_ref().unwrap().settings_tab,
+        SettingsTab::Decisions
+    );
+    app.handle_key(key(KeyCode::Left)).unwrap();
+    assert_eq!(
+        app.modal.as_ref().unwrap().settings_tab,
+        SettingsTab::Executor
+    );
 }
 
 /// The Prompt tab edits `instructions:` in the project config: Enter breaks
@@ -11329,6 +12456,95 @@ fn projects_screen_global_settings_project_sort_persists_to_the_store() {
     assert_eq!(saved.project_sort(), "smart");
     assert_eq!(saved.archive_retention_days(), 0);
 
+    let _ = std::fs::remove_dir_all(&work);
+}
+
+#[test]
+fn global_settings_decision_stale_days_round_trips() {
+    let work = std::path::PathBuf::from("/tmp/k4ai-decision-stale");
+    let _ = std::fs::remove_dir_all(&work);
+    let (store_dir, mut app) = projects_app(&work, None);
+    app.handle_key(key(KeyCode::Char('s')))
+        .expect("open global settings");
+    assert_eq!(
+        app.modal
+            .as_ref()
+            .expect("modal")
+            .decision_stale_days
+            .lines(),
+        &["60"]
+    );
+    app.modal
+        .as_mut()
+        .unwrap()
+        .focus_field(DialogField::DecisionStaleDays);
+    let rendered = render_snapshot(&mut app);
+    assert!(
+        rendered.contains("Decision stale, days (0 = off)"),
+        "{rendered}"
+    );
+
+    *app.modal.as_mut().unwrap().decision_stale_days = super::dialogs::one_line("nope");
+    app.modal
+        .as_mut()
+        .unwrap()
+        .focus_field(DialogField::Confirm);
+    app.handle_key(key(KeyCode::Enter)).expect("reject");
+    assert!(
+        app.modal.is_some(),
+        "invalid input must keep the dialog open"
+    );
+    assert!(
+        app.status
+            .contains("Decision stale days must be a non-negative number of days"),
+        "{}",
+        app.status
+    );
+    *app.modal.as_mut().unwrap().decision_stale_days = super::dialogs::one_line("-1");
+    app.modal
+        .as_mut()
+        .unwrap()
+        .focus_field(DialogField::Confirm);
+    app.handle_key(key(KeyCode::Enter))
+        .expect("reject negative");
+    assert!(app.modal.is_some());
+    assert!(
+        app.status
+            .contains("Decision stale days must be a non-negative number of days"),
+        "{}",
+        app.status
+    );
+
+    *app.modal.as_mut().unwrap().decision_stale_days = super::dialogs::one_line("0");
+    app.modal
+        .as_mut()
+        .unwrap()
+        .focus_field(DialogField::Confirm);
+    app.handle_key(key(KeyCode::Enter)).expect("save 0");
+    assert!(app.modal.is_none());
+    let store = ProjectStore::at(store_dir.path());
+    assert_eq!(store.load_global_config().unwrap().decision_stale_days(), 0);
+    let raw = std::fs::read_to_string(store.global_config_path()).unwrap();
+    assert!(
+        raw.lines().any(|line| line == "decision_stale_days: 0"),
+        "{raw}"
+    );
+
+    app.handle_key(key(KeyCode::Char('s'))).expect("reopen");
+    assert_eq!(
+        app.modal.as_ref().unwrap().decision_stale_days.lines(),
+        &["0"]
+    );
+    *app.modal.as_mut().unwrap().decision_stale_days = super::dialogs::one_line("45");
+    app.modal
+        .as_mut()
+        .unwrap()
+        .focus_field(DialogField::Confirm);
+    app.handle_key(key(KeyCode::Enter)).expect("save 45");
+    assert_eq!(
+        store.load_global_config().unwrap().decision_stale_days(),
+        45
+    );
     let _ = std::fs::remove_dir_all(&work);
 }
 

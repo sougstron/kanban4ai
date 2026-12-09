@@ -9,7 +9,7 @@ expression: "render_at(&mut app, 100, 40)"
 │                       ││                       ││                       ││                       │
 │                       ││                       ││                       ││                       │
 │              ┌ Project settings ──────────────────────────────────────────────────┐              │
-│              │ Common │ Designer │ Reviewer │ Executor │ Prompt                   │              │
+│              │ Common │ Designer │ Reviewer │ Executor │ Decisions │ Prompt       │              │
 │              │────────────────────────────────────────────────────────────────────│              │
 │              │no cheap executor candidates configured                             │              │
 │              │┌ <> Executor · Cheap 3 ───────────────────────────────────────────┐│              │
@@ -115,8 +115,10 @@ expression: "render_at(&mut app, 100, 40)"
 7:46-47 Style::new().fg(Color::Rgb(28, 31, 38)).bg(Color::Rgb(248, 248, 250)).underline_color(Color::Reset)
 7:47-57 Style::new().fg(Color::Rgb(30, 100, 210)).bg(Color::Rgb(248, 248, 250)).underline_color(Color::Reset).bold()
 7:57-58 Style::new().fg(Color::Rgb(28, 31, 38)).bg(Color::Rgb(248, 248, 250)).underline_color(Color::Reset)
-7:58-66 Style::new().fg(Color::Rgb(100, 105, 118)).bg(Color::Rgb(248, 248, 250)).underline_color(Color::Reset)
-7:66-84 Style::new().fg(Color::Rgb(28, 31, 38)).bg(Color::Rgb(248, 248, 250)).underline_color(Color::Reset)
+7:58-69 Style::new().fg(Color::Rgb(100, 105, 118)).bg(Color::Rgb(248, 248, 250)).underline_color(Color::Reset)
+7:69-70 Style::new().fg(Color::Rgb(28, 31, 38)).bg(Color::Rgb(248, 248, 250)).underline_color(Color::Reset)
+7:70-78 Style::new().fg(Color::Rgb(100, 105, 118)).bg(Color::Rgb(248, 248, 250)).underline_color(Color::Reset)
+7:78-84 Style::new().fg(Color::Rgb(28, 31, 38)).bg(Color::Rgb(248, 248, 250)).underline_color(Color::Reset)
 7:84-85 Style::new().fg(Color::Rgb(30, 100, 210)).bg(Color::Rgb(248, 248, 250)).underline_color(Color::Reset)
 7:85-99 Style::new().fg(Color::Rgb(100, 105, 118)).bg(Color::Rgb(248, 248, 250)).underline_color(Color::Reset)
 7:99-100 Style::new().fg(Color::Rgb(184, 190, 202)).bg(Color::Rgb(248, 248, 250)).underline_color(Color::Reset)

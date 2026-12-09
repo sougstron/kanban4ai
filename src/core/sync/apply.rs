@@ -120,6 +120,9 @@ pub(super) fn recover_remote(root: &Path) -> Result<()> {
     durable(|| {
         flush_store(store)?;
         finish(root, &pending)?;
+        // The intent file outlives the rebuild: a crash or a navigator error
+        // here must leave the batch replayable.
+        refresh_decision_navigators(&pending)?;
         fs::remove_file(path)?;
         fs::File::open(root)?.sync_all()?;
         Ok(())
@@ -390,6 +393,14 @@ impl Journal {
         let path = self.root.join("remote-pending.json");
         atomic_write_text_raw(&path, &json(&pending)?)?;
         finish(&self.root, &pending)?;
+        // Decision files landed under locks held since the transaction start;
+        // rebuild the derived navigator BEFORE dropping the intent, so a
+        // rebuild error (or a crash before it) leaves remote-pending.json in
+        // place for recovery to replay. Every project board is locked here,
+        // so the rebuild takes its board lock reentrantly and keeps the
+        // board-before-sync lock order. INDEX.md is a raw write: it never
+        // journals and never drifts.
+        refresh_decision_navigators(&pending)?;
         fs::remove_file(path)?;
         state.vector = segments::heads(&self.root, &state.compacted)?;
         projection::note_ops(&self.root, pending.operations.len() as u64)?;
@@ -416,6 +427,31 @@ fn component(value: &str) -> Result<&str> {
     Ok(value)
 }
 
+/// Boards whose derived decisions navigator must be refreshed once a batch
+/// lands its decision files, one rebuild per affected board. INDEX.md is
+/// never projected, so it is only ever derived here.
+fn refresh_decision_navigators(pending: &RemotePending) -> Result<()> {
+    let mut boards = BTreeSet::new();
+    for write in pending.writes.keys() {
+        if let Some(board) = decision_board(write) {
+            boards.insert(board);
+        }
+    }
+    for board in &boards {
+        crate::core::decision::rebuild_index(board)?;
+    }
+    Ok(())
+}
+
+/// The board a projected decisions write belongs to (`…/<board>/.kanban/decisions/…`):
+/// a D-NNN rule file or tags.yaml. INDEX.md is never projected.
+fn decision_board(path: &Path) -> Option<PathBuf> {
+    if path.parent()?.file_name()?.to_str()? != crate::core::decision::DIR_NAME {
+        return None;
+    }
+    path.ancestors().nth(3).map(Path::to_path_buf)
+}
+
 fn journal_compacted(root: &Path, node: &str) -> u64 {
     projection::compacted(root)
         .ok()
@@ -438,6 +474,8 @@ pub(super) fn validate(op: &Operation, store: &str) -> Result<()> {
     };
     if real == "file" {
         drift::validate_file(&op.id, &op.set)?;
+    } else if real == "decision_tag" && op.id != crate::core::decision::TAGS_STEM {
+        return Err(invalid("invalid decision tag op id"));
     } else if real == "message" {
         // A message id lives inside its thread file and never names a path.
         // Conflict notes use `sync-conflict:<conflict JSON>`, which may hold a
@@ -464,6 +502,8 @@ pub(super) fn validate(op: &Operation, store: &str) -> Result<()> {
             | "restore"
             | "lease"
             | "run"
+            | "decision"
+            | "decision_tag"
     ) {
         return Err(invalid("unsupported sync entity"));
     }
@@ -475,10 +515,22 @@ pub(super) fn validate(op: &Operation, store: &str) -> Result<()> {
     if op.entity == "run" {
         run::validate(op)?;
     }
+    if op.entity == "decision_tag" {
+        // Field names are the tags themselves; a purpose must be a string,
+        // its absence (null) removes the entry.
+        for (field, value) in &op.set {
+            if !crate::core::decision::is_normalized_tag(field) {
+                return Err(invalid("invalid decision tag"));
+            }
+            if !value.is_null() && value.as_str().is_none() {
+                return Err(invalid("invalid decision tag purpose"));
+            }
+        }
+    }
     if (op.entity == "tombstone" || op.entity == "restore")
         && !matches!(
             op.set.get("entity").and_then(Value::as_str),
-            Some("task" | "message" | "project" | "config" | "file")
+            Some("task" | "message" | "project" | "config" | "file" | "decision" | "decision_tag")
         )
     {
         return Err(invalid("invalid tombstone/restore entity"));
@@ -859,6 +911,68 @@ fn project_files(
                     continue;
                 }
                 path
+            }
+            "decision" => {
+                // Move this UID's file when renumbering rebound it. A collision
+                // winner keeps the display, so or_insert must not clobber a write
+                // that already claimed that path. Deleted decisions are removed
+                // through the same cleanup.
+                // Journal fields are authoritative: local_fields("decision") is
+                // empty and from_value::<Decision> drops unknown keys. Seeding
+                // from the previous file aborted apply_remote when that file was
+                // not YAML — previous() is this rule's own file unless it was
+                // renumbered, including on a cold-cache include_all.
+                if let Some(old) = renames.previous(&project, &id) {
+                    let candidate = old_root.join(".kanban/decisions").join(format!("{old}.md"));
+                    if candidate.is_file() {
+                        writes.entry(candidate).or_insert(None);
+                    }
+                }
+                if deleted(state, &project, "decision", &id) {
+                    continue;
+                }
+                let display = renames.display(&project, &id);
+                component(&display)?;
+                let path = root.join(".kanban/decisions").join(format!("{display}.md"));
+                let mut value = serde_json::json!({});
+                for (field, new) in &fields.values {
+                    set_path(&mut value, field, new);
+                }
+                set_path(&mut value, "id", &Value::String(display.clone()));
+                // Deltas can arrive before creation: only publish a complete
+                // decision, a later op re-projects once the create landed.
+                let Ok(decision) = serde_json::from_value::<crate::core::decision::Decision>(value)
+                else {
+                    continue;
+                };
+                // render, not save: save stamps updated_at; replicated fields
+                // must land verbatim.
+                writes.insert(path, Some(crate::core::decision::render(&decision)?));
+                continue;
+            }
+            "decision_tag" => {
+                // fields.values is the whole authoritative map (a full write
+                // always diffs every tag); null entries are removed purposes.
+                // No set_path: a tag may contain dots.
+                let path = root
+                    .join(".kanban/decisions")
+                    .join(crate::core::decision::TAGS_FILE);
+                if deleted(state, &project, "decision_tag", &id) {
+                    writes.insert(path, None);
+                    continue;
+                }
+                let mut tags = BTreeMap::new();
+                for (tag, value) in &fields.values {
+                    if let Some(purpose) = value.as_str() {
+                        tags.insert(tag.clone(), purpose.to_owned());
+                    }
+                }
+                let mut text = serde_yaml_ng::to_string(&tags)?;
+                if !text.ends_with('\n') {
+                    text.push('\n');
+                }
+                writes.insert(path, Some(text));
+                continue;
             }
             _ => continue,
         };

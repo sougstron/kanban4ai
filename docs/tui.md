@@ -181,7 +181,7 @@ The Diff tab does not count; the thread itself has to be showing that end.
   a live session cannot be queued
 - `n`: New task — always created in To Do, regardless of the focused column
 - `s`: Open Project Settings from Board or Detail. The dialog is split into
-  five **tabs** — `Common │ Designer │ Reviewer │ Executor │ Prompt` — rendered as a
+  six **tabs** — `Common │ Designer │ Reviewer │ Executor │ Decisions │ Prompt` — rendered as a
   labelled strip with a rule under it. **Left/Right switch tabs** (wrapping at
   the ends) while picking blocks, from any field; inside a block they belong
   to the block (see *Dialog block navigation*). Tab/BackTab keep
@@ -212,6 +212,18 @@ The Diff tab does not count; the thread itself has to be showing that end.
     `next:` order line, and the two quota floors (`Week %`, `5h %`). See
     `docs/config.md` (`orchestration.executors`) and `docs/orchestration.md`
     (Executor Pools).
+  - **Decisions**: two lines per rule — the last-change date then the title
+    on the first (the date red once it passes the global stale threshold,
+    whatever the status), the status then the short description on the
+    second. Both lines start fixed, so a long title or description can only
+    push its own end off. Select a row and press Enter to edit it, or `n` to
+    create one. In an existing decision editor, `Ctrl+D` or the **Delete**
+    button (Tab/Shift+Tab to the buttons, Left/Right between them, or click)
+    asks to delete it; `y` confirms, while `n`, Esc or the default No button
+    returns to the editor without losing unsaved changes. New decisions have
+    no Delete button. A refused save or delete (the record changed elsewhere
+    while the editor was open) keeps the editor and its input and says so in
+    the footer: Esc closes it, reopening the row loads the current record.
   - **Prompt**: a multi-line `Instructions for every task` box (Enter
     breaks lines, plain-text paste) stored as `instructions:` in
     `.kanban/config.yaml`; when not blank it is injected into every task's
@@ -222,7 +234,9 @@ The Diff tab does not count; the thread itself has to be showing that end.
   Settings"): the same tabs minus Prompt and the inherit checkboxes, project
   name, theme and isolation row — they edit the global values the projects
   inherit. Its Common tab adds the machine-only settings (Updates section,
-  Esc-from-board, project sorting, update check on open). Its **Auto** tab
+  Esc-from-board, project sorting, update check on open) and the replicated
+  store keys **Archive retention, days (0 = off)** and **Decision stale, days
+  (0 = off)** (`decision_stale_days`, default 60; see `docs/decisions.md`). Its **Auto** tab
   edits auto mode (`docs/config.md`, "Auto mode"): the on/off switch,
   **Questions** (ticked: an arbiter agent answers; unticked: the agent
   decides itself), the arbiter's agent settings (same picker as the

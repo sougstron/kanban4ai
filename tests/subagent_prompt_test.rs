@@ -87,6 +87,11 @@ fn subagent_prompt_is_short_and_carries_no_board_rules() {
     ] {
         assert!(!prompt.contains(banned), "{banned:?} in:\n{prompt}");
     }
+    assert!(prompt.contains("decision index"), "{prompt}");
+    assert!(prompt.contains("decision list --all --tag <tag>"));
+    assert!(prompt.contains("decision show <D-ID>"));
+    assert!(prompt.contains("Name it in the summary so the parent can ask the human."));
+    assert!(!prompt.contains("decision show D-"));
     assert!(prompt.contains(&format!(
         "\"$KANBAN_CMD\" sub done {} --session {session} --summary",
         child.id
@@ -179,6 +184,9 @@ fn subagent_instructions_reach_only_subagents_and_project_ones_never_do() {
     assert!(!sub_resume.contains("PROJECT-WIDE RULE"));
     assert!(!sub_resume.contains("suggest"));
     assert!(!sub_resume.contains("heartbeat"));
+    assert!(sub_resume.contains("decision index"));
+    assert!(sub_resume.contains("decision show <D-ID>"));
+    assert!(sub_resume.contains("Name it in the summary"));
 
     let parent_prompt =
         build_agent_prompt(dir.path(), &parent, "ses-parent", false, Role::Executor).unwrap();

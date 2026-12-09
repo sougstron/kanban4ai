@@ -235,6 +235,7 @@ not touch the project folder's own checkout.\n"
         } else {
             Role::Executor
         },
+        task,
         &mut prompt,
     );
     prompt.push_str("\nUser task:\n");
@@ -314,10 +315,51 @@ KANBAN_SESSION={session_id}; use \"$KANBAN_CMD\" for kanban commands.\n",
     prompt
 }
 
+/// How a role reports a stale active decision. Subagents name it in the
+/// summary; they do not use `kanban ask`.
+enum DecisionAsk<'a> {
+    Board { task_id: &'a str, silence: bool },
+    Summary,
+}
+
+fn append_project_decisions(prompt: &mut String, ask: DecisionAsk<'_>) {
+    prompt.push_str(
+        "\nProject decisions (mandatory, before work; active only):\n\
+- \"$KANBAN_CMD\" decision index\n\
+- matching tags: \"$KANBAN_CMD\" decision list --all --tag <tag>\n\
+- untagged rules: read their summaries in the index even when no tag matches\n\
+- each applicable rule: \"$KANBAN_CMD\" decision show <D-ID>\n",
+    );
+    match ask {
+        DecisionAsk::Board {
+            task_id,
+            silence: false,
+        } => {
+            prompt.push_str(&format!(
+                "- Stale active: do not use it until the human confirms: \"$KANBAN_CMD\" ask {task_id} <question> --agent\n"
+            ));
+        }
+        DecisionAsk::Board {
+            task_id,
+            silence: true,
+        } => {
+            prompt.push_str(&format!(
+                "- Stale active: do not use it. Record the skip with \"$KANBAN_CMD\" suggest {task_id} <what you skipped>\n"
+            ));
+        }
+        DecisionAsk::Summary => {
+            prompt.push_str(
+                "- Stale active: do not use it. Name it in the summary so the parent can ask the human.\n",
+            );
+        }
+    }
+}
+
 /// `.kanban/instructions/subagent.md`: instructions only subagents read.
 /// The project-wide `instructions:` and the other role files never reach a
 /// subagent.
 fn append_subagent_instructions(roots: Roots<'_>, prompt: &mut String) {
+    append_project_decisions(prompt, DecisionAsk::Summary);
     if let Some(text) = global_prompt(roots, false) {
         prompt.push_str("\nGlobal instructions for subagents:\n");
         prompt.push_str(&text);
@@ -427,7 +469,7 @@ record each dispute with \"$KANBAN_CMD\" suggest.",
     } else {
         role
     };
-    append_role_instructions(roots, prompt_role, &mut prompt);
+    append_role_instructions(roots, prompt_role, task, &mut prompt);
     if role == Role::Executor && prompt_role == Role::Executor {
         append_subagent_table(roots, task, &mut prompt, true)?;
     }
@@ -506,7 +548,7 @@ Ending a reply without one of those strands the design phase and forces an autom
     append_context_economy(&mut prompt);
     append_interactive_wait(&mut prompt, task, session_id);
     prompt.push_str(role_column_block(Role::Designer));
-    append_role_instructions(roots, Role::Designer, &mut prompt);
+    append_role_instructions(roots, Role::Designer, task, &mut prompt);
     prompt.push_str("\nUser task:\n");
     if task.description.trim().is_empty() {
         prompt.push_str(&task.title);
@@ -630,7 +672,7 @@ decisions. Never ask what you can look up yourself.\n",
         PromptmaxStyle::Mega => PROMPTMAX_STYLE_MEGA,
         PromptmaxStyle::Expanded => PROMPTMAX_STYLE_EXPANDED,
     });
-    append_role_instructions(roots, Role::Promptmaxer, &mut prompt);
+    append_role_instructions(roots, Role::Promptmaxer, task, &mut prompt);
     prompt.push_str("\nUser task:\n");
     if task.description.trim().is_empty() {
         prompt.push_str(&task.title);
@@ -958,7 +1000,7 @@ inherit this task's own backend and model.\n\n",
     }
     prompt.push_str(role_column_block(Role::Orchestrator));
     append_context_economy(&mut prompt);
-    append_role_instructions(roots, Role::Orchestrator, &mut prompt);
+    append_role_instructions(roots, Role::Orchestrator, task, &mut prompt);
     prompt.push_str("\nUser task:\n");
     if task.description.trim().is_empty() {
         prompt.push_str(&task.title);
@@ -1021,7 +1063,7 @@ monitors, and \"notifications\" die with it, so nothing you launch can re-invoke
     append_context_economy(&mut prompt);
     append_interactive_wait(&mut prompt, task, session_id);
     prompt.push_str(role_column_block(Role::Reviewer));
-    append_role_instructions(roots, Role::Reviewer, &mut prompt);
+    append_role_instructions(roots, Role::Reviewer, task, &mut prompt);
     prompt.push_str("\nUser task:\n");
     if task.description.trim().is_empty() {
         prompt.push_str(&task.title);
@@ -1201,7 +1243,14 @@ fn global_prompt(roots: Roots<'_>, common: bool) -> Option<String> {
 ///
 /// Role-specific instructions come before project-wide instructions so the
 /// selected role is established before generic guidance and task text.
-fn append_role_instructions(roots: Roots<'_>, role: Role, prompt: &mut String) {
+fn append_role_instructions(roots: Roots<'_>, role: Role, task: &Task, prompt: &mut String) {
+    append_project_decisions(
+        prompt,
+        DecisionAsk::Board {
+            task_id: &task.id,
+            silence: task.silence,
+        },
+    );
     let path = roots
         .data_path("instructions")
         .join(format!("{}.md", role.as_str()));
