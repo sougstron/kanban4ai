@@ -1614,9 +1614,28 @@ fn agent_popup_render_exposes_only_popup_hitboxes() {
     // Then popup controls are clickable and the dimmed parent is not.
     assert!(rendered.contains("Primary agent settings"), "{rendered}");
     assert!(
+        !rendered.contains("Default agent"),
+        "the persona row is not part of agent settings: {rendered}"
+    );
+    assert!(
         app.hitboxes
             .iter()
             .any(|hitbox| { hitbox.action == HitAction::ModalField(DialogField::Backend) })
+    );
+    assert!(
+        !app.hitboxes.iter().any(|hitbox| {
+            matches!(
+                hitbox.action,
+                HitAction::ModalField(
+                    DialogField::Agent
+                        | DialogField::DesignerAgent
+                        | DialogField::PromptmaxAgent
+                        | DialogField::ReviewerAgent
+                        | DialogField::ArbiterAgent
+                )
+            )
+        }),
+        "persona fields must stay out of the popup"
     );
     assert!(
         !app.hitboxes
@@ -4074,7 +4093,7 @@ fn settings_save_persists_effective_keys_clears_nulls_and_applies_theme() {
     app.handle_key(key(KeyCode::Tab)).expect("effort");
     app.handle_key(key(KeyCode::Left)).expect("clear effort");
     app.handle_key(key(KeyCode::Left)).expect("clear effort");
-    app.handle_key(key(KeyCode::Tab)).expect("agent");
+    app.handle_key(key(KeyCode::Tab)).expect("role");
     app.handle_key(ctrl_key(KeyCode::Char('s')))
         .expect("stage agent settings");
     app.modal.as_mut().unwrap().focus_field(DialogField::Theme);
@@ -13315,14 +13334,13 @@ fn short_selectors_take_typed_characters_as_no_filter() {
         .expect("modal")
         .focus_field(DialogField::AgentSettings);
     app.handle_key(key(KeyCode::Enter)).expect("open popup");
-    for field in [DialogField::Effort, DialogField::Agent] {
-        app.modal.as_mut().expect("modal").focus_field(field);
-        let before = app.modal.as_ref().expect("modal").visible_options(field);
-        type_text(&mut app, "zz");
-        let modal = app.modal.as_ref().expect("modal");
-        assert_eq!(modal.field_filter(field), None, "{field:?} has no filter");
-        assert_eq!(modal.visible_options(field), before);
-    }
+    let field = DialogField::Effort;
+    app.modal.as_mut().expect("modal").focus_field(field);
+    let before = app.modal.as_ref().expect("modal").visible_options(field);
+    type_text(&mut app, "zz");
+    let modal = app.modal.as_ref().expect("modal");
+    assert_eq!(modal.field_filter(field), None, "{field:?} has no filter");
+    assert_eq!(modal.visible_options(field), before);
 }
 
 #[test]
@@ -14706,7 +14724,6 @@ fn project_agent_settings_inherit_and_round_trip() {
             DialogField::Backend,
             DialogField::Model,
             DialogField::Effort,
-            DialogField::Agent,
             DialogField::AgentRole,
             DialogField::SubagentModel,
         ]

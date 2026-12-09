@@ -696,6 +696,8 @@ agents:
     assert_eq!(plan.model.as_deref(), Some("openai/gpt-5.5"));
     assert!(has_arg_pair(&plan.args, "--variant", "xhigh"));
     assert!(!plan.args.contains(&"--effort".to_string()));
+    assert!(has_arg_pair(&plan.args, "--agent", "sisyphus"));
+    assert_eq!(plan.resolve_agent.as_deref(), Some("sisyphus"));
 }
 
 #[test]

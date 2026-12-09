@@ -12,8 +12,8 @@ use sha2::{Digest, Sha256};
 
 use crate::agent::prompt::{build_agent_prompt, build_resume_prompt};
 use crate::core::config::{
-    AgentRole, BoardConfig, BotSettings, Config, OrchestrationSettings, PromptmaxSettings,
-    SAME_MODEL,
+    AgentRole, BoardConfig, BotSettings, Config, OPENCODE_DEFAULT_AGENT, OrchestrationSettings,
+    PromptmaxSettings, SAME_MODEL,
 };
 use crate::core::error::{KanbanError, Result};
 use crate::core::global::AutoQuestions;
@@ -344,7 +344,10 @@ pub fn resolve_task_launch_settings(config: &BoardConfig, task: &Task) -> Result
     Ok(LaunchSettings {
         model: pick_setting(&task.ai_model, backend_config.model),
         effort: pick_setting(&task.ai_effort, backend_config.effort),
-        agent: pick_setting(&task.agent_name, backend_config.agent),
+        agent: default_opencode_agent(
+            &backend,
+            pick_setting(&task.agent_name, backend_config.agent),
+        ),
         backend,
     })
 }
@@ -370,9 +373,19 @@ pub fn resolve_bot_launch_settings(
     Ok(LaunchSettings {
         model: pick_setting(&bot.model, backend_config.model),
         effort: pick_setting(&bot.effort, backend_config.effort),
-        agent: pick_setting(&bot.agent, backend_config.agent),
+        agent: default_opencode_agent(&backend, pick_setting(&bot.agent, backend_config.agent)),
         backend,
     })
+}
+
+/// Opencode's persona flag is `--agent`. An empty config and an empty task
+/// both mean [`OPENCODE_DEFAULT_AGENT`]; other backends have no persona flag.
+fn default_opencode_agent(backend: &str, agent: Option<String>) -> Option<String> {
+    if backend == "opencode" {
+        agent.or_else(|| Some(OPENCODE_DEFAULT_AGENT.to_string()))
+    } else {
+        agent
+    }
 }
 
 fn pick_setting(value: &Option<String>, default: Option<String>) -> Option<String> {

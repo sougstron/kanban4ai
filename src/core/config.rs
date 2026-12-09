@@ -157,7 +157,7 @@ agents:
     - opencode-go/mimo-v2.5
     - opencode-go/minimax-m3
     effort: null
-    agent: null
+    agent: sisyphus
     agent_options:
     - sisyphus
     - prometheus
@@ -1052,6 +1052,10 @@ pub struct BotSettings {
 /// Model value of a role bot that means "the model the task itself runs":
 /// the bot then launches on the task's own backend and model.
 pub const SAME_MODEL: &str = "same";
+
+/// Opencode persona used when `agents.opencode.agent` and the task's
+/// `agent_name` are both empty. The settings popup no longer edits a persona.
+pub const OPENCODE_DEFAULT_AGENT: &str = "sisyphus";
 
 /// How much the promptmaxer spells out (`orchestration.designer.promptmax.style`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

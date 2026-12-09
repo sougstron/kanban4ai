@@ -784,49 +784,44 @@ pub(crate) fn field_group(field: DialogField) -> Option<InheritGroup> {
     }
 }
 
-const PRIMARY_AGENT_FIELDS: [DialogField; 8] = [
+const PRIMARY_AGENT_FIELDS: [DialogField; 7] = [
     DialogField::Backend,
     DialogField::Model,
     DialogField::Effort,
-    DialogField::Agent,
     DialogField::AgentRole,
     DialogField::SubagentModel,
     DialogField::Confirm,
     DialogField::Cancel,
 ];
 
-const DESIGNER_AGENT_FIELDS: [DialogField; 6] = [
+const DESIGNER_AGENT_FIELDS: [DialogField; 5] = [
     DialogField::DesignerBackend,
     DialogField::DesignerModel,
     DialogField::DesignerEffort,
-    DialogField::DesignerAgent,
     DialogField::Confirm,
     DialogField::Cancel,
 ];
 
-const PROMPTMAX_AGENT_FIELDS: [DialogField; 6] = [
+const PROMPTMAX_AGENT_FIELDS: [DialogField; 5] = [
     DialogField::PromptmaxBackend,
     DialogField::PromptmaxModel,
     DialogField::PromptmaxEffort,
-    DialogField::PromptmaxAgent,
     DialogField::Confirm,
     DialogField::Cancel,
 ];
 
-const REVIEWER_AGENT_FIELDS: [DialogField; 6] = [
+const REVIEWER_AGENT_FIELDS: [DialogField; 5] = [
     DialogField::ReviewerBackend,
     DialogField::ReviewerModel,
     DialogField::ReviewerEffort,
-    DialogField::ReviewerAgent,
     DialogField::Confirm,
     DialogField::Cancel,
 ];
 
-const ARBITER_AGENT_FIELDS: [DialogField; 6] = [
+const ARBITER_AGENT_FIELDS: [DialogField; 5] = [
     DialogField::ArbiterBackend,
     DialogField::ArbiterModel,
     DialogField::ArbiterEffort,
-    DialogField::ArbiterAgent,
     DialogField::Confirm,
     DialogField::Cancel,
 ];
@@ -4010,13 +4005,22 @@ pub(crate) fn executor_slot_index(field: DialogField) -> usize {
     }
 }
 
-/// The editable rows of an agent popup. The primary agent always shows its
-/// role and subagent model, in a task form as in settings.
+/// The editable rows of an agent popup. The persona row is not offered: opencode
+/// launches `sisyphus` unless config or the task names another agent. The
+/// primary agent always shows its role and subagent model.
 fn agent_popup_fields(slot: AgentSlot, settings_fields: bool) -> &'static [DialogField] {
+    let fields = agent_fields(slot);
     if settings_fields || slot == AgentSlot::Primary {
-        &agent_fields(slot)[..6]
+        // Primary drops the trailing Save/Cancel entries; the popup draws
+        // those as buttons. Other settings popups keep the full slice.
+        let end = if slot == AgentSlot::Primary {
+            fields.len() - 2
+        } else {
+            fields.len()
+        };
+        &fields[..end]
     } else {
-        &agent_fields(slot)[..4]
+        &fields[..3]
     }
 }
 
@@ -6627,7 +6631,6 @@ fn render_agent_launcher(
         modal.backend_text_for(slot),
         modal.model_text_for(slot),
         modal.effort_text_for(slot),
-        modal.agent_text_for(slot),
         role,
     ];
     let summary = values

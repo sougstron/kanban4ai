@@ -595,7 +595,7 @@ saving (`Ctrl+S`) no longer re-runs the agent — re-running is the separate
 `review_edits` buffer automatically when the detail closes, so reopening the
 task restores it without an explicit save. Create/edit dialogs group the form
 as: Title, Description, an `Agent settings` row that opens a nested popup for
-backend, model, effort, and persona, a Permission selector (project default, readonly,
+backend, model, and effort, a Permission selector (project default, readonly,
 edits, full, or a custom preset), a "Chain to task" selector,
 and an `Options` row that opens a second nested popup holding the
 Silence, Orchestrator, Promptmax, Designer, and Reviewer checkboxes plus the "Planned
@@ -615,10 +615,10 @@ growing one row at a time with the soft-wrapped text up to 15 visible rows and
 shrinking again on delete. The borders add two rows outside these limits.
 Content beyond 15 rows scrolls within the field; a short terminal still clips
 the field to the available space. Window size no longer stretches it — spare
-rows go to the selectors below instead. When the selected backend exposes no personas (no
-`agent_options`), the agent selector would offer only "Default agent", so the
-`Agent settings` launcher is hidden entirely — in the task form and for the
-default/designer/reviewer launchers in settings alike. Both popups stage
+rows go to the selectors below instead. The popup has no persona row. Opencode
+launches use `sisyphus` when `agents.opencode.agent` and the task's `agent_name`
+are both empty; a hand-written value still overrides that, and other backends
+ignore a persona. Both popups stage
 values on Save and restore the exact
 opening state on Cancel. When planned launch is on the time is required (an
 empty or invalid value keeps the dialog open with an error and reopens the
@@ -628,9 +628,10 @@ due (see `docs/orchestration.md`). The card shows a `🕐 HH:MM` badge while the
 schedule is pending, and the detail view lists the full timestamp. The TUI no longer exposes the legacy `interactive` switch:
 TUI-created tasks use `interactive: false`, and TUI edits leave an existing
 value untouched; CLI/YAML compatibility remains. The backend selector leads with
-"Default backend" (model/effort/agent have matching Default entries). Saving
+"Default backend" (model and effort have matching Default entries). Saving
 with those selected snapshots the board's current defaults onto the task —
-`auto_launch.default_agent` and that backend's configured model/effort/agent —
+`auto_launch.default_agent` and that backend's configured model and effort,
+plus `sisyphus` (or the configured persona) when the backend is opencode —
 so the detail view and usage stats show the concrete values instead of
 `-`/`default`/`unknown`. The selector labels still show what Default would
 resolve to.
