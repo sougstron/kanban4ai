@@ -745,15 +745,24 @@ Trigger waits are never reaped by heartbeat and have no daemon deadline.
 on old `spawned: true` helpers keeps its ETA-based wait.
 
 Subagent tokens and time fold into the parent in `stats` and the detail
-panel's analytics line (`subagents N: time · tokens`).
+panel's analytics line (`subagents N: time · tokens`); the line also adds
+the still-open subagent sessions, which reach the stats events only when
+they close.
 
 ### In the TUI
 
-The parent's card carries `⑂ R▶ D✓ F✗` (running or queued / done / failed or
-cancelled); while it waits in `sub wait` its phase reads `⏳ сабагенты N/M`
-(finished of awaited) instead of a deadline. Its detail view has a
-"Сабагенты" section between analytics and thread: one row per subagent with
-state, backend/model, time, tokens and a summary line. Tab focuses it;
+The parent's card carries `⑂ R▶ W⏳ D✓ F✗` (running / waiting — queued
+behind a cap or awaiting a crash restart; the group only appears when
+non-empty / done / failed or cancelled); while it waits in `sub wait` its
+phase reads `⏳ сабагенты N/M` (finished of awaited) instead of a deadline.
+Its detail view has a "Сабагенты" section between analytics and thread: one
+row per subagent with state, backend/model, time, tokens and a summary
+line. The state mirrors the board cards: running ▶, queued or in a declared
+wait ⏳, crash restart pending ↻, a stalled (crashed) session ✖, done ✓,
+failed or cancelled ✗. The time counts from the subagent's LAST session
+start, so a queue or provider-quota wait before the launch never reads as
+run time, and the tokens come from the live session while it runs instead
+of staying at the closed-runs total (0 before the first run closes). Tab focuses it;
 arrows select, Enter opens the subagent's thread in the same view (Esc
 returns to the parent), and `x` cancel / `m` merge / `d` discard each ask
 first and go through operations. A subagent's own detail is read-only. In

@@ -13,7 +13,7 @@ use chrono::NaiveDateTime;
 use super::app::BoardSnapshot;
 use super::diag::PhaseTimer;
 use super::event::AppEvent;
-use crate::core::models::Task;
+use crate::core::models::{SubState, Task};
 use crate::core::operations::{Operations, OperationsSeed};
 use crate::core::session::SessionState;
 use crate::core::stats::{self, EventsStamp, TaskAnalytics};
@@ -29,7 +29,7 @@ pub(super) struct LiveTask {
 }
 
 pub(super) fn live_tasks(board: &BoardSnapshot) -> Vec<LiveTask> {
-    board
+    let mut live: Vec<LiveTask> = board
         .columns
         .iter()
         .flat_map(|column| &column.tasks)
@@ -50,7 +50,27 @@ pub(super) fn live_tasks(board: &BoardSnapshot) -> Vec<LiveTask> {
                 created_at: task.created_at,
             })
         })
-        .collect()
+        .collect();
+    // Live subagent sessions too: the parent detail's subagent rows show the
+    // live run's tokens, which no stats event carries until the run closes.
+    live.extend(board.subagents.values().flatten().filter_map(|sub| {
+        if sub.sub_state != Some(SubState::Running) || sub.restart_at.is_some() {
+            return None;
+        }
+        if !matches!(
+            board.sub_runs.get(&sub.id).and_then(|run| run.state),
+            Some(SessionState::Live | SessionState::Waiting)
+        ) {
+            return None;
+        }
+        Some(LiveTask {
+            id: sub.id.clone(),
+            session: sub.session.clone()?,
+            backend: sub.agent_backend.clone().unwrap_or_else(|| "claude".into()),
+            created_at: sub.created_at,
+        })
+    }));
+    live
 }
 
 pub(super) struct TickRequest {

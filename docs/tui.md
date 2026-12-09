@@ -108,13 +108,18 @@ The Diff tab does not count; the thread itself has to be showing that end.
 - `Tab` / `Shift+Tab`: Next/previous column (board) · cycle
   thread/answer/editor panels (detail)
 - `Enter`: Show task detail. Between the Task and Thread panels an
-  Analytics row shows cumulative agent run time, run count, and
-  input/output tokens with the cache hit rate, plus a `Limits` row with the
+  Analytics row shows the agent run time, run count, and input/output
+  tokens with the cache hit rate, plus a `Limits` row with the
   task's share of each provider window per role (`✎` designer, `▶` executor,
   `⚖` reviewer, in the card role colors) once one exists (`docs/stats.md`).
+  With a session on record the time and tokens are that LAST session's own
+  (`last of N runs`), so a queue or quota wait between sessions never reads
+  as run time and a live session's tokens show before its stats event lands;
+  without one the row falls back to the cumulative totals.
   The Task header starts collapsed to two rows — `TASK-N title │ status ·
   phase │ badges` and `▶ time · runs │ tokens · cache · ≈eq │ Δ +a −r · n
-  files │ backend/model` — with the Analytics panel folded into the second
+  files │ backend/model` (the same last-session numbers) — with the
+  Analytics panel folded into the second
   row; alarm lines (blocked, waiting, crash, integration conflict) always
   show. `z` (`Alt+z` while a text panel takes letters) or a click on the
   header expands it to the full Task block plus Analytics; the choice is
