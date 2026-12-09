@@ -217,12 +217,14 @@ The Diff tab does not count; the thread itself has to be showing that end.
     `next:` order line, and the two quota floors (`Week %`, `5h %`). See
     `docs/config.md` (`orchestration.executors`) and `docs/orchestration.md`
     (Executor Pools).
-  - **Decisions**: two lines per rule — the last-change date then the title
+  - **Decisions**: the first row is always `New decision` (one line; Enter
+    or a click opens a blank record, including when the tag filter hides
+    every rule). Each rule is two lines — the last-change date then the title
     on the first (the date red once it passes the global stale threshold,
     whatever the status), the status then the short description on the
     second. Both lines start fixed, so a long title or description can only
-    push its own end off. Select a row and press Enter to edit it, or `n` to
-    create one. In an existing decision editor, `Ctrl+D` or the **Delete**
+    push its own end off. Select a rule and press Enter to edit it, or `n`
+    from the list to create one. In an existing decision editor, `Ctrl+D` or the **Delete**
     button (Tab/Shift+Tab to the buttons, Left/Right between them, or click)
     asks to delete it; `y` confirms, while `n`, Esc or the default No button
     returns to the editor without losing unsaved changes. New decisions have

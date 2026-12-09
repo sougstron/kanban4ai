@@ -2500,22 +2500,24 @@ fn settings_decisions_tab_lists_rows_and_filters_by_any_tag() {
     let (_dir, mut app) = decisions_settings_app();
     open_decisions_tab(&mut app);
 
-    // Every decision shows: title with date on line one, summary below.
+    // The leading row creates a record; every decision shows under it.
     let rendered = render_at(&mut app, 100, 40);
+    assert!(rendered.contains("New decision"));
     assert!(rendered.contains("Rust everywhere"));
     assert!(rendered.contains("Core tooling stays Rust"));
     assert!(rendered.contains("Postgres queue"));
     assert!(rendered.contains("Filter by tag"));
     assert!(rendered.contains("☐ lang"));
 
-    // Enter steps into the list and the arrows walk its rows.
+    // Enter steps into the list. Down walks off "New decision" onto the rules.
     let modal = app.modal.as_mut().unwrap();
     modal.focus_field(DialogField::DecisionList);
     assert!(modal.enter_block());
+    assert!(modal.decision_new_selected());
     app.handle_key(key(KeyCode::Down)).unwrap();
     app.handle_key(key(KeyCode::Down)).unwrap();
     let modal = app.modal.as_ref().unwrap();
-    assert_eq!(modal.decision_selected, 1);
+    assert_eq!(modal.decision_selected, 2);
     assert_eq!(
         modal
             .selected_decision()
@@ -2630,14 +2632,33 @@ fn settings_decisions_tab_clicks_select_the_clicked_two_line_row() {
         .expect("click decision row");
     };
 
-    // Each row hitbox spans both lines of its decision...
+    // The leading row is one line. A click opens a blank record.
     let hit = row_hitbox(&app, 0);
+    assert_eq!(hit.area.height, 1);
+    assert!(row_text(&buffer, hit.area.y).contains("New decision"));
+    click(&mut app, hit.area.x, hit.area.y);
+    {
+        let modal = app.modal.as_ref().unwrap();
+        assert!(modal.popup_open());
+        assert!(
+            modal
+                .decision_edits()
+                .expect("blank edits")
+                .snapshot
+                .is_none()
+        );
+    }
+    app.handle_key(key(KeyCode::Esc)).unwrap();
+    let buffer = rendered_buffer(&mut app, 100, 40);
+
+    // Each rule hitbox spans both of its lines.
+    let hit = row_hitbox(&app, 1);
     assert_eq!(hit.area.height, 2);
     assert!(row_text(&buffer, hit.area.y).contains("Rust everywhere"));
     click(&mut app, hit.area.x, hit.area.y);
     {
         let modal = app.modal.as_ref().unwrap();
-        assert_eq!(modal.decision_selected, 0);
+        assert_eq!(modal.decision_selected, 1);
         assert_eq!(
             modal
                 .selected_decision()
@@ -2646,14 +2667,14 @@ fn settings_decisions_tab_clicks_select_the_clicked_two_line_row() {
         );
     }
 
-    // ...so the summary line of the first row still selects the first
-    // decision instead of bleeding into the second one.
-    let hit = row_hitbox(&app, 0);
+    // ...so the summary line of the first rule still selects that rule
+    // instead of bleeding into the next one.
+    let hit = row_hitbox(&app, 1);
     assert!(row_text(&buffer, hit.area.y + 1).contains("Core tooling stays Rust"));
     click(&mut app, hit.area.x, hit.area.y + 1);
     {
         let modal = app.modal.as_ref().unwrap();
-        assert_eq!(modal.decision_selected, 0);
+        assert_eq!(modal.decision_selected, 1);
         assert_eq!(
             modal
                 .selected_decision()
@@ -2662,13 +2683,13 @@ fn settings_decisions_tab_clicks_select_the_clicked_two_line_row() {
         );
     }
 
-    // And the summary line of the second row selects the second decision.
-    let hit = row_hitbox(&app, 1);
+    // And the summary line of the second rule selects the second rule.
+    let hit = row_hitbox(&app, 2);
     assert_eq!(hit.area.height, 2);
     click(&mut app, hit.area.x, hit.area.y + 1);
     {
         let modal = app.modal.as_ref().unwrap();
-        assert_eq!(modal.decision_selected, 1);
+        assert_eq!(modal.decision_selected, 2);
         assert_eq!(
             modal
                 .selected_decision()
@@ -2704,7 +2725,7 @@ fn settings_decisions_tab_clicks_select_through_the_tag_filter() {
                 hitbox.action,
                 HitAction::ModalOption {
                     field: DialogField::DecisionList,
-                    index: 0,
+                    index: 1,
                 }
             )
         })
@@ -2720,7 +2741,7 @@ fn settings_decisions_tab_clicks_select_through_the_tag_filter() {
     })
     .expect("click filtered row");
     let modal = app.modal.as_ref().unwrap();
-    assert_eq!(modal.decision_selected, 0);
+    assert_eq!(modal.decision_selected, 1);
     assert_eq!(
         modal
             .selected_decision()
@@ -2757,8 +2778,8 @@ fn settings_decisions_tab_clicks_track_a_scrolled_two_line_list() {
 
     // Walk the visible rows bottom-up so every click leaves the next row
     // on screen, re-rendering between clicks the way the live TUI does.
-    for index in (2..7).rev() {
-        let expected_title = format!("Rule {}", index + 1);
+    for index in (3..=7).rev() {
+        let expected_title = format!("Rule {index}");
         let buffer = rendered_buffer(&mut app, 100, 40);
         let hit = app
             .hitboxes
@@ -2778,11 +2799,11 @@ fn settings_decisions_tab_clicks_track_a_scrolled_two_line_list() {
         // Both lines of the hitbox sit on the rule it selects: the title
         // line and the summary line beneath it.
         assert!(
-            row_text(&buffer, hit.area.y).contains(&format!("Rule {}", index + 1)),
+            row_text(&buffer, hit.area.y).contains(&format!("Rule {index}")),
             "row hitbox {index} must start on its own title line"
         );
         assert!(
-            row_text(&buffer, hit.area.y + 1).contains(&format!("Summary {}", index + 1)),
+            row_text(&buffer, hit.area.y + 1).contains(&format!("Summary {index}")),
             "row hitbox {index} must cover its own summary line"
         );
         app.handle_mouse(MouseEvent {
@@ -2809,10 +2830,24 @@ fn decisions_popup_opens_on_enter_and_n_and_cancels_without_changes() {
     let store = crate::core::decision::DecisionStore::new(dir.path());
     open_decisions_tab(&mut app);
 
-    // Enter inside the list opens the record under the cursor.
+    // The leading row opens a blank record; Down reaches the rules.
     let modal = app.modal.as_mut().unwrap();
     modal.focus_field(DialogField::DecisionList);
     assert!(modal.enter_block());
+    app.handle_key(key(KeyCode::Enter)).unwrap();
+    {
+        let modal = app.modal.as_ref().unwrap();
+        assert!(modal.popup_open());
+        assert!(
+            modal
+                .decision_edits()
+                .expect("blank edits")
+                .snapshot
+                .is_none()
+        );
+    }
+    app.handle_key(key(KeyCode::Esc)).unwrap();
+    app.handle_key(key(KeyCode::Down)).unwrap(); // D-001
     app.handle_key(key(KeyCode::Down)).unwrap(); // D-002
     app.handle_key(key(KeyCode::Enter)).unwrap();
     {
@@ -2948,6 +2983,7 @@ fn decisions_popup_edits_an_existing_record_via_ctrl_s() {
     let modal = app.modal.as_mut().unwrap();
     modal.focus_field(DialogField::DecisionList);
     assert!(modal.enter_block());
+    app.handle_key(key(KeyCode::Down)).unwrap(); // off "New decision", onto D-001
     app.handle_key(key(KeyCode::Enter)).unwrap(); // D-001 under the cursor
     assert!(app.modal.as_ref().unwrap().popup_open());
     let before = store.get("D-001").unwrap().unwrap();
@@ -3041,6 +3077,7 @@ fn decisions_popup_preserves_comma_bearing_tags_through_edit_and_save() {
     assert!(modal.enter_block());
     app.handle_key(key(KeyCode::Down)).unwrap();
     app.handle_key(key(KeyCode::Down)).unwrap();
+    app.handle_key(key(KeyCode::Down)).unwrap();
     app.handle_key(key(KeyCode::Enter)).unwrap();
     assert!(app.modal.as_ref().unwrap().popup_open());
 
@@ -3106,6 +3143,7 @@ fn decisions_popup_delete_cancel_confirm_and_last_item() {
     let modal = app.modal.as_mut().unwrap();
     modal.focus_field(DialogField::DecisionList);
     assert!(modal.enter_block());
+    app.handle_key(key(KeyCode::Down)).unwrap(); // off "New decision", onto D-001
     app.handle_key(key(KeyCode::Enter)).unwrap();
     type_text(&mut app, "X");
     let staged = app.modal.as_ref().unwrap().decision_edits().unwrap().title;
@@ -3129,7 +3167,7 @@ fn decisions_popup_delete_cancel_confirm_and_last_item() {
     let modal = app.modal.as_ref().unwrap();
     assert!(!modal.popup_open());
     assert_eq!(modal.selected_decision().unwrap().id, "D-002");
-    assert_eq!(modal.decision_selected, 0);
+    assert_eq!(modal.decision_selected, 1);
 
     let modal = app.modal.as_mut().unwrap();
     modal.focus_field(DialogField::DecisionList);
@@ -3157,6 +3195,7 @@ fn decisions_popup_delete_missing_keeps_editor_and_edits() {
     let modal = app.modal.as_mut().unwrap();
     modal.focus_field(DialogField::DecisionList);
     assert!(modal.enter_block());
+    app.handle_key(key(KeyCode::Down)).unwrap(); // off "New decision", onto D-001
     app.handle_key(key(KeyCode::Enter)).unwrap();
     type_text(&mut app, "X");
     let staged = app.modal.as_ref().unwrap().decision_edits().unwrap().title;
@@ -3178,6 +3217,7 @@ fn decisions_popup_stale_save_is_refused_and_keeps_unsaved_input() {
     let modal = app.modal.as_mut().unwrap();
     modal.focus_field(DialogField::DecisionList);
     assert!(modal.enter_block());
+    app.handle_key(key(KeyCode::Down)).unwrap(); // off "New decision", onto D-001
     app.handle_key(key(KeyCode::Enter)).unwrap(); // D-001 under the cursor
     type_text(&mut app, "X");
     let staged = app.modal.as_ref().unwrap().decision_edits().unwrap().title;
@@ -3211,6 +3251,7 @@ fn decisions_popup_save_after_an_external_delete_is_refused() {
     let modal = app.modal.as_mut().unwrap();
     modal.focus_field(DialogField::DecisionList);
     assert!(modal.enter_block());
+    app.handle_key(key(KeyCode::Down)).unwrap(); // off "New decision", onto D-001
     app.handle_key(key(KeyCode::Enter)).unwrap(); // D-001 under the cursor
     type_text(&mut app, "X");
     let staged = app.modal.as_ref().unwrap().decision_edits().unwrap().title;
@@ -3233,6 +3274,7 @@ fn decisions_popup_renders_the_record_editor() {
     let modal = app.modal.as_mut().unwrap();
     modal.focus_field(DialogField::DecisionList);
     assert!(modal.enter_block());
+    app.handle_key(key(KeyCode::Down)).unwrap(); // off "New decision", onto D-001
     app.handle_key(key(KeyCode::Enter)).unwrap(); // D-001 under the cursor
     insta::assert_snapshot!("decisions_popup_editor", render_at(&mut app, 100, 40));
 }
@@ -3305,6 +3347,7 @@ fn decisions_popup_delete_refuses_an_unseen_replacement_and_tells_how_to_reload(
     let modal = app.modal.as_mut().unwrap();
     modal.focus_field(DialogField::DecisionList);
     assert!(modal.enter_block());
+    app.handle_key(key(KeyCode::Down)).unwrap(); // off "New decision", onto D-001
     app.handle_key(key(KeyCode::Enter)).unwrap(); // D-001 under the cursor
     type_text(&mut app, "X");
     let staged = app.modal.as_ref().unwrap().decision_edits().unwrap().title;
@@ -3361,6 +3404,7 @@ fn decisions_popup_refused_save_tells_how_to_reload() {
     let modal = app.modal.as_mut().unwrap();
     modal.focus_field(DialogField::DecisionList);
     assert!(modal.enter_block());
+    app.handle_key(key(KeyCode::Down)).unwrap(); // off "New decision", onto D-001
     app.handle_key(key(KeyCode::Enter)).unwrap();
     store
         .update("D-001", None, |decision| {
@@ -3394,6 +3438,7 @@ fn decisions_popup_delete_button_opens_the_confirm_by_keyboard_and_mouse() {
     let modal = app.modal.as_mut().unwrap();
     modal.focus_field(DialogField::DecisionList);
     assert!(modal.enter_block());
+    app.handle_key(key(KeyCode::Down)).unwrap(); // off "New decision", onto D-001
     app.handle_key(key(KeyCode::Enter)).unwrap(); // D-001
     let rendered = render_at(&mut app, 100, 40);
     assert!(
@@ -3488,8 +3533,13 @@ fn settings_decisions_tab_rows_lead_with_date_and_status() {
     let third = store.get("D-003").unwrap().unwrap();
     open_decisions_tab(&mut app);
 
-    // 80 columns: the list is about fifty wide and four rows tall, the
-    // title far longer.
+    // 80 columns: the list is about fifty wide and only a few rows tall,
+    // the title far longer. The leading "New decision" row owns the first
+    // line, so step onto the first rule before checking its date and status.
+    let modal = app.modal.as_mut().unwrap();
+    modal.focus_field(DialogField::DecisionList);
+    assert!(modal.enter_block());
+    app.handle_key(key(KeyCode::Down)).unwrap();
     let first = store.get("D-001").unwrap().unwrap();
     let first_date = first.updated_at.format("%d.%m.%Y").to_string();
     let rendered = render_at(&mut app, 80, 24);

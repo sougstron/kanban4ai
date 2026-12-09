@@ -3592,6 +3592,11 @@ impl App {
                     modal.focus_field(field);
                     modal.enter_block();
                     modal.select_option(field, index);
+                    // The leading Decisions row has no record to inspect;
+                    // clicking it is how a mouse creates one.
+                    if field == DialogField::DecisionList && index == 0 {
+                        modal.open_decision_new();
+                    }
                     changed = selector_index(modal, field) != previous;
                 }
                 if changed
@@ -8112,7 +8117,11 @@ impl App {
                         && modal.active_field() == DialogField::DecisionList
                         && !modal.popup_open() =>
                 {
-                    modal.open_decision_editor();
+                    if modal.decision_new_selected() {
+                        modal.open_decision_new();
+                    } else {
+                        modal.open_decision_editor();
+                    }
                 }
                 KeyCode::Enter if editing => modal.enter_inside_block(),
                 // The Decisions tab's `n`: a blank record in the editor
@@ -8440,15 +8449,7 @@ impl App {
             Ok(id) => {
                 modal.close_popup(false);
                 self.reload_decision_rows(&mut modal);
-                modal.decision_selected = modal
-                    .filtered_decision_rows()
-                    .iter()
-                    .position(|&index| modal.decisions[index].id == id)
-                    .unwrap_or_else(|| {
-                        modal
-                            .decision_selected
-                            .min(modal.filtered_decision_rows().len().saturating_sub(1))
-                    });
+                modal.select_visible_decision(&id);
                 self.status = "Decision saved".to_string();
             }
             Err(err) => {
@@ -8484,9 +8485,7 @@ impl App {
                 modal.close_popup(false);
                 self.status = "Decision deleted".to_string();
                 self.reload_decision_rows(&mut modal);
-                modal.decision_selected = modal
-                    .decision_selected
-                    .min(modal.filtered_decision_rows().len().saturating_sub(1));
+                modal.clamp_decision_selected();
             }
             Ok(false) => modal.error = Some("Could not delete decision: decision not found".into()),
             // A refusal keeps the editor and its unsaved input; the error
