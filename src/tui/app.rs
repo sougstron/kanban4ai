@@ -169,6 +169,10 @@ pub struct BoardSnapshot {
     /// Subagents (`kind: subagent`) by parent task, oldest first. They never
     /// enter a column; their parent's card and detail view show them.
     pub subagents: HashMap<String, Vec<Task>>,
+    /// Each subagent's last (or live) session, by subagent id: the parent
+    /// detail's subagent rows count run time and tokens from it, not from
+    /// the subagent's creation (TASK-674).
+    pub sub_runs: HashMap<String, SubRun>,
     pub remote_runs: HashMap<String, Vec<crate::core::sync::RunDescriptor>>,
     /// Suggestion count per task thread (any status), shown in the card's
     /// top-right corner. Carries the thread stamp so the next rebuild only
@@ -188,6 +192,69 @@ pub struct BoardSnapshot {
     pub archived: Vec<Task>,
     /// Parsed task files, so a rebuild only parses what changed.
     pub task_cache: TaskCache,
+}
+
+/// A subagent's last (or live) session: the parent detail's subagent rows
+/// show its state and count run time from `started_at`, so queue/quota waits
+/// before the launch never read as run time (TASK-674, MSG-131).
+#[derive(Debug, Clone, Copy)]
+pub struct SubRun {
+    /// Live/waiting/crashed while the session is open; `None` once it is
+    /// closed (a terminal subagent) or its file is gone.
+    pub state: Option<SessionState>,
+    pub started_at: chrono::NaiveDateTime,
+    /// Close/crash time; `None` while the session is open.
+    pub ended_at: Option<chrono::NaiveDateTime>,
+}
+
+impl SubRun {
+    /// Seconds the last session ran: to its end, or still counting.
+    pub fn elapsed(&self, now: chrono::NaiveDateTime) -> i64 {
+        (self.ended_at.unwrap_or(now) - self.started_at)
+            .num_seconds()
+            .max(0)
+    }
+}
+
+/// The task's last agent session and its own numbers (MSG-131): the detail
+/// header and the Analytics panel show this run's time and tokens instead of
+/// the all-runs totals, so a task that sat out a provider quota between
+/// sessions does not show that wait as run time.
+#[derive(Debug, Clone, PartialEq)]
+pub struct LastSessionStats {
+    pub session_id: String,
+    pub started_at: chrono::NaiveDateTime,
+    /// Close/crash time; `None` while the session is still active.
+    pub ended_at: Option<chrono::NaiveDateTime>,
+    /// Transcript token split of this session alone (`None` when the
+    /// transcript has no tokens yet).
+    pub tokens: Option<TokenBreakdown>,
+}
+
+impl LastSessionStats {
+    /// The task's most recently started session plus its transcript tokens.
+    fn load(root: &Path, task_id: &str, backend: Option<&str>) -> Option<Self> {
+        let session = SessionManager::new(root)
+            .list_sessions()
+            .into_iter()
+            .filter(|session| session.task_id == task_id)
+            .max_by_key(|session| session.started_at)?;
+        let progress =
+            telemetry::read_session_progress(root, &session.id, backend.unwrap_or("claude"));
+        Some(Self {
+            session_id: session.id,
+            started_at: session.started_at,
+            ended_at: session.ended_at,
+            tokens: progress.breakdown,
+        })
+    }
+
+    /// Seconds the session ran: to its end, or still counting.
+    pub fn elapsed(&self, now: chrono::NaiveDateTime) -> i64 {
+        (self.ended_at.unwrap_or(now) - self.started_at)
+            .num_seconds()
+            .max(0)
+    }
 }
 
 /// A clickable region registered by the renderers on every frame. Searched
@@ -372,6 +439,9 @@ pub struct DetailState {
     /// sessions, from `.kanban/stats/events.jsonl`; the renderer adds the
     /// live session on top.
     pub analytics: TaskAnalytics,
+    /// The task's last session on its own (MSG-131): the header and the
+    /// Analytics panel prefer its time and tokens over `analytics` totals.
+    pub last_session: Option<LastSessionStats>,
     /// Stamp of the thread file `messages` were read from; a board reload
     /// that leaves it unchanged does not re-read the detail.
     pub thread_stamp: Option<(u128, u64)>,
@@ -630,7 +700,7 @@ pub struct App {
     /// project's limit samples for the share line.
     detail_analytics: Option<AnalyticsJob>,
     /// The last finished analytics, reused while the task's event log is unchanged.
-    analytics_cache: Option<(AnalyticsKey, TaskAnalytics)>,
+    analytics_cache: Option<(AnalyticsKey, TaskAnalytics, Option<LastSessionStats>)>,
     pub project_selected: usize,
     /// First project row drawn on the projects screen. Owned by the renderer,
     /// which is the only place that knows how many rows a frame holds.
@@ -676,7 +746,7 @@ struct AnalyticsKey {
 
 struct AnalyticsJob {
     key: AnalyticsKey,
-    handle: JoinHandle<TaskAnalytics>,
+    handle: JoinHandle<(TaskAnalytics, Option<LastSessionStats>)>,
 }
 
 /// A background launch; `task_id` is `None` for a board/store pump.
@@ -5431,7 +5501,7 @@ impl App {
         let provenance =
             provenance::collect_for_thread(&self.ops.storage.provenance_dir, &messages);
         let has_provenance = !provenance.is_empty();
-        let analytics = task
+        let (analytics, last_session) = task
             .as_ref()
             .map(|task| self.detail_analytics_for(task))
             .unwrap_or_default();
@@ -5458,6 +5528,7 @@ impl App {
             has_provenance,
             provenance,
             analytics,
+            last_session,
             thread_stamp,
             // A fresh open starts on the newest subagent (the list is oldest-first).
             subagent_selected: preserved_subagents
@@ -6310,19 +6381,21 @@ impl App {
     /// Analytics for the detail of `task`: cached while its event log is
     /// unchanged, otherwise computed by a worker while the detail shows the
     /// previous numbers. Inline without a wake channel (embedded callers, tests).
-    fn detail_analytics_for(&mut self, task: &Task) -> TaskAnalytics {
+    /// Returns the all-runs totals plus the last session's own numbers (MSG-131).
+    fn detail_analytics_for(&mut self, task: &Task) -> (TaskAnalytics, Option<LastSessionStats>) {
         let root = self.ops.data_root().to_path_buf();
         let key = AnalyticsKey {
             task_id: task.id.clone(),
             created_at: task.created_at,
             stamp: stats::events_stamp(&root),
         };
-        if let Some((cached, analytics)) = &self.analytics_cache
+        if let Some((cached, analytics, last_session)) = &self.analytics_cache
             && *cached == key
         {
-            return analytics.clone();
+            return (analytics.clone(), last_session.clone());
         }
         let (id, created_at) = (task.id.clone(), task.created_at);
+        let backend = task.agent_backend.clone();
         let compute = move || {
             let mut analytics = stats::task_analytics(&root, &id, created_at);
             let since = chrono::Local
@@ -6330,18 +6403,19 @@ impl App {
                 .earliest()
                 .map_or(0, |at| at.timestamp());
             analytics.limit_shares = limit_share::task_limit_shares(&root, &id, since);
-            analytics
+            let last_session = LastSessionStats::load(&root, &id, backend.as_deref());
+            (analytics, last_session)
         };
         let Some(wake) = self.launch_wake.clone() else {
-            let analytics = compute();
-            self.analytics_cache = Some((key, analytics.clone()));
-            return analytics;
+            let (analytics, last_session) = compute();
+            self.analytics_cache = Some((key, analytics.clone(), last_session.clone()));
+            return (analytics, last_session);
         };
         let shown = self
             .detail
             .as_ref()
             .filter(|detail| detail.task_id == task.id)
-            .map(|detail| detail.analytics.clone())
+            .map(|detail| (detail.analytics.clone(), detail.last_session.clone()))
             .unwrap_or_default();
         if !self
             .detail_analytics
@@ -6352,9 +6426,9 @@ impl App {
             self.detail_analytics = Some(AnalyticsJob {
                 key,
                 handle: thread::spawn(move || {
-                    let analytics = compute();
+                    let result = compute();
                     let _ = wake.send(AppEvent::LaunchDone);
-                    analytics
+                    result
                 }),
             });
         }
@@ -6370,15 +6444,16 @@ impl App {
             return;
         }
         let job = self.detail_analytics.take().expect("finished analytics");
-        let Ok(analytics) = job.handle.join() else {
+        let Ok((analytics, last_session)) = job.handle.join() else {
             return;
         };
         if let Some(detail) = self.detail.as_mut()
             && detail.task_id == job.key.task_id
         {
             detail.analytics = analytics.clone();
+            detail.last_session = last_session.clone();
         }
-        self.analytics_cache = Some((job.key, analytics));
+        self.analytics_cache = Some((job.key, analytics, last_session));
     }
 
     fn poll_project_scan(&mut self) {
@@ -9233,6 +9308,7 @@ impl BoardSnapshot {
             session_wait_notes: HashMap::new(),
             session_wait_subagents: HashMap::new(),
             subagents: HashMap::new(),
+            sub_runs: HashMap::new(),
             remote_runs: HashMap::new(),
             suggestions: HashMap::new(),
             designer_bot: false,
@@ -9296,10 +9372,12 @@ impl BoardSnapshot {
         let (sessions, suggestions) = thread::scope(|scope| {
             let suggestions = scope.spawn(|| suggestion_counts(&threads, &tasks, previous));
             let previous_runs = previous.map(|board| &board.remote_runs);
-            let sessions = SessionView::load(ops, &task_refs, previous_runs).and_then(|sessions| {
-                let extras = Self::load_extras(ops, &task_refs, &sessions.states)?;
-                Ok((sessions, extras))
-            });
+            let sessions = SessionView::load(ops, &task_refs, &subagents, previous_runs).and_then(
+                |sessions| {
+                    let extras = Self::load_extras(ops, &task_refs, &sessions.states)?;
+                    Ok((sessions, extras))
+                },
+            );
             let suggestions = suggestions
                 .join()
                 .unwrap_or_else(|panic| std::panic::resume_unwind(panic));
@@ -9334,6 +9412,7 @@ impl BoardSnapshot {
             session_wait_notes: sessions.wait_notes,
             session_wait_subagents: sessions.wait_subagents,
             subagents,
+            sub_runs: sessions.sub_runs,
             remote_runs: sessions.remote_runs,
             suggestions,
             designer_bot: orch.designer.enabled,
@@ -9360,7 +9439,8 @@ impl BoardSnapshot {
         // change can flip a card's state as well.
         let mut runs_stale = false;
         if sessions_changed || threads_changed {
-            let sessions = SessionView::load(ops, &tasks, Some(&self.remote_runs))?;
+            let sessions =
+                SessionView::load(ops, &tasks, &self.subagents, Some(&self.remote_runs))?;
             runs_stale = sessions.runs_stale;
             self.extras = Self::load_extras(ops, &tasks, &sessions.states)?;
             self.session_states = sessions.states;
@@ -9368,6 +9448,7 @@ impl BoardSnapshot {
             self.session_wait_deadlines = sessions.wait_deadlines;
             self.session_wait_notes = sessions.wait_notes;
             self.session_wait_subagents = sessions.wait_subagents;
+            self.sub_runs = sessions.sub_runs;
             self.remote_runs = sessions.remote_runs;
         }
         if threads_changed {
@@ -9458,6 +9539,8 @@ struct SessionView {
     wait_deadlines: HashMap<String, chrono::NaiveDateTime>,
     wait_notes: HashMap<String, String>,
     wait_subagents: HashMap<String, Vec<String>>,
+    /// Subagents' last sessions, by subagent id (see [`SubRun`]).
+    sub_runs: HashMap<String, SubRun>,
     remote_runs: HashMap<String, Vec<crate::core::sync::RunDescriptor>>,
     /// The sync lock was busy and `remote_runs` are the previous ones.
     runs_stale: bool,
@@ -9473,6 +9556,7 @@ impl SessionView {
     fn load(
         ops: &Operations,
         tasks: &[&Task],
+        subagents: &HashMap<String, Vec<Task>>,
         previous_runs: Option<&HashMap<String, Vec<crate::core::sync::RunDescriptor>>>,
     ) -> Result<Self> {
         let heartbeat_timeout = ops.config.get_threshold("session_heartbeat_timeout")?;
@@ -9489,19 +9573,13 @@ impl SessionView {
                     SessionState::Waiting => session.wait_until,
                     SessionState::Crashed => None,
                 };
-                let awaited = (session.wait_trigger
-                    == Some(crate::core::models::WaitTrigger::Subagents))
-                .then_some(session.wait_for);
-                (
-                    session.id,
-                    (session.task_id, state, deadline, session.wait_note, awaited),
-                )
+                (session.id.clone(), (session, state, deadline))
             })
             .collect::<HashMap<_, _>>();
         let own_session = |task: &Task| {
             let session_id = task.session.as_ref()?;
             let entry = sessions_by_id.get(session_id)?;
-            (entry.0 == task.id).then_some(entry)
+            (entry.0.task_id == task.id).then_some(entry)
         };
         let mut view = SessionView {
             states: HashMap::new(),
@@ -9509,6 +9587,7 @@ impl SessionView {
             wait_deadlines: HashMap::new(),
             wait_notes: HashMap::new(),
             wait_subagents: HashMap::new(),
+            sub_runs: HashMap::new(),
             remote_runs: HashMap::new(),
             runs_stale: false,
         };
@@ -9523,7 +9602,7 @@ impl SessionView {
             }
         }
         for task in tasks {
-            let Some((_, state, deadline, note, awaited)) = own_session(task) else {
+            let Some((session, state, deadline)) = own_session(task) else {
                 continue;
             };
             view.states.insert(task.id.clone(), *state);
@@ -9534,12 +9613,38 @@ impl SessionView {
                 if let Some(deadline) = deadline {
                     view.wait_deadlines.insert(task.id.clone(), *deadline);
                 }
-                if let Some(note) = note {
+                if let Some(note) = &session.wait_note {
                     view.wait_notes.insert(task.id.clone(), note.clone());
                 }
-                if let Some(awaited) = awaited {
-                    view.wait_subagents.insert(task.id.clone(), awaited.clone());
+                if session.wait_trigger == Some(crate::core::models::WaitTrigger::Subagents) {
+                    view.wait_subagents
+                        .insert(task.id.clone(), session.wait_for.clone());
                 }
+            }
+        }
+        // Subagent sessions: the parent's card badge and detail rows read
+        // them. Closed sessions leave the active map, so those are read from
+        // disk for their run span.
+        for sub in subagents.values().flatten() {
+            let Some(session_id) = sub.session.as_deref() else {
+                continue;
+            };
+            let run = match sessions_by_id.get(session_id) {
+                Some((session, state, _)) if session.task_id == sub.id => Some(SubRun {
+                    state: Some(*state),
+                    started_at: session.started_at,
+                    ended_at: session
+                        .ended_at
+                        .or((*state == SessionState::Crashed).then_some(session.last_seen)),
+                }),
+                _ => session_mgr.load_session(session_id).map(|session| SubRun {
+                    state: None,
+                    started_at: session.started_at,
+                    ended_at: Some(session.ended_at.unwrap_or(session.last_seen)),
+                }),
+            };
+            if let Some(run) = run {
+                view.sub_runs.insert(sub.id.clone(), run);
             }
         }
         // A missing session file on In Progress is stranded. A Closed record

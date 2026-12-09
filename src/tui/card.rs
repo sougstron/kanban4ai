@@ -489,19 +489,27 @@ pub fn badges(
     badges
 }
 
-/// `⑂ 2▶ 1✓ 0✗`: a parent's subagents running (or queued), done, and
-/// failed or cancelled. `None` without subagents.
+/// `⑂ 2▶ 1⏳ 1✓ 0✗`: a parent's subagents running, waiting (queued or
+/// awaiting a crash restart), done, and failed or cancelled. The waiting
+/// group only appears when non-empty. `None` without subagents.
 pub fn subagent_badge(app: &App, task_id: &str) -> Option<String> {
     let subs = app.board.subagents.get(task_id).filter(|s| !s.is_empty())?;
-    let (mut running, mut done, mut failed) = (0, 0, 0);
+    let (mut running, mut waiting, mut done, mut failed) = (0, 0, 0, 0);
     for sub in subs {
         match sub.sub_state {
             Some(SubState::Done) => done += 1,
             Some(SubState::Failed | SubState::Cancelled) => failed += 1,
-            _ => running += 1,
+            Some(SubState::Running) if sub.restart_at.is_none() => running += 1,
+            // Queued behind a cap, or crashed and waiting for its restart.
+            _ => waiting += 1,
         }
     }
-    Some(format!("⑂ {running}▶ {done}✓ {failed}✗"))
+    let waiting = if waiting > 0 {
+        format!(" {waiting}⏳")
+    } else {
+        String::new()
+    };
+    Some(format!("⑂ {running}▶{waiting} {done}✓ {failed}✗"))
 }
 
 /// `⏳ сабагенты 2/5`: how many of the awaited subagents already finished.

@@ -16423,6 +16423,259 @@ fn parent_detail_lists_subagents_and_controls_them_through_operations() {
     );
 }
 
+/// A parent whose subagents are in every non-terminal state: the badge splits
+/// the waiting group (queued behind a cap, or crashed and awaiting its
+/// restart) out of the running count (TASK-674).
+#[test]
+fn subagent_badge_splits_off_the_waiting_group() {
+    use crate::core::models::{SubState, TaskKind};
+    let (_dir, mut app) = app_with_board();
+    let mut parent = app
+        .ops
+        .create_task(NewTask::titled("Parent with waiting helpers"))
+        .unwrap();
+    parent.status = TaskStatus::InProgress;
+    app.ops.storage.save_task(&parent).unwrap();
+    let now = crate::core::timefmt::now();
+    for (title, state, restart) in [
+        ("Running", Some(SubState::Running), false),
+        ("Queued", None, false),
+        ("Restarting", Some(SubState::Running), true),
+        ("Done", Some(SubState::Done), false),
+        ("Failed", Some(SubState::Failed), false),
+    ] {
+        let mut sub = app
+            .ops
+            .create_task(NewTask {
+                title: title.into(),
+                parent_task: Some(parent.id.clone()),
+                ..NewTask::default()
+            })
+            .unwrap();
+        sub.kind = Some(TaskKind::Subagent);
+        sub.spawned = true;
+        sub.sub_state = state;
+        sub.created_at = now;
+        if restart {
+            sub.restart_at = Some(now + chrono::Duration::minutes(5));
+            sub.status = TaskStatus::InProgress;
+        } else if state.is_some_and(|state| state.is_terminal()) {
+            sub.status = TaskStatus::Done;
+            sub.completed_at = Some(now);
+        } else {
+            sub.status = TaskStatus::InProgress;
+        }
+        app.ops.storage.save_task(&sub).unwrap();
+    }
+    app.board = super::app::BoardSnapshot::load(&app.ops).expect("reload");
+    assert_eq!(
+        super::card::subagent_badge(&app, &parent.id),
+        Some("⑂ 1▶ 2⏳ 1✓ 1✗".to_string())
+    );
+    // No waiting subagent: the group disappears and the badge is as before.
+    let (_dir, app, parent, _ids) = board_with_subagents();
+    assert_eq!(
+        super::card::subagent_badge(&app, &parent),
+        Some("⑂ 1▶ 1✓ 1✗".to_string())
+    );
+}
+
+/// TASK-674 / MSG-131: a subagent row counts its run time from the LAST
+/// session's start — not from the subagent's creation, which would fold in
+/// the queue or quota wait before the launch — shows the session's waiting
+/// state, and reads tokens from the live session while no stats event has
+/// landed yet (a running subagent no longer reads as 0 tokens).
+#[test]
+fn subagent_rows_show_session_state_last_run_time_and_live_tokens() {
+    use crate::core::models::{SubState, TaskKind};
+    use crate::core::telemetry::{SessionProgress, TokenBreakdown};
+    let (dir, mut app) = app_with_board();
+    let mut parent = app
+        .ops
+        .create_task(NewTask::titled("Parent of timed helpers"))
+        .unwrap();
+    parent.status = TaskStatus::InProgress;
+    app.ops.storage.save_task(&parent).unwrap();
+    let now = crate::core::timefmt::now();
+    let mut ids = Vec::new();
+    // Created two hours ago (it sat out a provider quota), launched 30s ago.
+    let mut running = app
+        .ops
+        .create_task(NewTask {
+            title: "Late starter".into(),
+            parent_task: Some(parent.id.clone()),
+            ..NewTask::default()
+        })
+        .unwrap();
+    running.kind = Some(TaskKind::Subagent);
+    running.spawned = true;
+    running.sub_state = Some(SubState::Running);
+    running.status = TaskStatus::InProgress;
+    running.created_at = now - chrono::Duration::hours(2);
+    running.session = Some("ses-sub-run".into());
+    app.ops.storage.save_task(&running).unwrap();
+    ids.push(running.id.clone());
+    // Running, but its session is in a declared wait.
+    let mut waiting = app
+        .ops
+        .create_task(NewTask {
+            title: "Waiting helper".into(),
+            parent_task: Some(parent.id.clone()),
+            ..NewTask::default()
+        })
+        .unwrap();
+    waiting.kind = Some(TaskKind::Subagent);
+    waiting.spawned = true;
+    waiting.sub_state = Some(SubState::Running);
+    waiting.status = TaskStatus::InProgress;
+    waiting.created_at = now - chrono::Duration::minutes(10);
+    waiting.session = Some("ses-sub-wait".into());
+    app.ops.storage.save_task(&waiting).unwrap();
+    ids.push(waiting.id.clone());
+
+    let sessions = SessionManager::new(dir.path());
+    sessions.link_session(&running.id, "ses-sub-run").unwrap();
+    let mut session = sessions.load_session("ses-sub-run").unwrap();
+    session.started_at = now - chrono::Duration::seconds(30);
+    sessions.save_session(&session).unwrap();
+    sessions.link_session(&waiting.id, "ses-sub-wait").unwrap();
+    sessions
+        .set_wait(
+            "ses-sub-wait",
+            now + chrono::Duration::minutes(10),
+            Some("quota reset".into()),
+        )
+        .unwrap();
+    app.board = super::app::BoardSnapshot::load(&app.ops).expect("reload");
+    // The live session's transcript split; no stats event exists for it yet.
+    app.session_progress.insert(
+        running.id.clone(),
+        SessionProgress {
+            breakdown: Some(TokenBreakdown {
+                input: 1000,
+                output: 200,
+                cache_read: 0,
+                cache_write: 0,
+            }),
+            ..Default::default()
+        },
+    );
+    app.focused_column = app
+        .board
+        .columns
+        .iter()
+        .position(|column| column.id == "in_progress")
+        .unwrap();
+    app.focused_card = 0;
+    app.handle_key(key(KeyCode::Enter)).unwrap();
+    let rendered = render_at(&mut app, 140, 30);
+    let row = |id: &str| {
+        rendered
+            .lines()
+            .find(|line| line.contains(id))
+            .unwrap_or_else(|| panic!("no row for {id}:\n{rendered}"))
+            .to_string()
+    };
+    let running_row = row(&running.id);
+    assert!(
+        running_row.contains("30s"),
+        "run time from the last session: {running_row}"
+    );
+    assert!(
+        !running_row.contains("2h00m"),
+        "creation-to-now leaked in: {running_row}"
+    );
+    assert!(
+        running_row.contains("1.2k"),
+        "live session tokens: {running_row}"
+    );
+    let waiting_row = row(&waiting.id);
+    assert!(waiting_row.contains('⏳'), "waiting glyph: {waiting_row}");
+    assert!(
+        waiting_row.contains("waiting"),
+        "waiting label: {waiting_row}"
+    );
+}
+
+/// MSG-131: with a session on record, the header and the Analytics panel show
+/// that session's own time and tokens instead of the all-runs totals — the
+/// totals would fold a provider-quota wait between sessions into the run
+/// time.
+#[test]
+fn detail_header_prefers_the_last_sessions_own_numbers() {
+    let (dir, mut app) = app_with_board();
+    app.settings.detail_header_expanded = true;
+    let mut task = app
+        .ops
+        .create_task(NewTask::titled("Sat out a quota"))
+        .unwrap();
+    let at = |minutes: i64| {
+        crate::core::timefmt::format(&(task.created_at + chrono::Duration::minutes(minutes)))
+    };
+    let events = [
+        format!(
+            r#"{{"kind":"phase","ts":"{}","task_id":"{}","phase":"running","edge":"enter"}}"#,
+            at(1),
+            task.id
+        ),
+        format!(
+            r#"{{"kind":"phase","ts":"{}","task_id":"{}","phase":"running","edge":"exit"}}"#,
+            at(41),
+            task.id
+        ),
+        format!(
+            r#"{{"kind":"usage","ts":"{}","task_id":"{}","session_id":"ses-old","tokens":1,"input":1200000,"output":45600,"cache_read":1080000,"cache_write":0}}"#,
+            at(41),
+            task.id
+        ),
+        format!(
+            r#"{{"kind":"phase","ts":"{}","task_id":"{}","phase":"running","edge":"enter"}}"#,
+            at(50),
+            task.id
+        ),
+        format!(
+            r#"{{"kind":"phase","ts":"{}","task_id":"{}","phase":"running","edge":"exit"}}"#,
+            at(55),
+            task.id
+        ),
+    ];
+    let stats_dir = dir.path().join(".kanban/stats");
+    std::fs::create_dir_all(&stats_dir).unwrap();
+    std::fs::write(stats_dir.join("events.jsonl"), events.join("\n")).unwrap();
+    // The current run started five minutes ago; the all-runs total is 45m.
+    task.status = TaskStatus::InProgress;
+    task.session = Some("ses-new".into());
+    app.ops.storage.save_task(&task).unwrap();
+    let sessions = SessionManager::new(dir.path());
+    sessions.link_session(&task.id, "ses-new").unwrap();
+    let mut session = sessions.load_session("ses-new").unwrap();
+    session.started_at = crate::core::timefmt::now() - chrono::Duration::minutes(5);
+    sessions.save_session(&session).unwrap();
+
+    app.board = super::app::BoardSnapshot::load(&app.ops).unwrap();
+    app.focused_column = app
+        .board
+        .columns
+        .iter()
+        .position(|column| column.id == "in_progress")
+        .unwrap();
+    app.focused_card = 0;
+    app.handle_key(key(KeyCode::Enter)).unwrap();
+
+    let expanded = render_at(&mut app, 96, 28);
+    assert!(
+        expanded.contains("Time 5m · last of 2 runs"),
+        "analytics row shows the last session only:\n{expanded}"
+    );
+    assert!(!expanded.contains("Time 45m"), "{expanded}");
+    app.handle_key(key(KeyCode::Char('z'))).unwrap();
+    let collapsed = render_at(&mut app, 96, 28);
+    assert!(
+        collapsed.contains("▶ 5m · last of 2 runs"),
+        "collapsed header shows the last session only:\n{collapsed}"
+    );
+}
+
 #[test]
 fn z_and_a_header_click_toggle_the_collapsed_task_header() {
     let (dir, mut app) = app_with_board();

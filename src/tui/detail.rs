@@ -19,7 +19,9 @@ use crate::core::telemetry::SessionProgress;
 use crate::core::timefmt;
 use crate::core::token_costs::TokenCosts;
 
-use super::app::{App, DetailFocus, DiffView, HitAction, Hitbox, TextRegion, UiAction};
+use super::app::{
+    App, DetailFocus, DiffView, HitAction, Hitbox, LastSessionStats, SubRun, TextRegion, UiAction,
+};
 use super::board;
 use super::card;
 use super::card::{format_tokens, sanitize_terminal_text, truncate_display};
@@ -27,6 +29,7 @@ use super::dialogs::set_cursor_visible;
 use super::projects::shorten_path;
 use super::theme::Theme;
 use super::thread_view::{pin_last_message_scroll, visible_thread_messages};
+use std::collections::HashMap;
 
 /// The meta block's own title in both header states; the arrow and `z`
 /// advertise the toggle. Both are the same width, which the project badge
@@ -191,6 +194,30 @@ pub fn render(frame: &mut Frame<'_>, app: &mut App, area: Rect) {
         chunks[2].height.saturating_sub(sub_height),
     );
 
+    // Live subagent sessions on top of the closed-run stats: their time and
+    // tokens reach the stats events only when a run closes, so the Analytics
+    // chip adds the open ones itself (TASK-674).
+    let now = timefmt::now();
+    let mut live_subs = (0usize, 0i64, 0i64);
+    for sub in &subagents {
+        let run = app.board.sub_runs.get(&sub.id);
+        let live = sub.restart_at.is_none()
+            && matches!(
+                run.and_then(|run| run.state),
+                Some(SessionState::Live | SessionState::Waiting)
+            );
+        if !live {
+            continue;
+        }
+        let tokens = app
+            .session_progress
+            .get(&sub.id)
+            .and_then(|progress| progress.breakdown)
+            .map_or(0, |split| split.prompt_total() + split.output);
+        live_subs.0 += 1;
+        live_subs.1 += run.map_or(0, |run| run.elapsed(now));
+        live_subs.2 += tokens;
+    }
     let meta_state = MetaState {
         waiting,
         wait_deadline,
@@ -211,6 +238,7 @@ pub fn render(frame: &mut Frame<'_>, app: &mut App, area: Rect) {
         let totals = AnalyticsTotals::new(
             &task,
             &detail.analytics,
+            detail.last_session.as_ref(),
             live_progress,
             session_state,
             &app.token_costs,
@@ -247,19 +275,24 @@ pub fn render(frame: &mut Frame<'_>, app: &mut App, area: Rect) {
             &theme,
             &subagents,
             &detail.analytics,
+            &app.board.sub_runs,
+            &app.session_progress,
             detail.subagent_selected,
             focus == DetailFocus::Subagents,
             sub_area,
         );
     }
     if header_expanded {
+        let detail = app.detail.as_ref().unwrap();
         render_analytics(
             frame,
             &theme,
             &task,
-            &app.detail.as_ref().unwrap().analytics,
+            &detail.analytics,
+            detail.last_session.as_ref(),
             live_progress,
             session_state,
+            live_subs,
             &app.token_costs,
             chunks[1],
         );
@@ -488,11 +521,16 @@ fn alarm_spans(theme: &Theme, task: &Task, meta_state: &MetaState<'_>) -> Vec<Li
     lines
 }
 
-/// Run time and token totals of every agent run, the live session included:
-/// what both the Analytics panel and the collapsed header show.
+/// Run time and token totals shown by both the Analytics panel and the
+/// collapsed header. With a last session on record they are that session's
+/// own numbers (MSG-131): the all-runs totals would fold a quota or queue
+/// wait between sessions into the run time, and a live session would read
+/// as zero tokens until its stats event lands at close.
 struct AnalyticsTotals {
     running_seconds: i64,
     runs: usize,
+    /// `running_seconds`/`tokens` are the last session's own, not totals.
+    last_only: bool,
     tokens: crate::core::telemetry::TokenBreakdown,
     /// Tokens weighted by the task's backend/model prices (plus unsplit ones).
     equivalent: f64,
@@ -503,10 +541,31 @@ impl AnalyticsTotals {
     fn new(
         task: &Task,
         analytics: &TaskAnalytics,
+        last_session: Option<&LastSessionStats>,
         live: Option<&SessionProgress>,
         session_state: Option<SessionState>,
         costs: &TokenCosts,
     ) -> Self {
+        // The task's current backend/model stands in for every run. A task
+        // that switched models mid-way is priced as its latest one.
+        let weights = costs.weights_for(task.agent_backend.as_deref(), task.ai_model.as_deref());
+        if let Some(last) = last_session {
+            let tokens = if task.session.as_deref() == Some(last.session_id.as_str()) {
+                // The live transcript read is fresher than the cached one.
+                live.and_then(|live| live.breakdown).or(last.tokens)
+            } else {
+                last.tokens
+            }
+            .unwrap_or_default();
+            return Self {
+                running_seconds: last.elapsed(timefmt::now()),
+                runs: analytics.runs.max(1),
+                last_only: true,
+                tokens,
+                equivalent: weights.equivalent(&tokens),
+                empty: false,
+            };
+        }
         let mut running_seconds = analytics.running_seconds;
         if session_state == Some(SessionState::Live)
             && let Some(since) = analytics.running_since
@@ -517,9 +576,6 @@ impl AnalyticsTotals {
             task.session.as_deref(),
             live.and_then(|live| live.breakdown.as_ref()),
         );
-        // The task's current backend/model stands in for every run. A task
-        // that switched models mid-way is priced as its latest one.
-        let weights = costs.weights_for(task.agent_backend.as_deref(), task.ai_model.as_deref());
         let mut equivalent = weights.equivalent(&tokens);
         if analytics.unsplit_tokens > 0 {
             equivalent += analytics.unsplit_tokens as f64;
@@ -528,6 +584,7 @@ impl AnalyticsTotals {
         Self {
             running_seconds,
             runs: analytics.runs,
+            last_only: false,
             tokens,
             equivalent,
             empty,
@@ -603,16 +660,21 @@ fn render_meta_compact(
     if totals.empty {
         second.push(Span::styled("No agent runs yet", muted));
     } else {
-        second.push(Span::styled("▶ ", muted));
-        second.push(Span::styled(format_span(totals.running_seconds), value));
-        second.push(Span::styled(
+        let runs_label = if totals.last_only {
+            match totals.runs {
+                0 | 1 => " · 1 run".to_string(),
+                runs => format!(" · last of {runs} runs"),
+            }
+        } else {
             format!(
                 " · {} run{}",
                 totals.runs,
                 if totals.runs == 1 { "" } else { "s" }
-            ),
-            muted,
-        ));
+            )
+        };
+        second.push(Span::styled("▶ ", muted));
+        second.push(Span::styled(format_span(totals.running_seconds), value));
+        second.push(Span::styled(runs_label, muted));
         second.push(sep());
         second.push(Span::styled(
             format_tokens(totals.tokens.prompt_total() + totals.tokens.output),
@@ -1323,18 +1385,23 @@ fn render_meta(
     );
 }
 
-/// One-row summary of everything the task's agent runs cost so far — run
-/// time and tokens, cumulative over the first run, review passes, reruns and
-/// crash restarts. Purely programmatic: closed sessions come from the stats
-/// events file ([`TaskAnalytics`]), the live one from transcript telemetry.
 /// The parent's "Сабагенты" section: one row per subagent with its state,
 /// backend/model, run time, tokens and one line of summary. The selected row
-/// is highlighted while the section has focus.
+/// is highlighted while the section has focus. States mirror the board cards
+/// (TASK-674): running ▶, queued or waiting ⏳, crash-restart pending ↻, a
+/// stalled session ✖, done ✓, failed/cancelled ✗. Run time counts from the
+/// LAST session's start ([`SubRun`]), so a queue or quota wait before the
+/// launch never reads as run time (MSG-131), and tokens come from the live
+/// session while it runs instead of staying at the closed-runs total (which
+/// is 0 until the first run closes).
+#[allow(clippy::too_many_arguments)]
 fn render_subagents(
     frame: &mut Frame<'_>,
     theme: &Theme,
     subagents: &[Task],
     analytics: &TaskAnalytics,
+    sub_runs: &HashMap<String, SubRun>,
+    progress: &HashMap<String, SessionProgress>,
     selected: usize,
     focused: bool,
     area: Rect,
@@ -1352,28 +1419,57 @@ fn render_subagents(
         .skip(offset)
         .take(visible)
         .map(|(index, sub)| {
+            let run = sub_runs.get(&sub.id);
+            let run_state = run.and_then(|run| run.state);
             let (glyph, color) = match sub.sub_state {
                 Some(SubState::Done) => ("✓", theme.ok),
                 Some(SubState::Failed | SubState::Cancelled) => ("✗", theme.err),
-                Some(SubState::Running) => ("▶", theme.focus),
-                _ => ("…", theme.muted),
+                Some(SubState::Running) if sub.restart_at.is_some() => ("↻", theme.warn),
+                Some(SubState::Running) => match run_state {
+                    Some(SessionState::Waiting) => ("⏳", theme.warn),
+                    Some(SessionState::Crashed) => ("✖", theme.err),
+                    _ => ("▶", theme.focus),
+                },
+                // No session yet: queued behind a sibling cap.
+                _ => ("⏳", theme.muted),
+            };
+            let label = match (sub.sub_state, run_state) {
+                (Some(SubState::Running), Some(SessionState::Waiting))
+                    if sub.restart_at.is_none() =>
+                {
+                    "waiting".to_string()
+                }
+                (Some(SubState::Running), Some(SessionState::Crashed))
+                    if sub.restart_at.is_none() =>
+                {
+                    "stalled".to_string()
+                }
+                _ => state_label(sub),
             };
             let agent = match (&sub.agent_backend, &sub.ai_model) {
                 (Some(backend), Some(model)) => format!("{backend}/{model}"),
                 (Some(backend), None) => backend.clone(),
                 (None, _) => sub.role_profile.clone().unwrap_or_else(|| "-".into()),
             };
-            let tokens = analytics
-                .subagent_tokens
+            let tokens = progress
                 .get(&sub.id)
-                .map_or_else(|| "-".to_string(), |t| card::format_tokens(*t));
+                .and_then(|live| live.breakdown)
+                .map(|split| card::format_tokens(split.prompt_total() + split.output))
+                .or_else(|| {
+                    analytics
+                        .subagent_tokens
+                        .get(&sub.id)
+                        .map(|tokens| card::format_tokens(*tokens))
+                })
+                .unwrap_or_else(|| "-".to_string());
+            let elapsed = run.map_or_else(|| subagent_elapsed(sub, now), |run| run.elapsed(now));
             let summary = summary_line(sub, 200);
             let text = format!(
                 " {} {:<15} {} · {} · {} · {}{}",
                 sub.id,
-                state_label(sub),
+                label,
                 sanitize_terminal_text(&agent),
-                short_elapsed(subagent_elapsed(sub, now)),
+                short_elapsed(elapsed),
                 tokens,
                 sanitize_terminal_text(sub.title.trim()),
                 if summary.is_empty() {
@@ -1414,43 +1510,55 @@ fn render_subagents(
     );
 }
 
+/// One-row summary of what the task's agent runs cost — with a last session
+/// on record, that session's own time and tokens (MSG-131), otherwise the
+/// totals over the first run, review passes, reruns and crash restarts.
+/// Purely programmatic: closed sessions come from the stats events file
+/// ([`TaskAnalytics`]), the live one from transcript telemetry. `live_subs`
+/// is the count, run seconds and tokens of the subagent sessions still open:
+/// they reach the stats events only at close, so the subagents chip adds
+/// them itself.
 #[allow(clippy::too_many_arguments)]
 fn render_analytics(
     frame: &mut Frame<'_>,
     theme: &Theme,
     task: &Task,
     analytics: &TaskAnalytics,
+    last_session: Option<&LastSessionStats>,
     live: Option<&SessionProgress>,
     session_state: Option<SessionState>,
+    live_subs: (usize, i64, i64),
     costs: &TokenCosts,
     area: Rect,
 ) {
     let AnalyticsTotals {
         running_seconds,
+        runs,
+        last_only,
         tokens,
         equivalent,
         empty,
-        ..
-    } = AnalyticsTotals::new(task, analytics, live, session_state, costs);
+    } = AnalyticsTotals::new(task, analytics, last_session, live, session_state, costs);
 
     let muted = Style::default().fg(theme.muted);
     let value = Style::default().add_modifier(Modifier::BOLD);
     let line = if empty {
         Line::from(Span::styled("No agent runs recorded yet", muted))
     } else {
+        let runs_label = if last_only {
+            match runs {
+                0 | 1 => " · 1 run".to_string(),
+                runs => format!(" · last of {runs} runs"),
+            }
+        } else {
+            format!(" · {} run{}", runs, if runs == 1 { "" } else { "s" })
+        };
         let mut spans = vec![
             Span::styled("Time ", muted),
             Span::styled(format_span(running_seconds), value),
-            Span::styled(
-                format!(
-                    " · {} run{}",
-                    analytics.runs,
-                    if analytics.runs == 1 { "" } else { "s" }
-                ),
-                muted,
-            ),
+            Span::styled(runs_label, muted),
         ];
-        if analytics.waiting_seconds > 0 {
+        if !last_only && analytics.waiting_seconds > 0 {
             spans.push(Span::styled(
                 format!(" · waited {}", format_span(analytics.waiting_seconds)),
                 muted,
@@ -1477,20 +1585,21 @@ fn render_analytics(
             format!(" · ≈{} eq", format_tokens(equivalent.round() as i64)),
             value,
         ));
-        if analytics.unsplit_tokens > 0 {
+        if !last_only && analytics.unsplit_tokens > 0 {
             spans.push(Span::styled(
                 format!(" · +{} mixed tok", format_tokens(analytics.unsplit_tokens)),
                 muted,
             ));
         }
         let subagents = analytics.subagents;
-        if subagents.count > 0 {
+        let (live_count, live_seconds, live_tokens) = live_subs;
+        if subagents.count > 0 || live_count > 0 {
             spans.push(Span::styled(
                 format!(
                     " · subagents {}: {} · {} tok",
-                    subagents.count,
-                    format_span(subagents.running_seconds),
-                    format_tokens(subagents.tokens)
+                    subagents.count.max(live_count),
+                    format_span(subagents.running_seconds + live_seconds),
+                    format_tokens(subagents.tokens + live_tokens)
                 ),
                 muted,
             ));
