@@ -2422,6 +2422,9 @@ fn settings_tab_pages_render() {
 
 /// A settings app whose project carries two tagged decision rules:
 /// D-1 "Rust everywhere" (lang, arch) and D-2 "Postgres queue" (storage).
+/// D-001's `updated_at` is pinned to 2026-12-08 so the editor snapshot does
+/// not move at midnight. D-002 stays stamped with `now()`: the stale-threshold
+/// test reads that date and asserts it is not stale.
 fn decisions_settings_app() -> (tempfile::TempDir, App) {
     let (dir, app) = settings_app();
     let store = crate::core::decision::DecisionStore::new(dir.path());
@@ -2448,6 +2451,18 @@ fn decisions_settings_app() -> (tempfile::TempDir, App) {
             })
             .expect("create decision");
     }
+    // `save` would stamp the file fresh again, so rewrite it directly.
+    let mut first = store
+        .get(&crate::core::decision::format_id(1))
+        .expect("load D-001")
+        .expect("D-001 exists");
+    first.updated_at = crate::core::timefmt::parse("2026-12-08T00:00:00").expect("pinned date");
+    std::fs::write(
+        store.dir().join(format!("{}.md", first.id)),
+        crate::core::decision::render(&first).expect("render D-001"),
+    )
+    .expect("rewrite D-001");
+    store.rebuild().expect("rebuild decisions");
     (dir, app)
 }
 
