@@ -65,6 +65,15 @@
 //!   omp token is renewed with its refresh token and written back to omp's
 //!   store (omp only renews while it runs); when no live read succeeds, the
 //!   windows omp itself last polled (`usage_history`) are used.
+//! - **qwen**: the Alibaba Token Plan subscription (Qwen models). omp's
+//!   `alibaba-token-plan` credential holds the API token plus the console
+//!   cookies pasted from the token plan usage page; the cookies alone answer
+//!   the console data gateway the page itself calls — a session `secToken`
+//!   from `home.qwencloud.com/tool/user/info.json` (or the 百炼 console page
+//!   when the credential pins the China region), then a form POST for the
+//!   `per5Hour*`/`per1Week*`/`per1Month*` windows. Expired cookies read as
+//!   signed out: they cannot be renewed here, the user pastes fresh ones
+//!   into omp.
 //! - **yolo**: the Yolo-Auto plan, set up as pi's `yolo-auto` custom provider
 //!   (key from `$YOLO_AUTO_API_KEY` or `~/.pi/agent/models.json`). The quota
 //!   is only reported in the `x-yolo-pressure-*` headers of a completion, so
@@ -95,12 +104,12 @@
 //! interval the background refresh honors), running the grok CLI renews
 //! the short-lived token in `~/.grok/auth.json` that the billing fetch uses
 //! (the background fetch does the same when `expires_at` has passed or the
-//! endpoint answers 401), and zai / synthetic / kimi simply re-fetch over HTTPS
-//! (their keys are long-lived, so no renewal step is needed). Each runs on a
-//! background thread and merges into the same cache, so the row updates on
-//! the next tick. Codex re-asks its app-server for the live numbers (see
-//! `refresh_provider_now`), skipping the poll interval the background
-//! refresh honors.
+//! endpoint answers 401), and zai / synthetic / kimi / qwen simply re-fetch
+//! over HTTPS (their credentials are long-lived, so no renewal step is
+//! needed). Each runs on a background thread and merges into the same cache,
+//! so the row updates on the next tick. Codex re-asks its app-server for the
+//! live numbers (see `refresh_provider_now`), skipping the poll interval the
+//! background refresh honors.
 
 use std::fs;
 use std::io::{BufRead, BufReader, Write};
@@ -116,7 +125,9 @@ use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use crate::core::http::{HttpError, http_get_json, http_request_headers, http_request_json};
+use crate::core::http::{
+    HttpError, http_get_json, http_get_text, http_request_headers, http_request_json,
+};
 use crate::core::limit_share;
 use crate::core::project::store_root;
 use crate::core::storage::atomic_write_text;
@@ -124,13 +135,14 @@ use crate::core::storage::atomic_write_text;
 /// Providers rendered on the board and listed by `kanban limits`, in display
 /// order. `codex` is the OpenAI subscription: it covers the codex CLI and
 /// opencode's `openai/*` models alike, since both spend the same quota.
-pub const PROVIDERS: [&str; 7] = [
+pub const PROVIDERS: [&str; 8] = [
     "claude",
     "codex",
     "grok",
     "zai",
     "synthetic",
     "kimi",
+    "qwen",
     "yolo",
 ];
 
@@ -163,6 +175,8 @@ pub fn provider_for(backend: &str, model: Option<&str>) -> Option<&'static str> 
                 Some("synthetic")
             } else if model.starts_with("kimi-code") {
                 Some("kimi")
+            } else if model.starts_with("alibaba-token-plan") {
+                Some("qwen")
             } else if model.starts_with("xai") || model.starts_with("grok") {
                 Some("grok")
             } else if model.starts_with("yolo-auto") {
@@ -2109,6 +2123,333 @@ pub fn parse_kimi_usage(value: &Value) -> Vec<LimitWindow> {
 }
 
 // ---------------------------------------------------------------------------
+// qwen — the Alibaba Token Plan subscription (Qwen models), signed in
+// through omp: the `alibaba-token-plan` credential pairs the API token with
+// the console cookies pasted from the token plan usage page.
+// ---------------------------------------------------------------------------
+
+/// The China (Beijing) Token Plan endpoint; a credential whose `baseUrl`
+/// matches it is read through the 百炼 console instead of QwenCloud (keys are
+/// region-locked, and so are the consoles).
+const QWEN_CN_BASE_URL: &str = "https://token-plan.cn-beijing.maas.aliyuncs.com/compatible-mode/v1";
+
+/// The console data-gateway API that reports Token Plan usage — the same one
+/// the usage page calls.
+const QWEN_USAGE_API: &str = "zeldaHttp.apikeyMgr./tokenplan/personal/api/v2/usage";
+
+/// The console endpoints answer a browser; the pasted cookies are rejected
+/// without one.
+const QWEN_USER_AGENT: &str = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) \
+AppleWebKit/537.36 (KHTML, like Gecko) Chrome/143.0.0.0 Safari/537.36";
+
+/// One console's endpoints and the gateway constants its usage call expects.
+struct QwenConsole {
+    origin: &'static str,
+    dashboard_url: &'static str,
+    session_url: &'static str,
+    usage_host: &'static str,
+    gateway_action: &'static str,
+    region: &'static str,
+    cornerstone: Value,
+    china: bool,
+}
+
+impl QwenConsole {
+    fn usage_url(&self) -> String {
+        format!(
+            "{}/data/api.json?product=sfm_bailian&action={}&api={}",
+            self.usage_host,
+            self.gateway_action,
+            form_encode(QWEN_USAGE_API)
+        )
+    }
+}
+
+fn qwen_console(china: bool) -> QwenConsole {
+    if china {
+        QwenConsole {
+            origin: "https://bailian.console.aliyun.com",
+            dashboard_url: "https://bailian.console.aliyun.com/cn-beijing?tab=plan",
+            session_url: "https://bailian.console.aliyun.com/cn-beijing?tab=plan",
+            usage_host: "https://bailian-cs.console.aliyun.com",
+            gateway_action: "BroadScopeAspnGateway",
+            region: "cn-beijing",
+            cornerstone: json!({
+                "feURL": "https://bailian.console.aliyun.com/cn-beijing?tab=plan#/efm/subscription/token-plan/personal",
+                "protocol": "V2",
+                "console": "ONE_CONSOLE",
+                "productCode": "p_efm",
+                "switchAgent": 12608464,
+                "switchUserType": 3,
+                "domain": "bailian.console.aliyun.com",
+                "consoleSite": "BAILIAN_ALIYUN",
+                "userNickName": "",
+                "userPrincipalName": "",
+                "xsp_lang": "zh-CN",
+            }),
+            china: true,
+        }
+    } else {
+        QwenConsole {
+            origin: "https://home.qwencloud.com",
+            dashboard_url: "https://home.qwencloud.com/billing/subscription/token-plan-individual",
+            session_url: "https://home.qwencloud.com/tool/user/info.json",
+            usage_host: "https://cs-data.qwencloud.com",
+            gateway_action: "IntlBroadScopeAspnGateway",
+            region: "ap-southeast-1",
+            cornerstone: json!({
+                "domain": "home.qwencloud.com",
+                "consoleSite": "QWENCLOUD",
+                "console": "ONE_CONSOLE",
+                "xsp_lang": "en-US",
+                "protocol": "V2",
+                "productCode": "p_efm",
+            }),
+            china: false,
+        }
+    }
+}
+
+/// What the usage read needs from omp's `alibaba-token-plan` credential: the
+/// console cookie and the region. The API token itself is never sent — the
+/// console answers the cookie.
+#[derive(Debug, Clone, PartialEq)]
+pub struct QwenCredential {
+    cookie: String,
+    china: bool,
+}
+
+/// omp stores the Token Plan key as `data.key`: either a bare `sk-…` token
+/// (which cannot read usage) or a stringified JSON object
+/// `{token, cookie, baseUrl?}` — the cookie pasted from the usage page, the
+/// optional `baseUrl` pinning the China region. `None` when there is no
+/// usable cookie.
+pub fn parse_qwen_credential(data: &Value) -> Option<QwenCredential> {
+    let key = data.get("key")?.as_str()?.trim();
+    if !key.starts_with('{') {
+        return None;
+    }
+    let inner: Value = serde_json::from_str(key).ok()?;
+    let cookie = inner.get("cookie")?.as_str()?.trim();
+    if cookie.is_empty() {
+        return None;
+    }
+    let china = inner
+        .get("baseUrl")
+        .and_then(Value::as_str)
+        .is_some_and(|url| url.trim_end_matches('/') == QWEN_CN_BASE_URL.trim_end_matches('/'));
+    Some(QwenCredential {
+        cookie: cookie.to_string(),
+        china,
+    })
+}
+
+/// The CSRF cookie the console wants echoed back as headers, when the pasted
+/// set carries one.
+fn qwen_csrf_token(cookie: &str) -> Option<String> {
+    for name in ["login_aliyunid_csrf", "csrf"] {
+        for pair in cookie.split(';') {
+            if let Some((key, value)) = pair.split_once('=')
+                && key.trim() == name
+                && !value.trim().is_empty()
+            {
+                return Some(value.trim().to_string());
+            }
+        }
+    }
+    None
+}
+
+/// The session token (`secToken`) the usage call is signed with. QwenCloud
+/// answers JSON (`data.secToken`); the 百炼 console embeds `SEC_TOKEN: "…"`
+/// in the dashboard page. A redirect or a payload without the token means
+/// the pasted cookies no longer sign in.
+fn fetch_qwen_sec_token(console: &QwenConsole, cookie: &str) -> Result<String, HttpError> {
+    let accept = if console.china {
+        "text/html,application/xhtml+xml,application/json;q=0.9,*/*;q=0.8"
+    } else {
+        "application/json, text/plain, */*"
+    };
+    let headers = [
+        ("Accept", accept.to_string()),
+        ("Cookie", cookie.to_string()),
+        ("Referer", format!("{}/", console.origin)),
+        ("User-Agent", QWEN_USER_AGENT.to_string()),
+    ];
+    let body = http_get_text(console.session_url, &headers).map_err(|err| match err {
+        // A bounced login is a redirect to the sign-in page.
+        HttpError::Status(300..=399) => HttpError::Status(401),
+        other => other,
+    })?;
+    parse_qwen_sec_token(&body, console.china).ok_or(HttpError::Status(401))
+}
+
+pub fn parse_qwen_sec_token(body: &str, china: bool) -> Option<String> {
+    if china {
+        let pattern = regex::Regex::new(r#"\bSEC_TOKEN\s*:\s*"([^"]+)""#).ok()?;
+        return pattern
+            .captures(body)?
+            .get(1)
+            .map(|token| token.as_str().to_string());
+    }
+    let value: Value = serde_json::from_str(body).ok()?;
+    value
+        .get("data")?
+        .get("secToken")?
+        .as_str()
+        .filter(|token| !token.is_empty())
+        .map(str::to_string)
+}
+
+/// The Token Plan usage windows, from the console data gateway the usage
+/// page itself calls: a session `secToken` first, then a form POST whose
+/// `params` JSON names the usage API.
+fn fetch_qwen_usage(credential: &QwenCredential) -> Result<Vec<LimitWindow>, HttpError> {
+    let console = qwen_console(credential.china);
+    let sec_token = fetch_qwen_sec_token(&console, &credential.cookie)?;
+    let params = json!({
+        "Api": QWEN_USAGE_API,
+        "Data": { "cornerstoneParam": console.cornerstone },
+        "V": "1.0",
+    });
+    let form = [
+        ("product", "sfm_bailian".to_string()),
+        ("action", console.gateway_action.to_string()),
+        ("region", console.region.to_string()),
+        ("sec_token", sec_token),
+        ("params", params.to_string()),
+    ]
+    .iter()
+    .map(|(name, value)| format!("{name}={}", form_encode(value)))
+    .collect::<Vec<_>>()
+    .join("&");
+    let mut headers = vec![
+        ("Accept", "application/json, text/plain, */*".to_string()),
+        (
+            "Content-Type",
+            "application/x-www-form-urlencoded".to_string(),
+        ),
+        ("Cookie", credential.cookie.clone()),
+        ("Origin", console.origin.to_string()),
+        ("Referer", console.dashboard_url.to_string()),
+        ("User-Agent", QWEN_USER_AGENT.to_string()),
+        ("X-Requested-With", "XMLHttpRequest".to_string()),
+    ];
+    if let Some(csrf) = qwen_csrf_token(&credential.cookie) {
+        headers.push(("x-xsrf-token", csrf.clone()));
+        headers.push(("x-csrf-token", csrf));
+    }
+    let payload = http_request_json(&console.usage_url(), &headers, Some(&form))?;
+    if payload.get("successResponse") == Some(&Value::Bool(false)) {
+        return Err(HttpError::Transport(
+            "gateway rejected the usage call".to_string(),
+        ));
+    }
+    let Some(data) = payload.get("data") else {
+        return Err(HttpError::Transport("no data in usage reply".to_string()));
+    };
+    let windows = parse_qwen_usage(&unwrap_qwen_gateway_data(data));
+    if windows.is_empty() {
+        return Err(HttpError::Transport("no usage windows".to_string()));
+    }
+    Ok(windows)
+}
+
+/// The gateway wraps the real payload: a stringified JSON `Data`, a
+/// `DataV2.data`, or a plain `data` object.
+fn unwrap_qwen_gateway_data(value: &Value) -> Value {
+    let mut current = value.clone();
+    if let Some(text) = current.get("Data").and_then(Value::as_str)
+        && let Ok(parsed) = serde_json::from_str::<Value>(text)
+    {
+        current = parsed;
+    }
+    if let Some(inner) = current.get("DataV2").and_then(|outer| outer.get("data")) {
+        current = inner.clone();
+    }
+    if let Some(inner) = current.get("data") {
+        current = inner.clone();
+    }
+    current
+}
+
+/// The gateway's `per5Hour*` / `per1Week*` / `per1Month*` fields: the
+/// percentage as a 0-1 fraction (a value above 1 is already a percent), the
+/// reset time in Unix milliseconds. A plan reports only the windows it has
+/// (a monthly-credit plan omits the burst fields).
+pub fn parse_qwen_usage(value: &Value) -> Vec<LimitWindow> {
+    fn number(value: Option<&Value>) -> Option<f64> {
+        let value = value?;
+        value
+            .as_f64()
+            .or_else(|| value.as_str()?.trim().parse().ok())
+    }
+    [("5h", "per5Hour"), ("7d", "per1Week"), ("mon", "per1Month")]
+        .into_iter()
+        .filter_map(|(label, prefix)| {
+            let fraction = number(value.get(format!("{prefix}Percentage")))?;
+            if fraction < 0.0 {
+                return None;
+            }
+            let fraction = if fraction > 1.0 {
+                fraction / 100.0
+            } else {
+                fraction
+            };
+            let resets_at = number(value.get(format!("{prefix}ResetTime")))
+                .filter(|millis| *millis > 0.0)
+                .map(|millis| millis as i64 / 1000);
+            Some(LimitWindow::new(
+                label,
+                (fraction * 100.0).min(100.0),
+                resets_at,
+            ))
+        })
+        .collect()
+}
+
+fn fetch_qwen() -> ProviderLimits {
+    let Some(db) = omp_agent_db().filter(|path| path.exists()) else {
+        return ProviderLimits::new("qwen", ProviderState::NotConfigured);
+    };
+    let Some(rows) = sqlite_json_rows(
+        &db,
+        "SELECT data FROM auth_credentials WHERE provider = 'alibaba-token-plan' \
+         AND credential_type = 'api_key' AND disabled_cause IS NULL \
+         ORDER BY updated_at DESC LIMIT 1",
+    ) else {
+        return ProviderLimits::new("qwen", ProviderState::NotConfigured);
+    };
+    let data = rows
+        .first()
+        .and_then(|row| row.get("data"))
+        .and_then(Value::as_str)
+        .and_then(|text| serde_json::from_str::<Value>(text).ok());
+    let Some(data) = data else {
+        return ProviderLimits::new(
+            "qwen",
+            ProviderState::Unavailable("unreadable omp credential".to_string()),
+        );
+    };
+    let Some(credential) = parse_qwen_credential(&data) else {
+        // A bare token authenticates API calls but cannot read usage; the
+        // console cookie from the usage page has to be pasted into omp.
+        return ProviderLimits::new(
+            "qwen",
+            ProviderState::Unavailable("no console cookie in omp credential".to_string()),
+        );
+    };
+    match fetch_qwen_usage(&credential) {
+        Ok(windows) => ProviderLimits {
+            windows,
+            observed_at: Some(now_secs()),
+            ..ProviderLimits::new("qwen", ProviderState::Ready)
+        },
+        Err(err) => ProviderLimits::new("qwen", err.into_state()),
+    }
+}
+
+// ---------------------------------------------------------------------------
 // yolo — the Yolo-Auto flat-rate plan, configured as a pi custom provider.
 // ---------------------------------------------------------------------------
 
@@ -2517,6 +2858,7 @@ pub fn refresh_provider_now(provider: &str) {
         "zai" => fetch_zai(),
         "synthetic" => fetch_synthetic(),
         "kimi" => fetch_kimi(),
+        "qwen" => fetch_qwen(),
         "yolo" => resolve_yolo(cached().as_deref(), true),
         _ => return,
     };
@@ -2573,6 +2915,7 @@ pub fn fetch_all(force: bool) -> LimitsSnapshot {
                 fetch_zai(),
                 fetch_synthetic(),
                 fetch_kimi(),
+                fetch_qwen(),
                 resolve_yolo(previous.as_deref(), force),
             ],
             now,
@@ -3132,6 +3475,125 @@ mod tests {
         fs::write(&path, r#"{"openai":{"type":"oauth"}}"#).unwrap();
         assert_eq!(synthetic_key_from_store(&path), None);
         assert!(synthetic_key_from_store(&dir.path().join("nope.json")).is_none());
+    }
+
+    #[test]
+    fn qwen_credential_reads_omp_key_with_cookie() {
+        let data: Value = serde_json::from_str(
+            r#"{"key":"{\"token\":\"sk-sp-abc\",\"cookie\":\"tfstk=x; isg=y\"}"}"#,
+        )
+        .unwrap();
+
+        assert_eq!(
+            parse_qwen_credential(&data),
+            Some(QwenCredential {
+                cookie: "tfstk=x; isg=y".to_string(),
+                china: false,
+            })
+        );
+    }
+
+    #[test]
+    fn qwen_credential_detects_the_china_region() {
+        let data: Value = serde_json::from_str(
+            r#"{"key":"{\"token\":\"sk-sp-abc\",\"cookie\":\"c=1\",\"baseUrl\":\"https://token-plan.cn-beijing.maas.aliyuncs.com/compatible-mode/v1\"}"}"#,
+        )
+        .unwrap();
+
+        assert!(parse_qwen_credential(&data).unwrap().china);
+    }
+
+    #[test]
+    fn qwen_credential_without_cookie_cannot_read_usage() {
+        let bare: Value = serde_json::from_str(r#"{"key":"sk-sp-abc"}"#).unwrap();
+        assert_eq!(parse_qwen_credential(&bare), None);
+        let no_cookie: Value =
+            serde_json::from_str(r#"{"key":"{\"token\":\"sk-sp-abc\"}"}"#).unwrap();
+        assert_eq!(parse_qwen_credential(&no_cookie), None);
+    }
+
+    #[test]
+    fn qwen_sec_token_parses_json_and_console_page() {
+        assert_eq!(
+            parse_qwen_sec_token(r#"{"data":{"secToken":"abc123"}}"#, false),
+            Some("abc123".to_string())
+        );
+        assert_eq!(parse_qwen_sec_token(r#"{"data":null}"#, false), None);
+        assert_eq!(
+            parse_qwen_sec_token(r#"var config = { SEC_TOKEN : "tok-42" };"#, true),
+            Some("tok-42".to_string())
+        );
+        assert_eq!(parse_qwen_sec_token("<html>login</html>", true), None);
+    }
+
+    #[test]
+    fn qwen_csrf_token_is_echoed_from_the_cookie() {
+        assert_eq!(
+            qwen_csrf_token("a=1; login_aliyunid_csrf=tok; b=2"),
+            Some("tok".to_string())
+        );
+        assert_eq!(qwen_csrf_token("csrf=t2"), Some("t2".to_string()));
+        assert_eq!(qwen_csrf_token("a=1"), None);
+    }
+
+    #[test]
+    fn qwen_usage_reads_all_windows_through_the_gateway_wrapper() {
+        let payload: Value = serde_json::from_str(
+            r#"{"DataV2":{"ret":["SUCCESS::ok"],"data":{"msg":"Success.","code":"SUCCESS",
+                "data":{"per5HourPercentage":0.25,"per5HourResetTime":1799510400000,
+                        "per1WeekPercentage":"40","per1WeekResetTime":"1799600400000",
+                        "per1MonthPercentage":0.5,"per1MonthResetTime":1799510400000},
+                "success":true}},"success":true}"#,
+        )
+        .unwrap();
+
+        let windows = parse_qwen_usage(&unwrap_qwen_gateway_data(&payload));
+
+        assert_eq!(windows.len(), 3);
+        assert_eq!(windows[0].label, "5h");
+        assert_eq!(windows[0].remaining_percent, 75.0);
+        assert_eq!(windows[0].resets_at, Some(1_799_510_400));
+        // A value above 1 is already a percent, not a fraction.
+        assert_eq!(windows[1].label, "7d");
+        assert_eq!(windows[1].remaining_percent, 60.0);
+        assert_eq!(windows[1].resets_at, Some(1_799_600_400));
+        assert_eq!(windows[2].label, "mon");
+        assert_eq!(windows[2].remaining_percent, 50.0);
+    }
+
+    #[test]
+    fn qwen_usage_reports_only_the_windows_the_plan_has() {
+        // The monthly-credit plan omits the burst fields entirely.
+        let payload: Value = serde_json::from_str(
+            r#"{"DataV2":{"data":{"data":{"per1MonthPercentage":0.0015246262728888888,
+                "per1MonthResetTime":1799510400000}}}}"#,
+        )
+        .unwrap();
+
+        let windows = parse_qwen_usage(&unwrap_qwen_gateway_data(&payload));
+
+        assert_eq!(windows.len(), 1);
+        assert_eq!(windows[0].label, "mon");
+        assert!((windows[0].remaining_percent - 99.847_537_372_711_12).abs() < 1e-9);
+        assert_eq!(windows[0].resets_at, Some(1_799_510_400));
+    }
+
+    #[test]
+    fn qwen_usage_unwraps_a_stringified_data_payload() {
+        let payload: Value =
+            serde_json::from_str(r#"{"Data":"{\"per1MonthPercentage\":0.5}"}"#).unwrap();
+
+        let windows = parse_qwen_usage(&unwrap_qwen_gateway_data(&payload));
+
+        assert_eq!(windows.len(), 1);
+        assert_eq!(windows[0].remaining_percent, 50.0);
+        assert_eq!(windows[0].resets_at, None);
+    }
+
+    #[test]
+    fn qwen_usage_without_windows_is_empty() {
+        assert!(parse_qwen_usage(&json!({})).is_empty());
+        assert!(parse_qwen_usage(&json!({"per5HourPercentage": -1})).is_empty());
     }
 
     #[test]
@@ -4146,6 +4608,10 @@ mod tests {
         assert_eq!(
             provider_for("omp", Some("kimi-code/kimi-for-coding")),
             Some("kimi")
+        );
+        assert_eq!(
+            provider_for("omp", Some("alibaba-token-plan/qwen3.8-max")),
+            Some("qwen")
         );
         // opencode-go's kimi models spend opencode's plan, not Kimi Code's.
         assert_eq!(

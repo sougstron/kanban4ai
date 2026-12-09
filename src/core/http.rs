@@ -87,6 +87,57 @@ pub(crate) fn http_request_json(
     serde_json::from_str(payload).map_err(|err| HttpError::Transport(format!("bad JSON: {err}")))
 }
 
+/// `GET url` through curl, returning the raw body. Redirects are **not**
+/// followed: a console that bounces an expired session to its login page must
+/// surface as a 3xx status, not as the login page's HTML.
+pub(crate) fn http_get_text(url: &str, headers: &[(&str, String)]) -> Result<String, HttpError> {
+    let mut config = String::new();
+    config.push_str(&format!("url = {}\n", quote_curl(url)));
+    for (name, value) in headers {
+        config.push_str(&format!(
+            "header = {}\n",
+            quote_curl(&format!("{name}: {value}"))
+        ));
+    }
+    config.push_str("silent\nshow-error\n");
+    config.push_str(&format!("max-time = {HTTP_TIMEOUT_SECS}\n"));
+    config.push_str("write-out = \"\\n%{http_code}\"\n");
+
+    let mut child = Command::new("curl")
+        .arg("-K")
+        .arg("-")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|err| HttpError::Transport(format!("curl unavailable: {err}")))?;
+    if let Some(mut stdin) = child.stdin.take() {
+        stdin
+            .write_all(config.as_bytes())
+            .map_err(|err| HttpError::Transport(format!("curl input failed: {err}")))?;
+    }
+    let output = child
+        .wait_with_output()
+        .map_err(|err| HttpError::Transport(format!("curl failed: {err}")))?;
+    if !output.status.success() {
+        let message = String::from_utf8_lossy(&output.stderr);
+        return Err(HttpError::Transport(
+            message
+                .lines()
+                .next_back()
+                .unwrap_or("request failed")
+                .trim()
+                .to_string(),
+        ));
+    }
+    let body = String::from_utf8_lossy(&output.stdout).to_string();
+    let (payload, status) = split_status(&body);
+    if !(200..300).contains(&status) {
+        return Err(HttpError::Status(status));
+    }
+    Ok(payload.to_string())
+}
+
 /// One HTTP request through curl, like [`http_request_json`], returning the
 /// response headers instead of the body (which is discarded). Header names
 /// are lowercased; with redirects followed only the final response's headers

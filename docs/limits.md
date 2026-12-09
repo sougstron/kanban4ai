@@ -8,7 +8,8 @@ auto-loaded into every agent session. Read it when you are touching `core/limits
 How much of each AI subscription window is left, drawn as one row directly
 above the status bar on the Board and Projects screens (`✳ claude 5h 66% ↻3h30m
 · 7d 95% ↻6d11h │ ✕ grok 7d 93% ↻4d22h │ ◆ zai
-5h 85% ↻4h48m · 7d 97% ↻6d23h │ ✦ synthetic 5h 91% ↻3h59m · 7d 12% ↻3h22m`), and
+5h 85% ↻4h48m · 7d 97% ↻6d23h │ ✦ synthetic 5h 91% ↻3h59m · 7d 12% ↻3h22m │
+◈ qwen mon 100% ↻31d`), and
 printed by `kanban limits`. Percentages are what remains (100 − used), not what
 is spent.
 
@@ -115,6 +116,27 @@ Sources, all read-only and best effort:
   polled itself (`usage_history`). `kimi-code/*` models
   resolve to this provider; `opencode-go/kimi-*` do not (that is opencode's
   plan).
+- **qwen**: the Alibaba Token Plan subscription (Qwen models). omp's
+  `alibaba-token-plan` credential (`auth_credentials`, read with the
+  `sqlite3` CLI in `-readonly` mode) holds the API token plus, in the same
+  `data.key` JSON, the console `cookie` the user pastes from the token plan
+  usage page; a bare token without a cookie cannot read usage. The cookie
+  alone drives the console data gateway the page itself calls: `GET
+  https://home.qwencloud.com/tool/user/info.json` yields the session
+  `secToken` (the 百炼 console at `bailian.console.aliyun.com` — picked when
+  the credential's `baseUrl` pins the China region — embeds `SEC_TOKEN` in
+  the dashboard page instead), then a form POST to the `cs-data` gateway
+  (`IntlBroadScopeAspnGateway`, api
+  `zeldaHttp.apikeyMgr./tokenplan/personal/api/v2/usage`, the `sec_token`
+  and a `cornerstoneParam` block) returns the `per5Hour*` / `per1Week*` /
+  `per1Month*` windows under `data.DataV2.data.data` — percentages as 0-1
+  fractions (a value above 1 is already a percent), reset times in Unix
+  milliseconds, and only the windows the plan has. A
+  `login_aliyunid_csrf`/`csrf` cookie is echoed back as `x-xsrf-token`/
+  `x-csrf-token` when present. The cookies cannot be renewed here: a bounce
+  to the login page or a missing `secToken` reads as `signed out`, and the
+  user pastes fresh ones into omp. `alibaba-token-plan/*` models resolve to
+  this provider.
 - **yolo**: the Yolo-Auto flat-rate plan, normally set up as pi's `yolo-auto`
   custom provider. The key is `$YOLO_AUTO_API_KEY` or
   `providers.yolo-auto.apiKey` in pi's `models.json`
@@ -136,8 +158,8 @@ Sources, all read-only and best effort:
 HTTPS goes through `curl -K -`, with the request config (URL and headers) piped
 on stdin: no TLS dependency is linked into the crate, and bearer tokens never
 appear in a command line where `ps` would expose them. `curl` is an optional
-dependency — without it claude, grok, zai, synthetic, kimi, and yolo degrade to
-`n/a`.
+dependency — without it claude, grok, zai, synthetic, kimi, qwen, and yolo
+degrade to `n/a`.
 
 A provider with no credentials on the machine reports `not_configured` and is
 omitted from the row entirely; `401`/`403` becomes `signed out`. Fetches run on
@@ -175,8 +197,8 @@ the result with whatever the statusline bridge still holds, and running
 `grok models` renews the short-lived
 OIDC token in `~/.grok/auth.json` before the billing fetch — the background
 refresh does the same once `expires_at` has passed, so grok does not sit on
-`n/a` between clicks — while zai / synthetic / kimi re-fetch over HTTPS (their keys
-are long-lived, so no renewal step is needed). The CLIs run in
+`n/a` between clicks — while zai / synthetic / kimi / qwen re-fetch over HTTPS
+(their credentials are long-lived, so no renewal step is needed). The CLIs run in
 the scratch cwd `<store>/limits-refresh-cwd` so stray session state never
 lands in a project. A 429 from the
 usage endpoint keeps the last good Claude windows (the row does not flip to
@@ -197,7 +219,8 @@ Build CLI spends that subscription directly); the catalog backends
 (`opencode`/`omp`/`pi`) resolve by model-id prefix — `openai/*` → `codex`
 (the OpenAI subscription backs those runs), `anthropic/*` → `claude`,
 `zai*`/`glm*` → `zai`, `synthetic/*` → `synthetic`, `kimi-code/*` → `kimi`,
-`xai/*`/`grok*` → `grok`, `yolo-auto/*` → `yolo`. Anything else returns `None` — a pair no
+`alibaba-token-plan/*` → `qwen`, `xai/*`/`grok*` → `grok`,
+`yolo-auto/*` → `yolo`. Anything else returns `None` — a pair no
 subscription covers, such as a purely local model.
 
 `has_headroom` checks every **live** window of the resolved provider against
