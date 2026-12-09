@@ -913,16 +913,18 @@ fn project_files(
                 path
             }
             "decision" => {
-                // Move the decision's own file when renumbering rebound it;
-                // a collision winner keeps the display, so the file at the
-                // new path belongs to another UID and must not seed the
-                // merge. Deleted decisions are removed through the same
-                // previous-file cleanup.
-                let mut existing = None;
+                // Move this UID's file when renumbering rebound it. A collision
+                // winner keeps the display, so or_insert must not clobber a write
+                // that already claimed that path. Deleted decisions are removed
+                // through the same cleanup.
+                // Journal fields are authoritative: local_fields("decision") is
+                // empty and from_value::<Decision> drops unknown keys. Seeding
+                // from the previous file aborted apply_remote when that file was
+                // not YAML — previous() is this rule's own file unless it was
+                // renumbered, including on a cold-cache include_all.
                 if let Some(old) = renames.previous(&project, &id) {
                     let candidate = old_root.join(".kanban/decisions").join(format!("{old}.md"));
                     if candidate.is_file() {
-                        existing = Some(candidate.clone());
                         writes.entry(candidate).or_insert(None);
                     }
                 }
@@ -932,11 +934,7 @@ fn project_files(
                 let display = renames.display(&project, &id);
                 component(&display)?;
                 let path = root.join(".kanban/decisions").join(format!("{display}.md"));
-                let mut value = if let Some(old) = existing {
-                    object_at(&old, "decision")?
-                } else {
-                    serde_json::json!({})
-                };
+                let mut value = serde_json::json!({});
                 for (field, new) in &fields.values {
                     set_path(&mut value, field, new);
                 }

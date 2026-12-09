@@ -630,3 +630,108 @@ fn garbage_rule_file_is_skipped_until_repaired_by_hand() {
         2
     );
 }
+
+const GARBAGE: &str = "---\ntitle: [unclosed\n---\n";
+
+/// Miss the in-process groups cache the way a fresh process does.
+/// `take_groups` returns None when `change_token` no longer matches, and a
+/// cold cache forces `include_all`, so an unrelated op reprojects every rule.
+fn cold_groups_cache(store: &std::path::Path) {
+    let later = std::time::SystemTime::now() + std::time::Duration::from_secs(5);
+    let mut bumped = false;
+    let journal = store.join("sync/journal");
+    for node in fs::read_dir(&journal).unwrap() {
+        let node = node.unwrap().path();
+        if !node.is_dir() {
+            continue;
+        }
+        for file in fs::read_dir(&node).unwrap() {
+            let path = file.unwrap().path();
+            if path.extension().is_some_and(|ext| ext == "jsonl") {
+                fs::File::options()
+                    .write(true)
+                    .open(&path)
+                    .unwrap()
+                    .set_modified(later)
+                    .unwrap();
+                bumped = true;
+            }
+        }
+    }
+    assert!(bumped, "no journal segment to invalidate the groups cache");
+}
+
+#[test]
+fn known_non_yaml_rule_heals_to_journal_on_edit() {
+    let (dir, journal) = synced_journal();
+    apply(&journal, &[project(), create()]);
+    let root = dir.path().join("projects/demo");
+    let path = decision_file(&root);
+
+    // The journal knows D-001. Overwriting that file with non-YAML used to
+    // abort apply_remote inside object_at, with a Yaml error that named no
+    // file. An edit of the same uid must rewrite it to the journal state.
+    fs::write(&path, GARBAGE).unwrap();
+    apply(&journal, &[edit()]);
+
+    let parsed = kanban4ai::core::decision::parse(&fs::read_to_string(&path).unwrap()).unwrap();
+    assert_eq!(parsed.title, "Use Rust everywhere");
+    assert_eq!(parsed.summary, "Rust only");
+    assert_eq!(parsed.reason, "Team choice");
+    assert_eq!(parsed.body, "All services are written in Rust.");
+    assert_eq!(parsed.tags, vec!["lang".to_owned()]);
+    let updated =
+        chrono::NaiveDateTime::parse_from_str("2026-01-05T09:00:00", "%Y-%m-%dT%H:%M:%S").unwrap();
+    assert_eq!(parsed.updated_at, updated);
+    let created =
+        chrono::NaiveDateTime::parse_from_str("2026-01-02T03:04:05", "%Y-%m-%dT%H:%M:%S").unwrap();
+    assert_eq!(parsed.created_at, created);
+    assert!(
+        !fs::read_to_string(&path).unwrap().contains("[unclosed"),
+        "the garbage bytes survived the projection"
+    );
+    assert!(
+        local_ops(&journal).is_empty(),
+        "the heal echoed as local ops: {:?}",
+        local_ops(&journal)
+    );
+    let index = fs::read_to_string(index_file(&root)).unwrap();
+    assert!(!index.contains("Unreadable"), "{index}");
+    assert_eq!(
+        DecisionStore::new(&root)
+            .get("D-001")
+            .unwrap()
+            .unwrap()
+            .title,
+        "Use Rust everywhere"
+    );
+}
+
+#[test]
+fn known_non_yaml_rule_heals_on_cold_cache_unrelated_op() {
+    let (dir, journal) = synced_journal();
+    apply(&journal, &[project(), create()]);
+    let root = dir.path().join("projects/demo");
+    let path = decision_file(&root);
+    let before = fs::read_to_string(&path).unwrap();
+
+    // A fresh process has an empty groups cache, so include_all reprojects
+    // every rule. An unrelated tag op then used to fail until the file was
+    // fixed by hand. The same miss is a change_token mismatch.
+    fs::write(&path, GARBAGE).unwrap();
+    cold_groups_cache(dir.path());
+    apply(
+        &journal,
+        &[tag_op("b", 1, 20, json!({"review": "Review gates"}))],
+    );
+
+    assert_eq!(
+        fs::read_to_string(&path).unwrap(),
+        before,
+        "a cold-cache projection must restore the journal file"
+    );
+    assert!(local_ops(&journal).is_empty(), "{:?}", local_ops(&journal));
+    let index = fs::read_to_string(index_file(&root)).unwrap();
+    assert!(index.contains("review"), "{index}");
+    assert!(!index.contains("Unreadable"), "{index}");
+}
