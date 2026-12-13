@@ -830,6 +830,9 @@ pub struct Session {
     /// What the agent said it is waiting for.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub wait_note: Option<String>,
+    /// First external event received for the current timed wait.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wake_reason: Option<String>,
     /// Set when the agent process exited while its declared wait was still
     /// pending, so the deadline relaunch does not need heartbeat heuristics
     /// to know the process is gone.
@@ -870,6 +873,7 @@ impl Session {
             wait_until: None,
             wait_for: Vec::new(),
             wait_note: None,
+            wake_reason: None,
             wait_exited: false,
             wait_trigger: None,
             pending_usage: None,

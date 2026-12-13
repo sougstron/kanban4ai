@@ -2258,6 +2258,44 @@ fn detach_command_requires_owning_active_session_and_a_command() {
 }
 
 #[test]
+fn external_event_wakes_only_the_waiting_session_after_exit() {
+    let (dir, ops, _) = ops_with_recorder(true);
+    fs::write(
+        dir.path().join(".kanban/config.yaml"),
+        "notifications:\n  enabled: false\nauto_launch:\n  enabled: true\n",
+    )
+    .unwrap();
+    let task = ops.create_task(NewTask::titled("Download")).unwrap();
+    let sid = "ses-download";
+    ops.take_task(&task.id, sid, true).unwrap().unwrap();
+    assert!(ops.signal_wait(&task.id, sid, "early").is_err());
+    ops.declare_waiting(&task.id, sid, Some(3600), Some("archive"))
+        .unwrap();
+    assert!(ops.signal_wait("TASK-999", sid, "wrong task").is_err());
+    assert!(ops.signal_wait(&task.id, sid, "  ").is_err());
+    ops.signal_wait(&task.id, sid, "transfer stalled").unwrap();
+    assert!(ops.signal_wait(&task.id, sid, "duplicate").is_err());
+    assert!(ops.wake_expired_waits().unwrap().is_empty());
+    ops.reconcile_agent_exit(&task.id, sid, 0).unwrap();
+    assert_eq!(
+        ops.wake_expired_waits().unwrap(),
+        vec![WaitWake::Queued {
+            task_id: task.id.clone()
+        }]
+    );
+    assert!(ops.signal_wait(&task.id, sid, "late").is_err());
+    let notes = ThreadManager::new(dir.path())
+        .unwrap()
+        .messages_of_kind(&task.id, MessageKind::Context)
+        .unwrap();
+    assert!(
+        notes
+            .iter()
+            .any(|m| m.body.contains("transfer stalled") && m.body.contains("archive"))
+    );
+}
+
+#[test]
 fn expired_declared_wait_queues_agent_to_check_result() {
     let (dir, ops, recorder) = ops_with_recorder(true);
     fs::write(
