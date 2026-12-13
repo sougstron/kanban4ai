@@ -159,7 +159,7 @@ this session's whole process group dies with your reply. Instead run: \
   It survives this session, logs to {detached_log} plus a .status file, and declares the wait. \
 To wait on something you did not detach, use \
 \"$KANBAN_CMD\" waiting {} --session {session_id} --eta <expected-seconds> --note <what you wait for>\n\
-  Either way the board relaunches you after the deadline to check the result. \
+  For event-driven waits use a generous fallback ETA. Your detached script can wake you early: \"$KANBAN_CMD\" wake \"$KANBAN_TASK_ID\" --session \"$KANBAN_SESSION\" --reason \"<result or failure>\". \
 Details: \"$KANBAN_CMD\" detach --help, \"$KANBAN_CMD\" waiting --help.\n\
 - The final command of your reply must be {finish_clause}. \
 Ending a reply without one of those strands the task and forces an automatic resume.\n",
@@ -525,7 +525,7 @@ this session's whole process group dies with your reply. Instead run: \
   It survives this session, logs to {detached_log} plus a .status file, and declares the wait. \
 To wait on something you did not detach, use \
 \"$KANBAN_CMD\" waiting {} --session {session_id} --eta <expected-seconds> --note <what you wait for>\n\
-  Either way the board relaunches you after the deadline to check the result. \
+  For event-driven waits use a generous fallback ETA. Your detached script can wake you early: \"$KANBAN_CMD\" wake \"$KANBAN_TASK_ID\" --session \"$KANBAN_SESSION\" --reason \"<result or failure>\". \
 Details: \"$KANBAN_CMD\" detach --help, \"$KANBAN_CMD\" waiting --help.\n\
 - The final command of your reply must be {finish_clause}. \
 Ending a reply without one of those strands the design phase and forces an automatic resume.\n",
@@ -645,7 +645,7 @@ this session's whole process group dies with your reply. Instead run: \
   It survives this session, logs to {detached_log} plus a .status file, and declares the wait. \
 To wait on something you did not detach, use \
 \"$KANBAN_CMD\" waiting {id} --session {session_id} --eta <expected-seconds> --note <what you wait for>\n\
-  Either way the board relaunches you after the deadline to check the result. \
+  For event-driven waits use a generous fallback ETA. Your detached script can wake you early: \"$KANBAN_CMD\" wake \"$KANBAN_TASK_ID\" --session \"$KANBAN_SESSION\" --reason \"<result or failure>\". \
 Details: \"$KANBAN_CMD\" detach --help, \"$KANBAN_CMD\" waiting --help.\n\
 - The final command of your reply must be {finish_clause}. \
 Ending a reply without one of those strands the promptmax phase and forces an automatic resume.\n\

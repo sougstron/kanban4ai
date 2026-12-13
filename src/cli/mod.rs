@@ -547,6 +547,14 @@ enum Command {
         #[arg(long)]
         session: Option<String>,
     },
+    /// End a waiting/detach timer early. The agent receives the reason after exit.
+    Wake {
+        task_id: String,
+        #[arg(long)]
+        session: String,
+        #[arg(long)]
+        reason: String,
+    },
     /// Run a command detached from the agent session so it survives the
     /// session's exit, then declare a wait for its result. Output is appended
     /// to the board's detached/<task>-<stamp>.log, the exit code is written to
@@ -859,6 +867,7 @@ impl Command {
             | Command::Unreject { task_id, .. }
             | Command::Verdict { task_id, .. }
             | Command::Waiting { task_id, .. }
+            | Command::Wake { task_id, .. }
             | Command::WaitResume { task_id, .. } => Some(task_id),
             _ => None,
         }
@@ -2297,6 +2306,16 @@ fn dispatch(cli: Cli) -> Result<ExitCode> {
                  after the deadline to check the result."
             );
         }
+        Command::Wake {
+            task_id,
+            session,
+            reason,
+        } => {
+            ops.signal_wait(&task_id, &session, &reason)?;
+            // The exit monitor may be asleep until the fallback deadline.
+            ops.wake_expired_waits()?;
+            println!("Wake requested for {task_id} (session {session})");
+        }
         Command::Detach {
             task_id,
             eta,
@@ -2725,6 +2744,7 @@ fn wait_resume_monitor(ops: &Operations, task_id: &str, session_id: &str) -> Res
             return Ok(());
         };
         if deadline > now
+            && session.wake_reason.is_none()
             && let Ok(wait) = (deadline - now).to_std()
         {
             std::thread::sleep(wait.min(std::time::Duration::from_secs(60)));

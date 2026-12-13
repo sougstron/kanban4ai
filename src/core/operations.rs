@@ -5905,6 +5905,40 @@ impl Operations {
 
     // ----------------------------------------- waiting / exit reconciliation
 
+    /// Latch an event even if the declaring agent has not exited yet.
+    /// Keep the deadline intact so exit reconciliation still sees a wait.
+    pub fn signal_wait(&self, task_id: &str, session_id: &str, reason: &str) -> Result<()> {
+        let reason = reason.trim();
+        let limit = self.config.get_threshold("waiting_note_max_chars")?.max(1) as usize;
+        if reason.is_empty() || reason.chars().count() > limit {
+            return Err(KanbanError::Invalid(format!(
+                "Wake reason must contain 1 to {limit} characters"
+            )));
+        }
+        let _guard = self.storage.lock()?;
+        let manager = self.session_manager();
+        let mut session = manager
+            .load_session(session_id)
+            .filter(|s| {
+                s.task_id == task_id
+                    && s.status == SessionStatus::Active
+                    && s.wait_until.is_some_and(|until| until >= timefmt::now())
+                    && s.wait_for.is_empty()
+                    && s.wait_trigger.is_none()
+            })
+            .ok_or_else(|| KanbanError::Invalid("No pending timed wait".into()))?;
+        if !self.storage.load_task(task_id)?.is_some_and(|task| {
+            task.status == TaskStatus::InProgress && task.session.as_deref() == Some(session_id)
+        }) {
+            return Err(KanbanError::Invalid("Stale wait session".into()));
+        }
+        if session.wake_reason.is_some() {
+            return Err(KanbanError::Invalid("Wake already requested".into()));
+        }
+        session.wake_reason = Some(reason.to_owned());
+        manager.save_session(&session)
+    }
+
     /// Record a wait the agent declared with `kanban waiting`: the session is
     /// kept alive until `eta × waiting_eta_multiplier` seconds from now, and
     /// if the agent process exits meanwhile it is relaunched at that deadline
@@ -6049,7 +6083,7 @@ impl Operations {
         // The wrapper records the exit code atomically (tmp + rename) so a
         // present .status file always holds the final result.
         let script = format!(
-            "{command_line} </dev/null >>{log_quoted} 2>&1; status=$?; \
+            "read -r || exit 1; {command_line} </dev/null >>{log_quoted} 2>&1; status=$?; \
              printf '%s\\n' \"$status\" >{status_quoted}.tmp && \
              mv {status_quoted}.tmp {status_quoted}; exit $status"
         );
@@ -6060,7 +6094,9 @@ impl Operations {
             // The detached job is the agent's own command line: it runs where
             // the agent runs, not where the board lives.
             .current_dir(self.task_cwd(task_id))
-            .stdin(std::process::Stdio::null())
+            .env("KANBAN_SESSION", session_id)
+            .env("KANBAN_TASK_ID", task_id)
+            .stdin(std::process::Stdio::piped())
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::null());
         #[cfg(unix)]
@@ -6075,7 +6111,7 @@ impl Operations {
                 Ok(())
             });
         }
-        let child = child_cmd.spawn()?;
+        let mut child = child_cmd.spawn()?;
         let pid = child.id();
 
         let base_note = note
@@ -6107,6 +6143,10 @@ impl Operations {
                 return Err(err);
             }
         };
+
+        // Release the wrapper only after even an immediate callback can find its wait.
+        use std::io::Write;
+        child.stdin.take().unwrap().write_all(b"\n")?;
 
         Ok(DetachedJob {
             pid,
@@ -6780,7 +6820,7 @@ impl Operations {
                     .wait_poll(&session.wait_for)?
                     .iter()
                     .all(|state| state.terminal);
-            if now <= wait_until && !helpers_finished {
+            if now <= wait_until && !helpers_finished && session.wake_reason.is_none() {
                 continue;
             }
             // A live process past its deadline is still working (its wrapper
@@ -6816,7 +6856,12 @@ impl Operations {
                 timefmt::format(&wait_until),
                 session.wait_note.as_deref().unwrap_or("(no note)")
             );
-            let note = if helpers_finished {
+            let note = if let Some(reason) = &session.wake_reason {
+                format!(
+                    "External wake event: {reason}\nYou were waiting for: {}.\nVerify the result and continue.",
+                    session.wait_note.as_deref().unwrap_or("(no note)")
+                )
+            } else if helpers_finished {
                 format!(
                     "Awaited helpers finished: {}. Read each with kanban output <id>, record the results with context, and continue.",
                     session.wait_for.join(", ")
@@ -6934,10 +6979,7 @@ impl Operations {
         task.updated_at = timefmt::now();
         self.storage.save_task(&task)?;
         session_mgr.close_session(&session.id)?;
-        self.post_queue_note(
-            &task.id,
-            "⏸ wait deadline passed — queued for a free agent slot",
-        );
+        self.post_queue_note(&task.id, "⏸ wait ended — queued for a free agent slot");
         Ok(true)
     }
 

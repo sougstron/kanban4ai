@@ -387,6 +387,7 @@ impl SessionManager {
         session.wait_until = Some(wait_until);
         session.wait_trigger = None;
         session.wait_note = note;
+        session.wake_reason = None;
         session.wait_for.clear();
         session.wait_exited = false;
         session.last_seen = timefmt::now();
@@ -427,6 +428,7 @@ impl SessionManager {
         session.wait_trigger = Some(trigger);
         session.wait_for = wait_for;
         session.wait_note = note;
+        session.wake_reason = None;
         session.wait_exited = false;
         session.last_seen = timefmt::now();
         self.save_session(&session)?;
