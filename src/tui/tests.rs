@@ -3268,6 +3268,30 @@ fn decisions_popup_save_after_an_external_delete_is_refused() {
 }
 
 #[test]
+fn decisions_popup_description_grows_with_wrapped_text() {
+    let (_dir, mut app) = decisions_settings_app();
+    open_decisions_tab(&mut app);
+    let modal = app.modal.as_mut().unwrap();
+    modal.focus_field(DialogField::DecisionList);
+    assert!(modal.enter_block());
+    app.handle_key(key(KeyCode::Enter)).unwrap();
+    for _ in 0..2 {
+        app.handle_key(key(KeyCode::Tab)).unwrap();
+    }
+    let height = |app: &mut App, width| {
+        let _ = render_at(app, width, 80);
+        modal_hitbox(app, HitAction::ModalField(DialogField::DecisionBody)).height - 2
+    };
+    assert_eq!(height(&mut app, 120), 5);
+    app.handle_paste(&"word ".repeat(120)).unwrap();
+    let wide = height(&mut app, 120);
+    assert!(wide > 5);
+    assert!(height(&mut app, 90) > wide);
+    app.handle_paste(&"\nline".repeat(16)).unwrap();
+    assert_eq!(height(&mut app, 120), 15);
+}
+
+#[test]
 fn decisions_popup_renders_the_record_editor() {
     let (_dir, mut app) = decisions_settings_app();
     open_decisions_tab(&mut app);

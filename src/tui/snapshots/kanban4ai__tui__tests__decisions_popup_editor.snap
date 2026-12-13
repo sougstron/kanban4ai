@@ -19,15 +19,15 @@ expression: "render_at(&mut app, 100, 40)"
 │              ││  │┌ Long description (Enter newline) ────────────────────────┐│  ││              │
 │              │└──││body                                                      ││──┘│              │
 │              │┌ F││                                                          ││──┐│              │
-│              ││› │└──────────────────────────────────────────────────────────┘│  ││              │
-│              ││  │┌ Reason ──────────────────────────────────────────────────┐│  ││              │
-│              ││  ││because                                                   ││  ││              │
+│              ││› ││                                                          ││  ││              │
+│              ││  ││                                                          ││  ││              │
+│              ││  ││                                                          ││  ││              │
 │              │└──│└──────────────────────────────────────────────────────────┘│──┘│              │
+│              │   │┌ Reason ──────────────────────────────────────────────────┐│   │              │
+│              │   ││because                                                   ││   │              │
+│              │   │└──────────────────────────────────────────────────────────┘│   │              │
 │              │   │┌ Tags (comma separated) ──────────────────────────────────┐│   │              │
 │              │   ││lang, arch                                                ││   │              │
-│              │   │└──────────────────────────────────────────────────────────┘│   │              │
-│              │   │┌ <Status> · Space cycles ─────────────────────────────────┐│   │              │
-│              │   ││active                                                    ││   │              │
 │              │   │└──────────────────────────────────────────────────────────┘│   │              │
 │              │   │                                                            │   │              │
 │              │   │┌──────────────────────────────────────────────────────────┐│   │              │
@@ -230,7 +230,9 @@ expression: "render_at(&mut app, 100, 40)"
 17:16-17 Style::new().fg(Color::Rgb(184, 190, 202)).bg(Color::Rgb(248, 248, 250)).underline_color(Color::Reset)
 17:17-19 Style::new().fg(Color::Rgb(28, 31, 38)).bg(Color::Rgb(248, 248, 250)).underline_color(Color::Reset)
 17:19-20 Style::new().fg(Color::Rgb(30, 100, 210)).bg(Color::Rgb(248, 248, 250)).underline_color(Color::Reset)
-17:20-80 Style::new().fg(Color::Rgb(184, 190, 202)).bg(Color::Rgb(248, 248, 250)).underline_color(Color::Reset)
+17:20-21 Style::new().fg(Color::Rgb(184, 190, 202)).bg(Color::Rgb(248, 248, 250)).underline_color(Color::Reset)
+17:21-79 Style::new().fg(Color::Rgb(28, 31, 38)).bg(Color::Rgb(248, 248, 250)).underline_color(Color::Reset)
+17:79-80 Style::new().fg(Color::Rgb(184, 190, 202)).bg(Color::Rgb(248, 248, 250)).underline_color(Color::Reset)
 17:80-81 Style::new().fg(Color::Rgb(30, 100, 210)).bg(Color::Rgb(248, 248, 250)).underline_color(Color::Reset)
 17:81-83 Style::new().fg(Color::Rgb(28, 31, 38)).bg(Color::Rgb(248, 248, 250)).underline_color(Color::Reset)
 17:83-84 Style::new().fg(Color::Rgb(184, 190, 202)).bg(Color::Rgb(248, 248, 250)).underline_color(Color::Reset)
@@ -243,7 +245,9 @@ expression: "render_at(&mut app, 100, 40)"
 18:16-17 Style::new().fg(Color::Rgb(184, 190, 202)).bg(Color::Rgb(248, 248, 250)).underline_color(Color::Reset)
 18:17-19 Style::new().fg(Color::Rgb(28, 31, 38)).bg(Color::Rgb(248, 248, 250)).underline_color(Color::Reset)
 18:19-20 Style::new().fg(Color::Rgb(30, 100, 210)).bg(Color::Rgb(248, 248, 250)).underline_color(Color::Reset)
-18:20-80 Style::new().fg(Color::Rgb(184, 190, 202)).bg(Color::Rgb(248, 248, 250)).underline_color(Color::Reset)
+18:20-21 Style::new().fg(Color::Rgb(184, 190, 202)).bg(Color::Rgb(248, 248, 250)).underline_color(Color::Reset)
+18:21-79 Style::new().fg(Color::Rgb(28, 31, 38)).bg(Color::Rgb(248, 248, 250)).underline_color(Color::Reset)
+18:79-80 Style::new().fg(Color::Rgb(184, 190, 202)).bg(Color::Rgb(248, 248, 250)).underline_color(Color::Reset)
 18:80-81 Style::new().fg(Color::Rgb(30, 100, 210)).bg(Color::Rgb(248, 248, 250)).underline_color(Color::Reset)
 18:81-83 Style::new().fg(Color::Rgb(28, 31, 38)).bg(Color::Rgb(248, 248, 250)).underline_color(Color::Reset)
 18:83-84 Style::new().fg(Color::Rgb(184, 190, 202)).bg(Color::Rgb(248, 248, 250)).underline_color(Color::Reset)
