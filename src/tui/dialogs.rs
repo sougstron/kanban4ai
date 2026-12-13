@@ -4567,11 +4567,12 @@ fn render_sub_popup(
         ..inner
     };
     let focused = modal.active_field();
-    let scroll = fit_form_scroll(modal, content, view.fields, view.scroll, focused);
+    let description = form_description_height(modal, view.fields, content.width);
+    let scroll = fit_form_scroll(description, content, view.fields, view.scroll, focused);
     if let Some(popup) = modal.sub_popup.as_mut() {
         popup.set_form_scroll(scroll);
     }
-    let rows = selector_form_rows_from_scroll(modal, content, view.fields, scroll);
+    let rows = selector_form_rows_from_scroll(modal, content, view.fields, scroll, description);
     let mut y = content.y;
     for (field, height) in rows {
         let row = Rect {
@@ -5210,11 +5211,14 @@ fn render_selector_form(
         height: button_height.min(area.height.saturating_sub(content_height)),
         ..area
     };
+    let description = form_description_height(modal, fields, content.width);
     // The parent's own focus, even while a nested popup draws over it.
     if let Some(&focused) = modal.parent_fields().get(modal.field_index) {
-        modal.form_scroll = fit_form_scroll(modal, content, fields, modal.form_scroll, focused);
+        modal.form_scroll =
+            fit_form_scroll(description, content, fields, modal.form_scroll, focused);
     }
-    let rows = selector_form_rows(modal, content, fields);
+    let rows =
+        selector_form_rows_from_scroll(modal, content, fields, modal.form_scroll, description);
     let mut y = content.y;
     for (field, height) in rows {
         let row = Rect {
@@ -5241,22 +5245,29 @@ fn render_selector_form(
     render_form_buttons(frame, app, modal, button_area, hitboxes);
 }
 
-fn selector_form_rows(
-    modal: &ModalState,
-    content: Rect,
-    fields: &[DialogField],
-) -> Vec<(DialogField, u16)> {
-    selector_form_rows_from_scroll(modal, content, fields, modal.form_scroll)
-}
-
-/// Outer height of the description textarea at `row_width`: its soft-wrapped
-/// text is clamped to [`DESCRIPTION_MIN_ROWS`]..[`DESCRIPTION_MAX_ROWS`]
-/// visible rows, then the top and bottom borders are added.
-fn description_content_height(modal: &ModalState, row_width: u16) -> u16 {
+/// Measure once for both focus scrolling and layout. Each form has at most
+/// one growing description, independent of any popup over the parent form.
+fn form_description_height(modal: &ModalState, fields: &[DialogField], row_width: u16) -> u16 {
+    let (text, min_rows) = if fields.contains(&DialogField::DecisionBody) {
+        let Some(SubPopup::Decision(popup)) = &modal.sub_popup else {
+            unreachable!("decision body outside its editor")
+        };
+        (&popup.body, DESCRIPTION_MIN_ROWS)
+    } else if fields.contains(&DialogField::Description) {
+        // Leave room for the subagent prompt on the shared settings tab.
+        let min_rows = if modal.is_settings_form() {
+            DESCRIPTION_MAX_ROWS - SUBAGENT_INSTRUCTIONS_HEIGHT
+        } else {
+            DESCRIPTION_MIN_ROWS
+        };
+        (modal.description.as_ref(), min_rows)
+    } else {
+        return 0;
+    };
     // Measure on a throwaway copy: parking the caret on the last visual row
     // mutates the widget's cursor and remembered scroll, and the live field
     // must keep both.
-    let mut probe = modal.description.clone();
+    let mut probe = text.clone();
     probe.remove_block();
     probe.cancel_selection();
     probe.move_cursor(CursorMove::Bottom);
@@ -5268,12 +5279,6 @@ fn description_content_height(modal: &ModalState, row_width: u16) -> u16 {
     (&probe).render(area, &mut scratch);
     let rows =
         u16::try_from(probe.screen_cursor().row.saturating_add(1)).unwrap_or(DESCRIPTION_MAX_ROWS);
-    // Leave room for the subagent prompt on the shared settings tab.
-    let min_rows = if modal.is_settings_form() {
-        DESCRIPTION_MAX_ROWS - SUBAGENT_INSTRUCTIONS_HEIGHT
-    } else {
-        DESCRIPTION_MIN_ROWS
-    };
     rows.clamp(min_rows, DESCRIPTION_MAX_ROWS) + 2
 }
 
@@ -5285,7 +5290,7 @@ fn description_content_height(modal: &ModalState, row_width: u16) -> u16 {
 /// every frame, so a resized terminal re-fits without a key press. Focus
 /// outside `fields` (the buttons) leaves the view where it is.
 fn fit_form_scroll(
-    modal: &ModalState,
+    description_height: u16,
     content: Rect,
     fields: &[DialogField],
     scroll: usize,
@@ -5297,7 +5302,7 @@ fn fit_form_scroll(
     let heights: Vec<u32> = fields
         .iter()
         .map(|field| match field {
-            DialogField::Description => u32::from(description_content_height(modal, content.width)),
+            DialogField::Description | DialogField::DecisionBody => u32::from(description_height),
             _ => u32::from(task_field_min_height(*field)),
         })
         .collect();
@@ -5321,13 +5326,8 @@ fn selector_form_rows_from_scroll(
     content: Rect,
     fields: &[DialogField],
     scroll: usize,
+    description_height: u16,
 ) -> Vec<(DialogField, u16)> {
-    // Measured once per frame at this width; `None` when the form has no
-    // description field at all.
-    let description_height = fields
-        .contains(&DialogField::Description)
-        .then(|| description_content_height(modal, content.width));
-
     let mut rows = Vec::new();
     let mut used: u16 = 0;
     for field in fields.iter().copied().skip(scroll.min(fields.len() - 1)) {
@@ -5336,9 +5336,9 @@ fn selector_form_rows_from_scroll(
             // The description follows its text, not the spare space: it grows
             // and shrinks with edits, and on a short terminal it takes what
             // is left instead of vanishing below the fold.
-            DialogField::Description => description_height
-                .unwrap_or(DESCRIPTION_MIN_ROWS + 2)
-                .min(remaining),
+            DialogField::Description | DialogField::DecisionBody => {
+                description_height.min(remaining)
+            }
             _ => task_field_min_height(field),
         };
         if height == 0 || used.saturating_add(height) > content.height {
@@ -5354,7 +5354,7 @@ fn selector_form_rows_from_scroll(
         for (field, height) in &mut rows {
             // The description keeps its content-driven height; spare rows go
             // to the selectors and toggles below it.
-            if *field == DialogField::Description {
+            if matches!(field, DialogField::Description | DialogField::DecisionBody) {
                 continue;
             }
             let max_height = task_selector_max_height(modal, *field);
@@ -5442,15 +5442,12 @@ fn task_field_min_height(field: DialogField) -> u16 {
         | DialogField::InheritReviewer
         | DialogField::InheritSubagents
         | DialogField::InheritExecutor => 1,
-        DialogField::Description => DESCRIPTION_MIN_ROWS + 2,
+        DialogField::Description | DialogField::DecisionBody => DESCRIPTION_MIN_ROWS + 2,
         DialogField::SubagentInstructions => SUBAGENT_INSTRUCTIONS_HEIGHT,
         DialogField::ProjectVisibility
         | DialogField::LimitsVisibility
         | DialogField::BackendOrder => 4,
         DialogField::MaxRunningPerBackend | DialogField::MaxRunningPerBackendModel => 5,
-        // The editor popup's tall fields: on a 100x40 parent the popup has
-        // ~20 content rows, and all six fields must fit without scrolling.
-        DialogField::DecisionBody => 4,
         DialogField::DecisionReason => 3,
         // The chain selector always shows its filter and the "No chain"
         // entry, so two content rows already cover an empty board.
@@ -5479,7 +5476,7 @@ fn task_field_min_height(field: DialogField) -> u16 {
 
 fn task_selector_max_height(modal: &ModalState, field: DialogField) -> u16 {
     // The description is sized from its own text (see
-    // `description_content_height`), never from spare space, so it takes no
+    // `form_description_height`), never from spare space, so it takes no
     // part in the surplus growth below.
     if matches!(
         field,
