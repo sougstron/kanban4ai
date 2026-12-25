@@ -1,3 +1,10 @@
+# kanban4ai 0.9.3
+
+Notes are from the reviewed diff since 0.9.2. There were no `.changes/` logs.
+
+- **Done keeps the task reopenable; Archive clears the run data.** Moving a task to Done no longer deletes its thread assets, context messages, backups, run logs, session files, subagent worktrees, or its own isolated worktree and branch — so a task can be reopened from Done with its history intact. All of that per-task data is now deleted when the task moves to Archive, through the new `archive_cleanup` step (assets go first so they can still collect references from the context messages). Queued notes that report the cleanup read `archive cleanup failed` / `🧹 archive — isolated worktree and branch removed` instead of `done cleanup` wording, and the cleanup result is saved to the task record before the status move. Session log collection still finds sessions in the thread (`session=` launch/exit steps and `agent:<id>` origins) after the session files are unlinked.
+- On-disk board/task formats, `config.yaml`, the sync journal record schema and the sync protocol are unchanged.
+
 # kanban4ai 0.9.2
 
 Notes are from the reviewed diff since 0.9.1. There were no `.changes/` logs.
