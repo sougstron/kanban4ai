@@ -901,11 +901,11 @@ fn abandon_removes_both_the_worktree_and_the_branch() {
     );
 }
 
-/// TASK-250: a task that reached Done without a landing (here `land:
-/// manual`) still drops its worktree and branch on the way through
-/// `move_task_to_done`.
+/// TASK-685: Done keeps the task reopenable — a task that reached Done
+/// without a landing (here `land: manual`) holds its worktree and branch
+/// until Archive runs `archive_cleanup`.
 #[test]
-fn done_without_landing_still_clears_the_worktree_and_branch() {
+fn done_keeps_the_worktree_and_archive_clears_it() {
     let (_store, _work, work_path, ops, _recorder) =
         git_project_ops("  isolation:\n    mode: auto\n    land: manual\n");
     let task = ops.create_task(NewTask::titled("Manual")).unwrap();
@@ -922,13 +922,28 @@ fn done_without_landing_still_clears_the_worktree_and_branch() {
 
     ops.move_task(&task.id, "done", false).unwrap();
 
-    assert!(!wt.exists(), "Done is terminal: the worktree is gone");
+    assert!(
+        wt.exists(),
+        "Done keeps the worktree so the task can reopen"
+    );
+    assert!(
+        git_ref_exists(&work_path, "refs/heads/kanban/TASK-001"),
+        "and the never-landed branch with it"
+    );
+    let done = ops.storage.load_task(&task.id).unwrap().unwrap();
+    assert!(done.worktree.is_some() && done.branch.is_some());
+
+    ops.move_task(&task.id, "archive", false).unwrap();
+
+    assert!(!wt.exists(), "Archive is terminal: the worktree is gone");
     assert!(
         !git_ref_exists(&work_path, "refs/heads/kanban/TASK-001"),
         "and the never-landed branch with it"
     );
-    let done = ops.storage.load_task(&task.id).unwrap().unwrap();
-    assert!(done.worktree.is_none() && done.branch.is_none() && done.base_commit.is_none());
+    let archived = ops.storage.load_task(&task.id).unwrap().unwrap();
+    assert!(
+        archived.worktree.is_none() && archived.branch.is_none() && archived.base_commit.is_none()
+    );
 }
 
 /// TASK-250: the GC pass reclaims the worktree and branch of a task that

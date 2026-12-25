@@ -1163,7 +1163,7 @@ impl Operations {
                 (self.reset_moved_if_human(done, is_agent)?, false)
             } else {
                 if target_status == TaskStatus::Archive.as_str() {
-                    self.clear_task_session_logs(&task);
+                    self.archive_cleanup(&task)?;
                     if let Err(error) = crate::core::wip::cleanup_board(self.data_root(), &task.id)
                     {
                         self.post_queue_note(
@@ -1276,7 +1276,7 @@ impl Operations {
                 self.move_task_to_done(&task)?
             } else {
                 if to == TaskStatus::Archive {
-                    self.clear_task_session_logs(&task);
+                    self.archive_cleanup(&task)?;
                     if let Err(error) = crate::core::wip::cleanup_board(self.data_root(), &task.id)
                     {
                         self.post_queue_note(
@@ -1312,42 +1312,58 @@ impl Operations {
         self.bulk_move(TaskStatus::Review, TaskStatus::Done)
     }
 
-    /// Clear per-task artifacts and move the task to Done. Callers may already
-    /// hold the board lock — the lock is reentrant per thread. The session id
-    /// stays on the task even though the session's files are gone: it is the
-    /// record of which session last worked the task.
-    fn move_task_to_done(&self, task: &Task) -> Result<Option<Task>> {
+    /// Delete the task's thread data: inserted thread assets, context
+    /// messages, backups, run logs and session files, subagent worktrees,
+    /// and the task's own isolated worktree and branch. Order matters: the
+    /// assets go first so they can collect references from the context
+    /// messages before the context is cleared. Called before the status
+    /// move, so the task file it rewrites below is the pre-move record.
+    fn archive_cleanup(&self, task: &Task) -> Result<()> {
         let _guard = self.storage.lock()?;
-        // Done is terminal for the parent, so nothing can merge its
-        // subagents' branches any more.
-        self.clear_subagent_worktrees(&task.id)?;
-        if let Err(error) = crate::core::wip::cleanup_board(self.data_root(), &task.id) {
-            self.post_queue_note(&task.id, &format!("Service ref cleanup pending: {error}"));
-        }
         self.clear_task_assets(task);
         self.context_manager()
             .clear_context(&task.id, &self.storage)?;
         self.clear_task_backups(&task.id);
         self.clear_task_logs_and_sessions(task);
+        self.clear_task_session_logs(task);
+        self.clear_subagent_worktrees(&task.id)?;
 
-        let Some(mut current) = self.storage.load_task(&task.id)? else {
-            return Ok(None);
-        };
-        // Belt and braces: a task that reached Done without a landing still
-        // drops its isolated worktree and branch here — Done is terminal.
+        let mut current = self
+            .storage
+            .load_task(&task.id)?
+            .unwrap_or_else(|| task.clone());
         let had_isolation = current.worktree.is_some() || current.branch.is_some();
         let problems = self.clear_task_worktree(&mut current, true);
         if !problems.is_empty() {
             self.post_queue_note(
                 &current.id,
-                &format!("⚠ done cleanup failed: {}", problems.join("; ")),
+                &format!("⚠ archive cleanup failed: {}", problems.join("; ")),
             );
         } else if had_isolation && current.worktree.is_none() {
             self.post_queue_note(
                 &current.id,
-                "🧹 done — isolated worktree and branch removed",
+                "🧹 archive — isolated worktree and branch removed",
             );
         }
+        self.storage.save_task(&current)?;
+        Ok(())
+    }
+
+    /// Clear per-task artifacts and move the task to Done. Callers may
+    /// already hold the board lock — the lock is reentrant per thread. Done
+    /// keeps the thread, assets and worktree readable so the task can be
+    /// reopened; the per-run data goes at Archive (see
+    /// [`Self::archive_cleanup`]). The session id stays on the task: it is
+    /// the record of which session last worked the task.
+    fn move_task_to_done(&self, task: &Task) -> Result<Option<Task>> {
+        let _guard = self.storage.lock()?;
+        if let Err(error) = crate::core::wip::cleanup_board(self.data_root(), &task.id) {
+            self.post_queue_note(&task.id, &format!("Service ref cleanup pending: {error}"));
+        }
+
+        let Some(mut current) = self.storage.load_task(&task.id)? else {
+            return Ok(None);
+        };
 
         let entered_done = current.status != TaskStatus::Done;
         current.status = TaskStatus::Done;
@@ -7200,8 +7216,8 @@ impl Operations {
     /// its arbiter runs. Archiving is the point where a task's run history is
     /// no longer needed; Done keeps prompts and transcripts for review.
     /// Sessions are found on the task, in the live session list, and in the
-    /// thread (`session=` launch/exit steps and `agent:<id>` origins), since
-    /// Done already unlinked their session files.
+    /// thread (`session=` launch/exit steps and `agent:<id>` origins), after
+    /// [`Self::clear_task_logs_and_sessions`] unlinked their session files.
     fn clear_task_session_logs(&self, task: &Task) {
         let mut ids = self.task_session_ids(task);
         if let Ok(thread) = self.thread_manager().and_then(|m| m.load(&task.id)) {
