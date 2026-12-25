@@ -956,15 +956,20 @@ fn human_done_completes_and_cleans_artifacts() {
         .unwrap()
         .unwrap();
     assert_eq!(done.status, TaskStatus::Done);
-    // The session's files go, but the task keeps naming the session that did
-    // the work.
+    // Done keeps the task reopenable: the session id, the context and the
+    // session file all stay until Archive clears them.
     assert_eq!(done.session.as_deref(), Some("ses-clean"));
-    // context cleared with the move to done
+    let context = ContextManager::new(dir.path())
+        .get_context(&task.id, &ops.storage)
+        .unwrap();
+    assert!(!context.is_empty());
+    assert!(dir.path().join(".kanban/sessions/ses-clean.yaml").exists());
+
+    ops.move_task(&task.id, "archive", false).unwrap();
     let context = ContextManager::new(dir.path())
         .get_context(&task.id, &ops.storage)
         .unwrap();
     assert!(context.is_empty());
-    // session file removed
     assert!(!dir.path().join(".kanban/sessions/ses-clean.yaml").exists());
 }
 
