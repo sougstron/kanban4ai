@@ -404,6 +404,69 @@ fn parent_prompt_teaches_sub_wait_not_waiting_eta() {
 }
 
 #[test]
+fn legacy_wakes_do_not_replay_family_tables_or_remove_human_context() {
+    use kanban4ai::core::models::{Message, MessageKind, MessageRole};
+    let (dir, ops, _) = common::ops_with_recorder(true);
+    let parent = parent(&ops);
+    let child = spawn(&ops, &parent, "Uncollected");
+    let manager = ThreadManager::new(dir.path()).unwrap();
+    let mut thread = manager.load(&parent.id).unwrap();
+    let rows: String = (1..=49)
+        .map(|id| format!("| TASK-052-{id} | done | 1m | old | obsolete |\n"))
+        .collect();
+    for i in 1..=40 {
+        let mut msg = Message::new(
+            format!("wake-{i}"),
+            MessageRole::System,
+            MessageKind::Context,
+            format!(
+                "Subagents finished: TASK-052-{i} done. Read each with kanban sub output <id>\n| id | state | time | title | summary |\n|---|---|---|---|---|\n{rows}"
+            ),
+        );
+        msg.author = Some("kanban".into());
+        msg.origin = Some("kanban".into());
+        thread.messages.push(msg);
+    }
+    thread.messages.push(Message::new(
+        "human",
+        MessageRole::Human,
+        MessageKind::Context,
+        "Subagents finished: example\n| user | table |",
+    ));
+    manager.save(&parent.id, &mut thread).unwrap();
+    for prompt in [
+        build_agent_prompt(dir.path(), &parent, "ses-next", false, Role::Executor).unwrap(),
+        build_resume_prompt(
+            dir.path(),
+            &parent,
+            "ses-next",
+            "ses-parent",
+            Role::Executor,
+        )
+        .unwrap(),
+    ] {
+        assert_eq!(
+            prompt
+                .matches("| id | state | time | title | summary |")
+                .count(),
+            1
+        );
+        assert!(prompt.contains(&format!("| {} | running |", child.id)));
+        assert!(prompt.contains("| user | table |"));
+        assert!(!prompt.contains("obsolete"));
+        assert!(prompt.contains("TASK-052-40 done"));
+    }
+    assert!(
+        manager
+            .load(&parent.id)
+            .unwrap()
+            .messages
+            .iter()
+            .any(|m| m.body.contains("obsolete"))
+    );
+}
+
+#[test]
 fn primary_orchestrator_resume_reuses_finished_investigation() {
     let (dir, ops, _recorder) = common::ops_with_recorder(true);
     let parent = parent(&ops);
@@ -433,8 +496,8 @@ fn primary_orchestrator_resume_reuses_finished_investigation() {
         Role::Executor,
     )
     .unwrap();
-    assert!(resume.contains(&format!("| {} | done/discarded |", investigation.id)));
-    assert!(resume.contains("Readonly investigation | Found the cache bug"));
+    assert!(!resume.contains("Found the cache bug"));
+    assert!(resume.contains("sub list --parent TASK-001"));
     assert!(resume.contains(&format!("| {} | running |", implementation.id)));
     for instruction in [
         "Collect existing children and continue at the next incomplete step",

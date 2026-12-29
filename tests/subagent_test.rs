@@ -184,10 +184,12 @@ fn done_skips_review_and_landing_and_wakes_the_parent() {
         .unwrap()
         .load(&parent.id)
         .unwrap();
-    assert!(thread.messages.iter().any(|m| {
-        m.body
-            .contains(&format!("Subagents finished: {} done", child.id))
-    }));
+    assert!(
+        thread
+            .messages
+            .iter()
+            .any(|m| { m.body == format!("Subagents finished: {} done", child.id) })
+    );
     assert!(
         ops.task_output(&child.id)
             .unwrap()
@@ -922,6 +924,9 @@ fn stats_fold_subagents_into_the_parent() {
     let analytics = stats::task_analytics(dir.path(), &parent.id, parent.created_at);
     assert_eq!(analytics.subagents.count, 1);
     assert_eq!(analytics.subagents.tokens, 1000);
+    let family = stats::family_report(dir.path(), &parent, &[child], 500).unwrap();
+    assert!(family.contains("600 0 0 400 0 OVER"));
+    assert!(family.contains("Children: 1 fresh=600 budget_per_child=500"));
     assert_eq!(analytics.breakdown.output, 400);
     let report = stats::load(dir.path());
     assert!(report.usage.iter().all(|usage| usage.task_id == parent.id));

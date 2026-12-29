@@ -1101,10 +1101,8 @@ impl Operations {
                 session_mgr.close_session(&session.id)?;
                 continue;
             };
-            let table = self.subagent_table(&session.task_id, false)?;
             let note = format!(
-                "Subagents finished: {}. Read each with kanban sub output <id>, then kanban \
-                 sub merge <id> into your worktree or kanban sub discard <id>, and continue.\n{table}",
+                "Subagents finished: {}",
                 states
                     .iter()
                     .map(|s| format!("{} {}", s.id, s.state))
@@ -1410,7 +1408,7 @@ impl Operations {
         Ok(true)
     }
 
-    /// The compact subagent table a parent reads in its wake note and its
+    /// The compact subagent table a parent reads in its
     /// prompt: id, state, time, title and one line of summary. `open_only`
     /// keeps the subagents still waiting to be collected and failed ones.
     /// Empty when there is nothing to list.

@@ -64,6 +64,22 @@ fn board() -> Env {
 }
 
 #[test]
+fn stats_family_selects_one_board_task() {
+    let env = board();
+    kanban(&env).args(["create", "Parent"]).assert().success();
+    kanban(&env)
+        .args(["stats", "--family", "TASK-001"])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("TASK-001 0 0 0 0 0 0 0 0"));
+    kanban(&env)
+        .args(["stats", "--family", "TASK-999"])
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("not found"));
+}
+
+#[test]
 fn compact_stats_preserves_totals_report_and_errors() {
     let env = board();
     let stats_dir = env.kanban().join("stats");

@@ -223,6 +223,20 @@ Both fine for a for-fun feature, neither for anything load-bearing:
   history (tasks get reopened, archived, or deleted) while the event log is
   append-only.
 
+## Family report
+
+`kanban stats --family TASK-052` shows the selected project's parent and each
+child separately, then totals. Running and waiting seconds are summed, not
+wall time: parallel runs overlap. Usage is for closed sessions; `unsplit`
+is legacy usage without a recoverable breakdown. As in task detail, the
+first final tally per task/session counts, even in old logs with repeated
+snapshots. Records without a session ID count independently.
+
+`orchestration.subagents.fresh_token_budget` is a soft target per child
+across runs (100000 uncached input tokens by default, 0 disables it).
+Children receive the target and the report marks excess usage `OVER`.
+It does not interrupt work or suppress required verification.
+
 ## Compact CLI report
 
 Opt in with `kanban stats --compact`. Totals, time windows, task counts,
