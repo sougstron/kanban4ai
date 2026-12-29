@@ -843,6 +843,7 @@ mod tests {
             spawn: Default::default(),
             subagents: Default::default(),
             queue_enabled: true,
+            thread_context_budget_chars: 0,
             max_running_total: total,
             max_running_per_backend: backend.iter().map(|(k, v)| (k.to_string(), *v)).collect(),
             max_running_per_backend_model: model.iter().map(|(k, v)| (k.to_string(), *v)).collect(),
