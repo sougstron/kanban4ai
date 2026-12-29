@@ -429,9 +429,8 @@ pub struct LaunchPlan {
     pub model: Option<String>,
     pub args: Vec<String>,
     pub prompt: String,
-    /// Assembled prompt on disk. The wrapper feeds this file as the last
-    /// argument (`$(cat -- file)`); the body is never placed on the
-    /// tmux/`bash -c` argv.
+    /// Assembled prompt on disk. The wrapper appends its contents or an
+    /// omp file reference without putting the body on the tmux/`bash -c` argv.
     pub prompt_file: Option<PathBuf>,
     pub log_file: PathBuf,
     /// Machine transcript of the run (claude `--output-format stream-json`
@@ -460,6 +459,12 @@ pub struct LaunchPlan {
     /// TUI event loop). The wrapper populates it via `kanban
     /// checkout-worktree` before the agent starts.
     pub checkout_worktree: bool,
+}
+
+/// Linux counts the terminating NUL toward its 128 KiB per-argument limit
+/// on 4 KiB pages. Keep short omp messages as plain text, not attachments.
+pub(super) fn omp_prompt_reference(backend: &str, prompt: &str, file: &Path) -> Option<String> {
+    (backend == "omp" && prompt.len() >= 128 * 1024).then(|| format!("@{}", file.display()))
 }
 
 /// Build the plan for one agent run. Board files (config, prompt, log,
