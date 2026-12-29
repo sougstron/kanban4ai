@@ -24,7 +24,7 @@ pub(super) const BUILTIN_THEMES: &[(&str, &str)] = &[
     ("GitHub Dark", "github-dark"),
 ];
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Theme {
     pub bg: Color,
     pub fg: Color,

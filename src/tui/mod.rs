@@ -340,6 +340,21 @@ pub enum TuiStart {
     Projects { return_to: Option<Project> },
 }
 
+/// Reads the retention knob from the store's global config and prunes this
+/// board's transcripts on a background thread. Failures are silent: cleanup
+/// is best-effort and retried on the next session.
+fn spawn_retention_prune(board_root: std::path::PathBuf) {
+    std::thread::spawn(move || {
+        let Ok(store) = ProjectStore::open() else {
+            return;
+        };
+        let Ok(global) = store.load_global_config() else {
+            return;
+        };
+        let _ = crate::core::retention::prune_if_due(&board_root, global.logs_retention_days());
+    });
+}
+
 pub fn run(start: TuiStart) -> Result<()> {
     if !io::stdin().is_terminal() || !io::stdout().is_terminal() {
         return Err(KanbanError::Invalid(
@@ -355,6 +370,10 @@ pub fn run(start: TuiStart) -> Result<()> {
     diag::busy("open board");
     let mut app = app_from_start(start)?;
     let store = ProjectStore::open()?;
+    // Transcripts and landed worktree `target/` dirs grow forever without a
+    // daemon running; the TUI prunes them too, throttled to once a day by
+    // the retention stamp, so this costs one spawn per session.
+    spawn_retention_prune(app.ops.data_root().to_path_buf());
     let mut network = crate::core::net::Manager::new(store.root())?;
     let _sync = crate::cli::serve::Embedded::start(store.root())?;
     // Network failure must not make the local board unavailable.

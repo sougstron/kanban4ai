@@ -318,6 +318,24 @@ pub fn render(frame: &mut Frame<'_>, app: &mut App, area: Rect) {
     render_action_bar(frame, app, &theme, &task, show_answer, chunks[5]);
 }
 
+/// A rendered thread kept between frames. Markdown render, sanitizing and
+/// wrapping are the most expensive work the detail view does, and none of it
+/// changes until the thread itself, the selection, the width, the theme or
+/// the `hide_kanban` setting does — so the result is keyed on exactly those.
+#[derive(Clone)]
+pub(crate) struct ThreadRenderCache {
+    pub rev: u64,
+    pub width: u16,
+    pub selected: Option<String>,
+    pub hide_kanban: bool,
+    pub theme: Theme,
+    pub lines: Vec<Line<'static>>,
+    pub links: Vec<super::markdown::Link>,
+    pub region: TextRegion,
+    pub last_start: u16,
+    pub content_height: u16,
+}
+
 fn render_thread_panel(
     frame: &mut Frame<'_>,
     app: &mut App,
@@ -333,48 +351,88 @@ fn render_thread_panel(
     // is kept out of the thread entirely and shown only in the `v` popup.
     let inner_width = area.width.saturating_sub(2);
     let hide_kanban = app.settings.hide_kanban_messages;
-    let mut links = Vec::new();
-    let mut thread_region = TextRegion::default();
-    let (panel_lines, last_start) = {
+    let (panel_lines, links, mut thread_region, last_start, content_height) = {
         let detail_ref = app.detail.as_ref().unwrap();
         let visible = visible_thread_messages(&detail_ref.messages, hide_kanban);
         let selected_id = detail_ref
             .thread_selected
             .and_then(|index| detail_ref.messages.get(index))
             .map(|message| message.id.clone());
-        let panel_lines = thread_lines(
-            &visible,
-            selected_id.as_deref(),
-            &theme,
-            inner_width,
-            &mut links,
-            &mut thread_region,
-        );
-        let last_start = if visible.len() <= 1 {
-            0
-        } else {
-            wrapped_row_count(
-                &thread_lines(
-                    &visible[..visible.len() - 1],
-                    None,
+        let cache_hit = detail_ref.thread_cache.as_ref().and_then(|cache| {
+            (cache.rev == detail_ref.thread_rev
+                && cache.width == inner_width
+                && cache.selected == selected_id
+                && cache.hide_kanban == hide_kanban
+                && cache.theme == theme)
+                .then(|| {
+                    (
+                        cache.lines.clone(),
+                        cache.links.clone(),
+                        cache.region.clone(),
+                        cache.last_start,
+                        cache.content_height,
+                    )
+                })
+        });
+        match cache_hit {
+            Some(hit) => hit,
+            None => {
+                let mut links = Vec::new();
+                let mut region = TextRegion::default();
+                let lines = thread_lines(
+                    &visible,
+                    selected_id.as_deref(),
                     &theme,
                     inner_width,
-                    &mut Vec::new(),
-                    &mut TextRegion::default(),
-                ),
-                inner_width,
-            )
-        };
-        (panel_lines, last_start)
+                    &mut links,
+                    &mut region,
+                );
+                let last_start = if visible.len() <= 1 {
+                    0
+                } else {
+                    wrapped_row_count(
+                        &thread_lines(
+                            &visible[..visible.len() - 1],
+                            None,
+                            &theme,
+                            inner_width,
+                            &mut Vec::new(),
+                            &mut TextRegion::default(),
+                        ),
+                        inner_width,
+                    )
+                };
+                // The rows the wrap actually produces at this width: a logical
+                // line spans several rows in a narrow terminal, and counting
+                // logical lines would stop the scroll short of the thread's
+                // last row.
+                let content_height = u16::try_from(
+                    Paragraph::new(lines.clone())
+                        .wrap(Wrap { trim: false })
+                        .line_count(inner_width),
+                )
+                .unwrap_or(u16::MAX);
+                if let Some(detail) = app.detail.as_mut() {
+                    detail.thread_cache = Some(ThreadRenderCache {
+                        rev: detail.thread_rev,
+                        width: inner_width,
+                        selected: selected_id,
+                        hide_kanban,
+                        theme,
+                        lines: lines.clone(),
+                        links: links.clone(),
+                        region: region.clone(),
+                        last_start,
+                        content_height,
+                    });
+                }
+                (lines, links, region, last_start, content_height)
+            }
+        }
     };
     let thread = Paragraph::new(panel_lines)
         .style(Style::default().bg(theme.bg).fg(theme.fg))
         .wrap(Wrap { trim: false });
-    // Measure the rows the wrap actually produces at this width: a logical line
-    // spans several rows in a narrow terminal, and counting logical lines would
-    // stop the scroll short of the thread's last row. The block is attached
-    // after measuring so `line_count` sees the inner width only.
-    let content_height = u16::try_from(thread.line_count(inner_width)).unwrap_or(u16::MAX);
     let visible_height = area.height.saturating_sub(2);
     let max_scroll = content_height.saturating_sub(visible_height);
     let scroll = {

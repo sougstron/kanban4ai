@@ -1,4 +1,5 @@
 use std::path::Path;
+use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::thread;
 use std::time::Duration;
@@ -47,13 +48,21 @@ pub enum LoopOutcome {
 pub struct EventThreads {
     pub tx: Sender<AppEvent>,
     pub rx: Receiver<AppEvent>,
+    /// Feeds the one debounce thread; `FsChanged` generations go in,
+    /// `FsDebounced` comes out of `tx` once the burst has settled.
+    pub debounce_tx: Sender<u64>,
 }
 
 pub fn spawn_shared_threads(tick: Duration) -> EventThreads {
     let (tx, rx) = mpsc::channel();
     spawn_input_thread(tx.clone());
     spawn_tick_thread(tick, tx.clone());
-    EventThreads { tx, rx }
+    let debounce_tx = spawn_debounce_thread(tx.clone());
+    EventThreads {
+        tx,
+        rx,
+        debounce_tx,
+    }
 }
 
 pub fn run_event_loop<B: Backend<Error = std::io::Error>>(
@@ -65,13 +74,16 @@ pub fn run_event_loop<B: Backend<Error = std::io::Error>>(
     let _watcher = start_watcher(app.watch_root(), threads.tx.clone());
     app.enable_background_launches(threads.tx.clone());
     let mut window_title = String::new();
-    let mut debounce_armed = false;
 
     refresh_limits(app);
     app.poll_update_banner();
     sync_window_title(app, &mut window_title);
     diag::busy("draw");
     terminal.draw(|frame| board::ui(frame, app))?;
+    // Dirty-flag rendering: a frame is drawn only after an event that may
+    // have changed what the screen shows. The once-per-second tick keeps
+    // arriving while the board is idle, and an idle board no longer renders
+    // a full frame for it.
     loop {
         if let Some(outcome) = app.take_loop_outcome() {
             return Ok(outcome);
@@ -83,34 +95,28 @@ pub fn run_event_loop<B: Backend<Error = std::io::Error>>(
         };
         diag::busy(event_phase(&event));
         let mut event_timer = diag::PhaseTimer::new(event_phase(&event));
+        let mut needs_draw = true;
         match event {
-            AppEvent::Input(input) => handle_input(app, input)?,
+            AppEvent::Input(input) => needs_draw = handle_input(app, input)?,
             AppEvent::PasteShortcut(key, clipboard) => app.handle_paste_shortcut(key, clipboard)?,
             AppEvent::InputError(message) => app.stop_after_input_error(message),
             // Nothing visible changes until the debounced reload, so no
-            // frame is drawn, and one timer serves a whole burst instead of
-            // a thread per event.
+            // frame is drawn; the shared debounce thread waits out the burst.
             AppEvent::FsChanged => {
                 let generation = app.note_fs_changed();
-                if !debounce_armed {
-                    debounce_armed = true;
-                    spawn_debounce_timer(threads.tx.clone(), generation);
-                }
+                let _ = threads.debounce_tx.send(generation);
                 continue;
             }
-            AppEvent::FsDebounced(generation) => {
-                debounce_armed = false;
-                match app.pending_fs_change() {
-                    // Changes kept arriving: wait for the burst to settle.
-                    Some(current) if current != generation => {
-                        debounce_armed = true;
-                        spawn_debounce_timer(threads.tx.clone(), current);
-                        continue;
-                    }
-                    _ => app.reload_debounced_change(generation)?,
+            AppEvent::FsDebounced(generation) => match app.pending_fs_change() {
+                // Defensive: the debounce thread only reports settled bursts,
+                // but if a change raced in anyway, wait for quiet again.
+                Some(current) if current != generation => {
+                    let _ = threads.debounce_tx.send(current);
+                    continue;
                 }
-            }
-            AppEvent::LaunchDone => app.poll_launches(),
+                _ => app.reload_debounced_change(generation)?,
+            },
+            AppEvent::LaunchDone => needs_draw = app.poll_launches(),
             AppEvent::TickReady(result) => app.apply_tick_result(*result)?,
             AppEvent::FileViewedReady {
                 worker_id,
@@ -125,16 +131,25 @@ pub fn run_event_loop<B: Backend<Error = std::io::Error>>(
                 }
                 event_timer.mark("network");
                 diag::busy("tick: limits");
-                refresh_limits(app);
-                app.poll_update_banner();
+                needs_draw = refresh_limits(app);
+                needs_draw |= app.poll_update_banner();
                 event_timer.mark("limits_update");
-                app.tick()?;
+                needs_draw |= app.tick()?;
             }
         }
         event_timer.mark("event");
         if let Some(text) = app.take_pending_copy() {
             diag::busy("copy");
             app.finish_copy(super::image::copy_text(&text));
+            needs_draw = true;
+        }
+        // A requested full redraw implies a frame, clear and all.
+        needs_draw |= app.take_full_redraw();
+        if !needs_draw {
+            if let Some(outcome) = app.take_loop_outcome() {
+                return Ok(outcome);
+            }
+            continue;
         }
         if app.take_full_redraw() {
             terminal.clear()?;
@@ -182,16 +197,23 @@ fn sync_window_title(app: &App, current: &mut String) {
 /// thread and only starts when the cached snapshot has aged out, so ticking
 /// this every second costs nothing; it lives here rather than in `App::tick`
 /// so nothing outside a real terminal session ever polls a provider.
-fn refresh_limits(app: &mut App) {
+/// Returns whether the drawn limits row changed.
+fn refresh_limits(app: &mut App) -> bool {
     if !app.settings.show_limits {
-        app.limits = None;
-        return;
+        if app.limits.is_some() {
+            app.limits = None;
+            return true;
+        }
+        return false;
     }
+    let before = app.limits.clone();
     crate::core::limits::refresh_if_stale(app.settings.limits_refresh_interval);
     app.limits = crate::core::limits::cached();
+    app.limits.as_ref().map(Arc::as_ptr) != before.as_ref().map(Arc::as_ptr)
 }
 
-fn handle_input(app: &mut App, input: CrosstermEvent) -> Result<()> {
+/// Returns whether the input may have changed what the screen shows.
+fn handle_input(app: &mut App, input: CrosstermEvent) -> Result<bool> {
     match input {
         // The kitty keyboard protocol can report repeats and releases; only
         // presses drive the UI.
@@ -202,24 +224,24 @@ fn handle_input(app: &mut App, input: CrosstermEvent) -> Result<()> {
                     | ratatui::crossterm::event::KeyEventKind::Repeat
             ) =>
         {
-            app.handle_key(key)
+            app.handle_key(key).map(|()| true)
         }
-        CrosstermEvent::Key(_) => Ok(()),
-        CrosstermEvent::Mouse(mouse) => app.handle_mouse(mouse),
-        CrosstermEvent::Paste(text) => app.handle_paste(&text),
-        CrosstermEvent::Resize(_, _) => Ok(()),
-        _ => Ok(()),
+        CrosstermEvent::Key(_) => Ok(false),
+        CrosstermEvent::Mouse(mouse) => app.handle_mouse(mouse).map(|()| true),
+        CrosstermEvent::Paste(text) => app.handle_paste(&text).map(|()| true),
+        // The backend only learns the new size while drawing.
+        CrosstermEvent::Resize(_, _) => Ok(true),
+        _ => Ok(false),
     }
 }
 
 fn spawn_input_thread(tx: Sender<AppEvent>) {
     thread::spawn(move || {
         loop {
-            let input = match event::poll(Duration::from_millis(50)) {
-                Ok(true) => event::read(),
-                Ok(false) => continue,
-                Err(err) => Err(err),
-            };
+            // Blocking read: the input thread now wakes only when a key,
+            // mouse or paste event actually arrives, instead of polling the
+            // terminal twenty times a second.
+            let input = event::read();
             match input {
                 Ok(event) => {
                     // Raw mode swallows SIGINT, so a stuck main loop would
@@ -269,11 +291,30 @@ fn spawn_tick_thread(interval: Duration, tx: Sender<AppEvent>) {
     });
 }
 
-fn spawn_debounce_timer(tx: Sender<AppEvent>, generation: u64) {
+/// How long an fs-event burst must stay quiet before the board reloads.
+const DEBOUNCE_WINDOW: Duration = Duration::from_millis(100);
+
+/// One long-lived debounce thread replaces the timer thread that used to be
+/// spawned per burst: an atomic board write produces many `FsChanged` events,
+/// and each of them now costs a channel send, not a thread.
+fn spawn_debounce_thread(tx: Sender<AppEvent>) -> Sender<u64> {
+    let (generation_tx, generation_rx) = mpsc::channel::<u64>();
     thread::spawn(move || {
-        thread::sleep(Duration::from_millis(100));
-        let _ = tx.send(AppEvent::FsDebounced(generation));
+        while let Ok(mut generation) = generation_rx.recv() {
+            // Wait for the burst to settle: the newest generation wins.
+            loop {
+                match generation_rx.recv_timeout(DEBOUNCE_WINDOW) {
+                    Ok(fresh) => generation = generation.max(fresh),
+                    Err(mpsc::RecvTimeoutError::Timeout) => break,
+                    Err(mpsc::RecvTimeoutError::Disconnected) => return,
+                }
+            }
+            if tx.send(AppEvent::FsDebounced(generation)).is_err() {
+                break;
+            }
+        }
     });
+    generation_tx
 }
 
 /// Hold the notify watcher in the calling stack so dropping it unsubscribes.
