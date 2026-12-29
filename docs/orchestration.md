@@ -706,7 +706,12 @@ alias of `kanban sub spawn`.
   subagents, redoing their work, or running done for them. Its fresh and
   resume prompts carry a table (id, state, time, title, one summary line) of
   the subagents still to collect — not merged/discarded, or failed. The wake
-  note carries the same table for all of them.
+  note lists only the IDs and states that satisfied that wait. Older board
+  snapshots remain in the thread but are omitted from prompts. Use
+  `kanban sub list --parent TASK-ID` for collected results.
+  Group related small edits, pass file/symbol boundaries and findings forward,
+  launch independent children together and wait once per wave. Children are
+  asked to read targeted ranges and save verbose output separately.
 - **Failure.** A crash — nonzero exit, exit without `sub done`, an ended
   session, `session_heartbeat_timeout`, or three missed wrapper heartbeat
   intervals plus 60 s seen by the subagent pump — relaunches it inside the
@@ -739,7 +744,7 @@ exactly once, when every target is terminal and its process has exited:
 checks it (in case everything finished first), and the dispatcher tick
 (`dispatch_queue` → subagent pump, `wake_expired_waits`) is the fallback. The
 wake relaunches the parent directly — its family already held the slot — with
-a note listing every subagent state, and does not spend `auto_resumes`.
+a note listing the wait targets' states, and does not spend `auto_resumes`.
 Trigger waits are never reaped by heartbeat and have no daemon deadline.
 `waiting --eta` for external processes is unchanged; the legacy `kanban wait`
 on old `spawned: true` helpers keeps its ETA-based wait.

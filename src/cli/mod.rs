@@ -661,6 +661,9 @@ enum Command {
         /// Limit breakdown rows and save the standard report to a file.
         #[arg(long)]
         compact: bool,
+        /// Separate a project's parent task and its children (closed usage).
+        #[arg(long, value_name = "TASK_ID", conflicts_with = "compact")]
+        family: Option<String>,
     },
     /// Check GitHub Releases for a newer kanban4ai; without --check also
     /// install it: download, verify the published SHA-256, and atomically
@@ -1375,7 +1378,23 @@ fn dispatch(cli: Cli) -> Result<ExitCode> {
             }
             return Ok(ExitCode::SUCCESS);
         }
-        Command::Stats { compact } => {
+        Command::Stats { compact, family } => {
+            if let Some(id) = family {
+                let resolved = resolve::resolve_settings(cli.project.as_deref())?
+                    .ok_or_else(|| KanbanError::Invalid("Select a project for --family".into()))?;
+                let ops = resolved.operations();
+                let parent = ops
+                    .storage
+                    .load_task(&id)?
+                    .ok_or_else(|| KanbanError::Invalid(format!("task {id} not found")))?;
+                let children = ops.subagents_of(&parent.id)?;
+                let budget = ops.config.get_orchestration()?.subagents.fresh_token_budget;
+                print!(
+                    "{}",
+                    stats::family_report(ops.data_root(), &parent, &children, budget)?
+                );
+                return Ok(ExitCode::SUCCESS);
+            }
             return stats_command(cli.project.as_deref(), compact);
         }
         Command::CompactThreads {

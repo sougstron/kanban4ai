@@ -520,7 +520,7 @@ fn subagents_by_parent(project_path: &Path) -> HashMap<String, Vec<(String, Naiv
 }
 
 /// Pair `Enter`/`Exit` phase edges per `(task_id, phase)` in timestamp order
-/// into closed spans, and split out `Usage` records untouched. An `Exit` with
+/// into closed spans, keeping one final tally per task/session. An `Exit` with
 /// no open `Enter` is dropped (stray/out-of-order data); a second `Enter`
 /// before the matching `Exit` replaces the first (defensive — the recording
 /// side never does this, but a hand-edited or concatenated file might).
@@ -537,6 +537,7 @@ fn pair_records(records: Vec<Record>) -> ProjectStats {
         Option<String>,
     )> = Vec::new();
     let mut usage = Vec::new();
+    let mut counted = HashSet::new();
     for record in records {
         match record {
             Record::Phase {
@@ -563,17 +564,26 @@ fn pair_records(records: Vec<Record>) -> ProjectStats {
                 output,
                 cache_read,
                 cache_write,
-            } => usage.push(Usage {
-                task_id,
-                session_id,
-                ts,
-                tokens,
-                breakdown: usage_breakdown(input, input_fresh, output, cache_read, cache_write),
-                backend,
-                model,
-                effort,
-                agent,
-            }),
+            } => {
+                // Match TaskAnalyticsBuilder before folding children into their parent.
+                // Legacy records without session IDs are independent.
+                if let Some(id) = &session_id
+                    && !counted.insert((task_id.clone(), id.clone()))
+                {
+                    continue;
+                }
+                usage.push(Usage {
+                    task_id,
+                    session_id,
+                    ts,
+                    tokens,
+                    breakdown: usage_breakdown(input, input_fresh, output, cache_read, cache_write),
+                    backend,
+                    model,
+                    effort,
+                    agent,
+                });
+            }
         }
     }
     phase_events.sort_by_key(|entry| entry.0);
@@ -755,6 +765,106 @@ pub fn tasks_analytics(
         }
     }
     result
+}
+
+/// Keep the parent separate from its children, unlike the board totals.
+pub fn family_report(
+    project: &Path,
+    parent: &Task,
+    children: &[Task],
+    budget: u64,
+) -> Result<String> {
+    use std::fmt::Write as _;
+    let (records, source) = read_records(&events_path(project));
+    if let Some(error) = source.read_error {
+        return Err(crate::core::error::KanbanError::Invalid(format!(
+            "{}: {error}",
+            source.path.display()
+        )));
+    }
+    let mut rows: HashMap<_, _> = std::iter::once(parent)
+        .chain(children)
+        .map(|task| {
+            (
+                task.id.as_str(),
+                (task.created_at, TaskAnalyticsBuilder::default()),
+            )
+        })
+        .collect();
+    for record in records {
+        let (id, ts) = record_task_time(&record);
+        if let Some((since, builder)) = rows.get_mut(id)
+            && ts >= *since
+        {
+            builder.record(project, record);
+        }
+    }
+    let mut out =
+        String::from("Task runs running_s waiting_s fresh cache_read cache_write output unsplit\n");
+    let mut total = TaskAnalytics::default();
+    let mut children_fresh = 0;
+    for task in std::iter::once(parent).chain(children) {
+        let row = rows.remove(task.id.as_str()).unwrap().1.finish();
+        let b = row.breakdown;
+        let child = task.id != parent.id;
+        if child {
+            children_fresh += b.input;
+        }
+        let flag = if child && budget > 0 && b.input.cast_unsigned() > budget {
+            " OVER"
+        } else {
+            ""
+        };
+        writeln!(
+            out,
+            "{} {} {} {} {} {} {} {} {}{flag}",
+            task.id,
+            row.runs,
+            row.running_seconds,
+            row.waiting_seconds,
+            b.input,
+            b.cache_read,
+            b.cache_write,
+            b.output,
+            row.unsplit_tokens
+        )
+        .unwrap();
+        total.breakdown.add(&b);
+        total.unsplit_tokens += row.unsplit_tokens;
+        total.runs += row.runs;
+        total.running_seconds += row.running_seconds;
+        total.waiting_seconds += row.waiting_seconds;
+    }
+    let b = total.breakdown;
+    writeln!(
+        out,
+        "Total {} {} {} {} {} {} {} {}",
+        total.runs,
+        total.running_seconds,
+        total.waiting_seconds,
+        b.input,
+        b.cache_read,
+        b.cache_write,
+        b.output,
+        total.unsplit_tokens
+    )
+    .unwrap();
+    writeln!(
+        out,
+        "Children: {} fresh={children_fresh} budget_per_child={budget}",
+        children.len()
+    )
+    .unwrap();
+    if source.skipped_lines > 0 {
+        writeln!(
+            out,
+            "Warning: skipped {} malformed lines in {}",
+            source.skipped_lines,
+            source.path.display()
+        )
+        .unwrap();
+    }
+    Ok(out)
 }
 
 fn record_task_time(record: &Record) -> (&str, NaiveDateTime) {
@@ -2047,6 +2157,22 @@ mod tests {
         assert_eq!(analytics.unsplit_tokens, 300);
         assert!(analytics.counted_sessions.contains("ses-c"));
         assert!(!analytics.counted_sessions.contains("ses-old"));
+    }
+
+    #[test]
+    fn repeated_final_snapshots_do_not_multiply_global_usage() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = events_path(dir.path());
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let line = "{\"kind\":\"usage\",\"ts\":\"2026-12-08T16:52:00\",\"task_id\":\"TASK-672-21\",\"session_id\":\"same\",\"tokens\":40705,\"input_fresh\":231914,\"cache_read\":4798336,\"output\":40450}\n";
+        let mut events = line.repeat(1425);
+        events.push_str(&line.replace("672-21", "672-22"));
+        events.push_str(&line.replace("same", "other"));
+        events.push_str(&line.replace("\"session_id\":\"same\",", "").repeat(2));
+        fs::write(path, events).unwrap();
+        let stats = load(dir.path());
+        assert_eq!(stats.usage.len(), 5);
+        assert_eq!(stats.usage[0].breakdown.unwrap().input, 231914);
     }
 
     #[test]

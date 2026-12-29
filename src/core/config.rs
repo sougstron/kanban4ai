@@ -343,6 +343,7 @@ orchestration:
     max_depth: 1
     stall_timeout: 7200
     context_budget_chars: 4000
+    fresh_token_budget: 100000
     crash_restarts: 1
     restart_delay_secs: 10
   orchestrator:
@@ -1203,6 +1204,8 @@ pub struct SubagentSettings {
     /// Characters of `sub spawn --context` excerpts kept in a subagent's
     /// prompt ("Context from parent"); the rest is cut.
     pub context_budget_chars: usize,
+    /// Advisory fresh input per child across runs; zero disables the target.
+    pub fresh_token_budget: u64,
     /// Relaunches a crashed subagent gets (nonzero exit, lost heartbeat,
     /// exit without `sub done`) before it is failed; `0` fails at once.
     pub crash_restarts: u32,
@@ -1223,6 +1226,7 @@ impl Default for SubagentSettings {
             max_depth: 1,
             stall_timeout: 7200,
             context_budget_chars: 4000,
+            fresh_token_budget: 100_000,
             crash_restarts: 1,
             restart_delay_secs: 10,
         }

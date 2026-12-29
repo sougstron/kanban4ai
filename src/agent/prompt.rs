@@ -260,6 +260,7 @@ not touch the project folder's own checkout.\n"
 /// its parent handed over with `sub spawn --context`.
 fn build_subagent_prompt(roots: Roots<'_>, task: &Task, session_id: &str) -> Result<String> {
     let mut prompt = subagent_contract(roots, task, session_id);
+    append_child_budget(roots, &mut prompt)?;
     append_subagent_instructions(roots, &mut prompt);
     if let Some(context) = task.sub_context.as_deref() {
         prompt.push_str("\nContext from parent:\n");
@@ -355,6 +356,18 @@ fn append_project_decisions(prompt: &mut String, ask: DecisionAsk<'_>) {
     }
 }
 
+fn append_child_budget(roots: Roots<'_>, prompt: &mut String) -> Result<()> {
+    let budget = Config::new(roots.data_root)
+        .get_orchestration()?
+        .subagents
+        .fresh_token_budget;
+    if budget > 0 {
+        prompt.push_str(&format!("\nSoft target: {budget} fresh input tokens across runs. Report overruns; never skip required checks."));
+    }
+    prompt.push_str("\nSearch symbols first; read targeted ranges. For large commands save full logs outside the checkout; show errors, brief excerpts and path, not dumps.\n");
+    Ok(())
+}
+
 /// `.kanban/instructions/subagent.md`: instructions only subagents read.
 /// The project-wide `instructions:` and the other role files never reach a
 /// subagent.
@@ -404,6 +417,7 @@ Continue from the latest state; do not repeat completed work.",
         if task.permission() == Some("readonly") {
             prompt.push_str("\nReadonly remains mandatory: do not modify project files.");
         }
+        append_child_budget(roots, &mut prompt)?;
         append_subagent_instructions(roots, &mut prompt);
         append_thread_delta(roots, task, previous_session_id, &mut prompt)?;
         return Ok(prompt);
@@ -471,7 +485,7 @@ record each dispute with \"$KANBAN_CMD\" suggest.",
     };
     append_role_instructions(roots, prompt_role, task, &mut prompt);
     if role == Role::Executor && prompt_role == Role::Executor {
-        append_subagent_table(roots, task, &mut prompt, true)?;
+        append_subagent_table(roots, task, &mut prompt)?;
     }
     append_thread_delta(roots, task, previous_session_id, &mut prompt)?;
     Ok(prompt)
@@ -1088,7 +1102,8 @@ fn append_planner_investigation(
         "\nRole: orchestrator heading this planning pass. Investigate through subagents before \
 you write the plan; do not read the codebase widely yourself.\n",
     );
-    append_subagent_table(roots, task, prompt, false)?;
+    append_wave_guidance(task, prompt);
+    append_subagent_table(roots, task, prompt)?;
     prompt.push_str(&format!(
         "- Spawn readonly investigators with `\"$KANBAN_CMD\" sub spawn --parent {id} <title> \
 --description <instructions> --readonly`. Split independent questions across children.\n\
@@ -1128,7 +1143,8 @@ Collect existing children and continue at the next incomplete step. This workflo
                     "Previous Review submission: {submitted_at}. Earlier child results are context. Base this coordination cycle on child work completed after that submission. Check each child's `completed_at` with `\"$KANBAN_CMD\" sub list --parent {id} --json`.\n"
                 ));
             }
-            append_subagent_table(roots, task, prompt, false)?;
+            append_wave_guidance(task, prompt);
+            append_subagent_table(roots, task, prompt)?;
             prompt.push_str(&format!(
                 "\nSubagents (side work inside this run)\n\
 Use kanban plan for a static graph of visible tasks.\n\
@@ -1432,7 +1448,20 @@ fn append_message(roots: Roots<'_>, prompt: &mut String, message: &Message) {
         prompt.push_str(origin.trim());
     }
     prompt.push_str("] ");
-    prompt.push_str(&absolute_asset_links(roots, message.body.trim()));
+    let mut body = message.body.trim();
+    // Old wake notes embedded the entire family. Never strip user tables.
+    if message.role == crate::core::models::MessageRole::System
+        && message.kind == MessageKind::Context
+        && message.origin.as_deref() == Some("kanban")
+        && message.author.as_deref() == Some("kanban")
+        && body.starts_with("Subagents finished: ")
+    {
+        body = body.lines().next().unwrap_or_default();
+        body = body
+            .split_once(". Read each with kanban sub output")
+            .map_or(body, |(states, _)| states);
+    }
+    prompt.push_str(&absolute_asset_links(roots, body));
     if let Some(answer) = message
         .answer
         .as_deref()
@@ -1478,25 +1507,22 @@ fn append_spawn_helpers(roots: Roots<'_>, task: &Task, prompt: &mut String) -> R
         return Ok(());
     }
     if Config::new(roots.data_root).load()?.task_role(task) == AgentRole::Executor {
-        append_subagent_table(roots, task, prompt, true)?;
+        append_subagent_table(roots, task, prompt)?;
     }
     append_legacy_helpers(roots, task, prompt)
 }
 
-fn append_subagent_table(
-    roots: Roots<'_>,
-    task: &Task,
-    prompt: &mut String,
-    open_only: bool,
-) -> Result<()> {
-    let table = crate::core::operations::Operations::new(roots.data_root)
-        .subagent_table(&task.id, open_only)?;
+fn append_wave_guidance(task: &Task, prompt: &mut String) {
+    prompt.push_str("\nGroup related small tasks by module. Give children file/symbol boundaries and prior findings. Spawn independent slices together within limits, then sub wait once per wave. Integrate before shared checks. Before repeating work, check collected history with \"$KANBAN_CMD\" sub list --parent ");
+    prompt.push_str(&task.id);
+    prompt.push_str(".\n");
+}
+
+fn append_subagent_table(roots: Roots<'_>, task: &Task, prompt: &mut String) -> Result<()> {
+    let table =
+        crate::core::operations::Operations::new(roots.data_root).subagent_table(&task.id, true)?;
     if !table.is_empty() {
-        prompt.push_str(if open_only {
-            "\nYour subagents still to collect:\n"
-        } else {
-            "\nExisting subagents (including collected results):\n"
-        });
+        prompt.push_str("\nYour subagents still to collect:\n");
         prompt.push_str(&table);
     }
     Ok(())
