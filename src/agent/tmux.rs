@@ -294,10 +294,15 @@ fn wrapper_script<'a>(roots: impl Into<Roots<'a>>, plan: &LaunchPlan) -> String 
         *value = "\"$KANBAN_AGENT\"".to_string();
     }
     if let Some(prompt_file) = &plan.prompt_file {
-        command_parts.push(format!(
-            "\"$(cat -- {})\"",
-            shell_quote(&prompt_file.display().to_string())
-        ));
+        let reference =
+            super::backends::omp_prompt_reference(&plan.backend, &plan.prompt, prompt_file);
+        command_parts.push(match reference {
+            Some(arg) => shell_quote(&arg),
+            None => format!(
+                "\"$(cat -- {})\"",
+                shell_quote(&prompt_file.display().to_string())
+            ),
+        });
     }
     let command_line = command_parts.join(" ");
     // Use the absolute path of the current binary so callbacks always
@@ -833,6 +838,39 @@ mod tests {
             "bash -n rejected prompt-file script:\n{}",
             String::from_utf8_lossy(&output.stderr)
         );
+    }
+
+    #[test]
+    fn omp_first_launch_delivers_large_utf8_prompt_intact() {
+        let project = tempfile::tempdir().unwrap();
+        let file = project.path().join("session's prompt.txt");
+        let mut plan = test_plan(
+            project.path(),
+            "TASK-052",
+            "ses-omp-large",
+            "/bin/bash",
+            vec![
+                "-c".into(),
+                r#"[[ $# == 1 && $1 == @* ]] && cat -- "${1#@}""#.into(),
+                "omp".into(),
+            ],
+            false,
+        );
+        plan.backend = "omp".into();
+        plan.prompt = "История\n".repeat(12_000);
+        assert!(plan.prompt.len() > 128 * 1024);
+        assert!(plan.prompt.chars().count() < 128 * 1024);
+        std::fs::write(&file, &plan.prompt).unwrap();
+        plan.prompt_file = Some(file);
+
+        let status = Command::new("bash")
+            .arg("-c")
+            .arg(wrapper_script(project.path(), &plan))
+            .stdout(Stdio::null())
+            .status()
+            .unwrap();
+        assert!(status.success(), "first launch: {status}");
+        assert!(std::fs::read(plan.log_file).unwrap() == plan.prompt.as_bytes());
     }
 
     /// End-to-end: `/bin/echo` receives the file contents as its last

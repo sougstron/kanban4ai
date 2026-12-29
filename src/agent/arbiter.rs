@@ -165,7 +165,9 @@ fn arbiter_pass(ops: &Operations, task_id: &str) -> Result<()> {
         args.push("--prompt-file".to_string());
         args.push(prompt_file.display().to_string());
     } else {
-        args.push(prompt);
+        let reference =
+            super::backends::omp_prompt_reference(&settings.backend, &prompt, &prompt_file);
+        args.push(reference.unwrap_or(prompt));
     }
     let log = fs::File::create(logs.join(format!("{stem}.log")))?;
     ops.post_queue_note(
