@@ -11,6 +11,7 @@ use kanban4ai::agent::{
     record_recent_model, sort_efforts, sort_opencode_models,
 };
 use kanban4ai::core::context::ContextManager;
+use kanban4ai::core::decision::{DecisionStatus, DecisionStore, NewDecision};
 use kanban4ai::core::models::{
     MessageKind, MessageRole, Role, RunPhase, Task, TaskKind, TaskStatus,
 };
@@ -377,6 +378,8 @@ fn every_role_prompt_names_decision_commands_before_work() {
             ..Default::default()
         })
         .unwrap();
+    // A readable empty index is one line. Agents must not spend a round on
+    // `decision index` before work.
     for role in [
         Role::Executor,
         Role::Designer,
@@ -398,9 +401,44 @@ fn every_role_prompt_names_decision_commands_before_work() {
             !prompt.contains("Stale active"),
             "empty index still carries the stale ritual: {role:?}"
         );
+    }
+
+    DecisionStore::new(dir.path())
+        .create(NewDecision {
+            title: "Lock before writes".into(),
+            summary: "Hold the board lock".into(),
+            body: "Hold the board lock for read-modify-write cycles.".into(),
+            reason: "atomicity".into(),
+            status: DecisionStatus::Active,
+            tags: vec!["storage".into()],
+        })
+        .unwrap();
+    for role in [
+        Role::Executor,
+        Role::Designer,
+        Role::Reviewer,
+        Role::Orchestrator,
+        Role::Promptmaxer,
+    ] {
+        let prompt = build_agent_prompt(dir.path(), &task, "ses-dec", false, role).unwrap();
+        assert!(prompt.contains("- storage —"), "{role:?}\n{prompt}");
+        assert!(prompt.contains("do not run decision index"), "{role:?}");
+        assert!(
+            prompt.contains("decision list --all --tag <tag>"),
+            "{role:?}"
+        );
+        assert!(prompt.contains("decision show <D-ID>"), "{role:?}");
+        assert!(
+            prompt.contains("Stale active: do not use it until the human confirms"),
+            "non-silence stale ask missing for {role:?}:\n{prompt}"
+        );
         assert!(
             !prompt.contains("status: active"),
             "decision body in {role:?}"
+        );
+        assert!(
+            !prompt.contains("none on this board"),
+            "active index still claims the board is empty: {role:?}"
         );
     }
 
@@ -415,26 +453,21 @@ fn every_role_prompt_names_decision_commands_before_work() {
     ] {
         let prompt = build_agent_prompt(dir.path(), &silent, "ses-dec", false, role).unwrap();
         assert!(
-            prompt.contains("Project decisions: none on this board. Do not run decision index."),
-            "{role:?}\n{prompt}"
+            prompt.contains("\"$KANBAN_CMD\" suggest TASK-001 <what you skipped>"),
+            "silence stale skip missing for {role:?}:\n{prompt}"
         );
         assert!(
             !prompt.contains("until the human confirms"),
             "silence prompt asks about a stale rule for {role:?}"
         );
-        assert!(
-            !prompt.contains("<what you skipped>"),
-            "empty index still names the stale-skip tool for {role:?}"
-        );
     }
 
     let resume =
         build_resume_prompt(dir.path(), &task, "ses-next", "ses-dec", Role::Executor).unwrap();
-    assert!(
-        resume.contains("Project decisions: none on this board. Do not run decision index."),
-        "{resume}"
-    );
-    assert!(!resume.contains("decision show <D-ID>"), "{resume}");
+    assert!(resume.contains("- storage —"), "{resume}");
+    assert!(resume.contains("do not run decision index"), "{resume}");
+    assert!(resume.contains("decision show <D-ID>"), "{resume}");
+    assert!(resume.contains("until the human confirms"), "{resume}");
 }
 
 #[test]
@@ -1253,6 +1286,39 @@ fn full_prompt_does_not_replay_agent_reply_when_same_run_posted_context() {
     let prompt = build_agent_prompt(dir.path(), &task, "ses-new", false, Role::Executor).unwrap();
     assert!(prompt.contains("concise progress"));
     assert!(!prompt.contains("whole noisy run"));
+}
+
+#[test]
+fn thread_replay_respects_budget_keeping_newest_messages() {
+    let dir = tempfile::tempdir().unwrap();
+    let storage = Storage::new(dir.path());
+    storage.init_board().unwrap();
+    let task = storage.create_task(NewTask::titled("Budgeted")).unwrap();
+    write_agent_config(
+        dir.path(),
+        "orchestration:\n  thread_context_budget_chars: 600\n",
+    );
+    for index in 0..6 {
+        post_with_test_origin(
+            dir.path(),
+            &task.id,
+            "agent",
+            &format!("note {index} {}", "x".repeat(200)),
+            &format!("agent:ses-{index}"),
+        );
+    }
+    let prompt = build_agent_prompt(dir.path(), &task, "ses-new", false, Role::Executor).unwrap();
+    assert!(prompt.contains("earlier messages omitted"));
+    assert!(prompt.contains("note 5"));
+    assert!(!prompt.contains("note 0 "));
+    // `0` disables the budget: the whole thread replays again.
+    write_agent_config(
+        dir.path(),
+        "orchestration:\n  thread_context_budget_chars: 0\n",
+    );
+    let prompt = build_agent_prompt(dir.path(), &task, "ses-new", false, Role::Executor).unwrap();
+    assert!(!prompt.contains("earlier messages omitted"));
+    assert!(prompt.contains("note 0 "));
 }
 
 #[test]

@@ -812,6 +812,10 @@ enum SubCommand {
         id: String,
         #[arg(long)]
         json: bool,
+        /// Also drop the finished subagent's worktree and branch — one call
+        /// instead of a follow-up `sub discard` when you only need to read.
+        #[arg(long)]
+        discard: bool,
     },
     /// Merge a finished subagent's branch into the parent's worktree.
     Merge { id: String },
@@ -1090,9 +1094,13 @@ fn run_sub(ops: &Operations, command: SubCommand) -> Result<ExitCode> {
             );
         }
         SubCommand::Wait { ids, session, json } => return sub_wait(ops, ids, session, json),
-        SubCommand::Output { id, json } => {
+        SubCommand::Output { id, json, discard } => {
             require_sub_caller(ops, &id, false)?;
             print_output(ops, &id, json)?;
+            if discard {
+                ops.sub_discard(&id)?;
+                println!("Discarded {id}");
+            }
         }
         SubCommand::Merge { id } => {
             require_sub_caller(ops, &id, false)?;

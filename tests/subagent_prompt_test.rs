@@ -425,7 +425,7 @@ fn parent_prompt_teaches_sub_wait_not_waiting_eta() {
         "sub wait",
         "sub output",
         "sub merge",
-        "sub discard",
+        "--discard",
         "sub send",
     ] {
         assert!(block.contains(needle), "{needle} missing in:\n{block}");
@@ -554,9 +554,8 @@ fn primary_orchestrator_resume_reuses_finished_investigation() {
         "If independent review is still needed",
         "\"$KANBAN_CMD\" sub wait --session ses-next",
         "On exit 3, end your reply immediately",
-        "\"$KANBAN_CMD\" sub output <id>",
+        "\"$KANBAN_CMD\" sub output <id> --discard",
         "\"$KANBAN_CMD\" sub merge <id>",
-        "\"$KANBAN_CMD\" sub discard <id>",
         "\"$KANBAN_CMD\" sub spawn --parent TASK-001 <title> --description <instructions> --readonly --from-parent",
     ] {
         assert!(
