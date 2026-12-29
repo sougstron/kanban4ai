@@ -23,6 +23,7 @@ pub mod operations;
 pub mod project;
 pub mod provenance;
 pub mod reply;
+pub mod retention;
 pub mod runner_failure;
 pub mod runner_log;
 pub mod scheduler;

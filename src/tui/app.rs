@@ -419,6 +419,11 @@ pub struct DetailState {
     pub max_scroll: u16,
     /// On the next thread paint, pin the first row of the last visible message.
     pub pin_last_message: bool,
+    /// Bumped whenever `messages` is replaced; the thread renderer keys its
+    /// line cache on this (see [`super::detail::ThreadRenderCache`]).
+    pub thread_rev: u64,
+    /// The last rendered thread, reused while the cache key holds.
+    pub thread_cache: Option<super::detail::ThreadRenderCache>,
     pub review_edits: TextArea<'static>,
     pub focus: DetailFocus,
     pub answer_input: TextArea<'static>,
@@ -624,6 +629,8 @@ pub struct App {
     tick_global_pending: bool,
     board_generation: u64,
     detail_diff_generation: u64,
+    /// Monotonic version for [`DetailState::thread_rev`] thread-cache keys.
+    detail_thread_rev: u64,
     file_viewed_pending: usize,
     /// Provider subscription limits drawn above the status bar. Pulled from the
     /// background-refreshed cache by the event loop, so rendering never reaches
@@ -932,7 +939,10 @@ pub struct DragState {
 #[derive(Debug, Clone, Default)]
 struct RenderedScreen {
     area: Rect,
-    cells: Vec<String>,
+    /// The whole frame's buffer, kept as-is: one clone per frame replaces the
+    /// per-cell `String`s the capture used to allocate (~15k on a 250×60
+    /// screen), and cells keep ratatui's compact strings.
+    buffer: Buffer,
     text_regions: Vec<TextRegion>,
 }
 
@@ -988,19 +998,7 @@ impl RenderedScreen {
     fn capture(&mut self, buffer: &Buffer, text_regions: Vec<TextRegion>) {
         self.area = buffer.area;
         self.text_regions = text_regions;
-        self.cells.clear();
-        self.cells
-            .reserve(usize::from(self.area.width).saturating_mul(usize::from(self.area.height)));
-        for y in self.area.y..self.area.y.saturating_add(self.area.height) {
-            for x in self.area.x..self.area.x.saturating_add(self.area.width) {
-                self.cells.push(
-                    buffer
-                        .cell((x, y))
-                        .map(|cell| cell.symbol().to_string())
-                        .unwrap_or_default(),
-                );
-            }
-        }
+        self.buffer = buffer.clone();
     }
 
     fn contains(&self, x: u16, y: u16) -> bool {
@@ -1141,10 +1139,9 @@ impl RenderedScreen {
         }
         let row = usize::from(y.saturating_sub(self.area.y));
         let column = usize::from(x.saturating_sub(self.area.x));
-        let index = row
-            .checked_mul(usize::from(self.area.width))?
-            .checked_add(column)?;
-        self.cells.get(index).map(String::as_str)
+        self.buffer
+            .cell((self.area.x + column as u16, self.area.y + row as u16))
+            .map(|cell| cell.symbol())
     }
 }
 
@@ -1229,6 +1226,7 @@ impl App {
             tick_global_pending: false,
             board_generation: 0,
             detail_diff_generation: 0,
+            detail_thread_rev: 0,
             file_viewed_pending: 0,
             limits: None,
             archived_tasks,
@@ -1365,6 +1363,7 @@ impl App {
             tick_global_pending: false,
             board_generation: 0,
             detail_diff_generation: 0,
+            detail_thread_rev: 0,
             file_viewed_pending: 0,
             limits: None,
             archived_tasks: Vec::new(),
@@ -4097,7 +4096,8 @@ impl App {
         self.should_quit = true;
     }
 
-    pub fn reload_if_changed(&mut self) -> Result<()> {
+    /// Returns whether a reload actually replaced anything the screen shows.
+    pub fn reload_if_changed(&mut self) -> Result<bool> {
         let mut timer = super::diag::PhaseTimer::new("board refresh");
         if !self.has_board {
             return self.refresh_projects_if_changed();
@@ -4119,12 +4119,12 @@ impl App {
             self.token_costs = global.token_costs();
         }
         if self.request_tick_refresh(global_changed) {
-            return Ok(());
+            return Ok(false);
         }
         let stamps = self.ops.storage.board_stamps();
         timer.mark("stamps_config");
         if stamps == self.board.stamps && !global_changed {
-            return Ok(());
+            return Ok(false);
         }
         let tasks_changed = global_changed || stamps.tasks != self.board.stamps.tasks;
         let sessions_changed = stamps.sessions != self.board.stamps.sessions;
@@ -4152,7 +4152,7 @@ impl App {
         tasks_changed: bool,
         sessions_changed: bool,
         session_before: Option<SessionState>,
-    ) -> Result<()> {
+    ) -> Result<bool> {
         let mut timer = super::diag::PhaseTimer::new("apply board");
         if self.screen == Screen::Sessions && (tasks_changed || sessions_changed) {
             self.refresh_active_sessions()?;
@@ -4214,25 +4214,31 @@ impl App {
         timer.mark("sessions_detail");
         self.clamp_focus();
         self.status = "Board updated from disk".to_string();
-        Ok(())
+        Ok(true)
     }
 
-    pub fn tick(&mut self) -> Result<()> {
+    /// Advance timers, reloads and background work. Returns whether anything
+    /// visible may have changed — the event loop draws a frame only then,
+    /// so an idle board no longer renders once per tick.
+    pub fn tick(&mut self) -> Result<bool> {
         let mut timer = super::diag::PhaseTimer::new("tick");
         super::diag::busy("tick: board reload");
-        self.poll_launches();
+        let mut changed = self.poll_launches();
         timer.mark("poll_launches");
-        self.reload_if_changed()?;
+        changed |= self.reload_if_changed()?;
         if self.launch_wake.is_none()
             && let Some((generation, task)) = self.diff_task()
         {
             // Embedded callers and tests run without an event loop.
             let diff = self.diff_cache.get(&self.ops, &task);
             self.apply_detail_diff(generation, diff);
+            changed = true;
         }
         timer.mark("reload_if_changed");
         super::diag::busy("tick: sync board");
         if let Some(store) = &self.store {
+            // The sync panel refreshes with board reloads and finished sync
+            // workers, so a poll that only re-probes peers needs no frame.
             self.sync_board.poll(
                 store.root(),
                 self.ops.data_root(),
@@ -4240,40 +4246,41 @@ impl App {
             );
         }
         timer.mark("sync_board");
-        self.refresh_modal_after_catalog_warm();
+        changed |= self.refresh_modal_after_catalog_warm();
         timer.mark("catalog");
         let now = Instant::now();
-        self.expire_ctrl_c_prompt_at(now);
-        self.expire_copy_notice_at(now);
-        self.settle_limits_refresh();
-        self.expire_limits_status_at(now);
-        self.expire_transient_status_at(now);
-        self.expire_session_states_at(timefmt::now());
-        self.follow_hyprland_theme();
+        changed |= self.expire_ctrl_c_prompt_at(now);
+        changed |= self.expire_copy_notice_at(now);
+        changed |= self.settle_limits_refresh();
+        changed |= self.expire_limits_status_at(now);
+        changed |= self.expire_transient_status_at(now);
+        changed |= self.expire_session_states_at(timefmt::now());
+        changed |= self.follow_hyprland_theme();
         if let Some(mut modal) = self.modal.take() {
             self.service_sync_tab(&mut modal);
             self.modal = Some(modal);
+            changed = true;
         }
         super::diag::busy("tick: queue pump");
         if self.store.is_some() {
-            self.pump_store_throttled();
+            changed |= self.pump_store_throttled();
         } else {
-            self.resume_expired_waits_throttled();
-            self.dispatch_queue_throttled();
+            changed |= self.resume_expired_waits_throttled();
+            changed |= self.dispatch_queue_throttled();
         }
         timer.mark("pump");
         // Log writes bypass the fs watcher (it only covers board dirs), so
         // the pager tail refreshes on the tick.
         if self.screen == Screen::LogView {
-            self.refresh_log_view();
+            changed |= self.refresh_log_view();
         }
         timer.mark("log_view");
         super::diag::busy("tick: session progress");
         if self.tick_worker.is_none() {
-            self.refresh_session_progress();
+            changed |= self.refresh_session_progress();
         }
         timer.mark("session_progress");
-        Ok(())
+        Ok(changed)
     }
 
     /// Surface a newly available update as a one-time status-line banner. The
@@ -4285,32 +4292,40 @@ impl App {
     /// Called from the event loop, not from [`App::tick`], for the same
     /// reason the limits pull lives there: nothing outside a real terminal
     /// session should ever touch the process-wide update state.
-    pub(crate) fn poll_update_banner(&mut self) {
+    /// Returns whether the banner appeared — the event loop draws only then.
+    pub(crate) fn poll_update_banner(&mut self) -> bool {
         if self.is_transient_status() {
-            return;
+            return false;
         }
         let Some(status) = update::cached() else {
-            return;
+            return false;
         };
         if !update::banner_due(&status) {
-            return;
+            return false;
         }
         let version = status.latest_version.clone();
         self.status = format!("↑ kanban4ai {version} available - open Settings to update");
         update::dismiss(&version);
+        true
     }
 
     /// Refresh live agent telemetry for tasks with a running agent. Transcripts
     /// live under `.kanban/logs/` (unwatched, like the pager), so this reads on
     /// the tick. Only Live/Waiting tasks are read — a handful at most — and the
     /// map is rebuilt each pass so a finished agent's line disappears with it.
-    fn refresh_session_progress(&mut self) {
-        (self.session_progress, self.task_tokens) = self
+    /// Returns whether progress rows or token counts changed.
+    fn refresh_session_progress(&mut self) -> bool {
+        let (progress, tokens) = self
             .progress_cache
             .refresh(self.ops.data_root(), &tick_worker::live_tasks(&self.board));
+        let changed = progress != self.session_progress || tokens != self.task_tokens;
+        self.session_progress = progress;
+        self.task_tokens = tokens;
+        changed
     }
 
-    fn refresh_modal_after_catalog_warm(&mut self) {
+    /// Returns whether refreshed backend options landed in an open dialog.
+    fn refresh_modal_after_catalog_warm(&mut self) -> bool {
         if !self.modal.as_ref().is_some_and(|modal| {
             matches!(
                 modal.modal,
@@ -4320,10 +4335,10 @@ impl App {
                     | Modal::GlobalSettings
             )
         }) {
-            return;
+            return false;
         }
         let Ok(config) = self.ops.config.load() else {
-            return;
+            return false;
         };
         let mut newly_ready = false;
         for (backend, command) in catalog_backend_commands(&config) {
@@ -4336,7 +4351,7 @@ impl App {
             }
         }
         if !newly_ready {
-            return;
+            return false;
         }
         let should_refresh = self.modal.as_ref().is_some_and(|modal| {
             matches!(
@@ -4351,42 +4366,51 @@ impl App {
             let config = self.modal_config(&modal).unwrap_or(config);
             self.refresh_backend_options_with_config(&mut modal, &config);
             self.modal = Some(modal);
+            return true;
         }
+        false
     }
 
-    pub(crate) fn expire_ctrl_c_prompt_at(&mut self, now: Instant) {
+    /// Returns whether the expired notice actually cleared.
+    pub(crate) fn expire_ctrl_c_prompt_at(&mut self, now: Instant) -> bool {
         let Some(deadline) = self.ctrl_c_exit_deadline else {
-            return;
+            return false;
         };
         if now <= deadline {
-            return;
+            return false;
         }
         self.ctrl_c_exit_deadline = None;
         if self.status == CTRL_C_EXIT_PROMPT {
             self.status.clear();
+            return true;
         }
+        false
     }
 
-    pub(crate) fn expire_copy_notice_at(&mut self, now: Instant) {
+    /// Returns whether the expired notice actually cleared.
+    pub(crate) fn expire_copy_notice_at(&mut self, now: Instant) -> bool {
         let Some(deadline) = self.copy_notice_deadline else {
-            return;
+            return false;
         };
         if now <= deadline {
-            return;
+            return false;
         }
         self.copy_notice_deadline = None;
         let previous = self.status_before_copy.take().unwrap_or_default();
         if self.status == COPY_NOTICE {
             self.status = previous;
+            return true;
         }
+        false
     }
 
-    pub(crate) fn settle_limits_refresh(&mut self) {
+    /// Returns whether the finished refresh wrote a status line.
+    pub(crate) fn settle_limits_refresh(&mut self) -> bool {
         let Some(provider) = self.limits_refresh_provider else {
-            return;
+            return false;
         };
         if crate::core::limits::provider_refresh_in_flight() {
-            return;
+            return false;
         }
         self.limits_refresh_provider = None;
         if is_limits_progress_status(&self.status) {
@@ -4404,15 +4428,18 @@ impl App {
             self.status = limits_refresh_outcome(provider, entry, chrono::Utc::now().timestamp());
             self.limits_notice = Some(self.status.clone());
             self.limits_status_deadline = Some(Instant::now() + LIMITS_STATUS_WINDOW);
+            return true;
         }
+        false
     }
 
-    pub(crate) fn expire_limits_status_at(&mut self, now: Instant) {
+    /// Returns whether the expired notice actually cleared.
+    pub(crate) fn expire_limits_status_at(&mut self, now: Instant) -> bool {
         let Some(deadline) = self.limits_status_deadline else {
-            return;
+            return false;
         };
         if now <= deadline {
-            return;
+            return false;
         }
         self.limits_status_deadline = None;
         let previous = self
@@ -4421,27 +4448,31 @@ impl App {
             .unwrap_or_else(|| DEFAULT_STATUS.to_string());
         if self.limits_notice.take().as_deref() == Some(self.status.as_str()) {
             self.status = previous;
+            return true;
         }
+        false
     }
 
-    pub(crate) fn expire_transient_status_at(&mut self, now: Instant) {
+    /// Returns whether the status fell back to its idle text.
+    pub(crate) fn expire_transient_status_at(&mut self, now: Instant) -> bool {
         if !self.is_transient_status() {
             self.transient_status = None;
-            return;
+            return false;
         }
         match self.transient_status.as_ref() {
             Some((text, deadline)) if text == &self.status => {
                 if now <= *deadline {
-                    return;
+                    return false;
                 }
             }
             _ => {
                 self.transient_status = Some((self.status.clone(), now + STATUS_NOTICE_WINDOW));
-                return;
+                return false;
             }
         }
         self.transient_status = None;
         self.status = self.idle_status().to_string();
+        true
     }
 
     fn idle_status(&self) -> &'static str {
@@ -4482,7 +4513,8 @@ impl App {
         }
     }
 
-    pub(crate) fn expire_session_states_at(&mut self, now: chrono::NaiveDateTime) {
+    /// Returns whether any session state was expired.
+    pub(crate) fn expire_session_states_at(&mut self, now: chrono::NaiveDateTime) -> bool {
         let expired = self
             .board
             .session_deadlines
@@ -4490,6 +4522,7 @@ impl App {
             .filter(|(_, deadline)| now > **deadline)
             .map(|(task_id, _)| task_id.clone())
             .collect::<Vec<_>>();
+        let changed = !expired.is_empty();
         for task_id in expired {
             if matches!(
                 self.board.session_states.get(&task_id),
@@ -4504,26 +4537,29 @@ impl App {
             }
             self.board.session_deadlines.remove(&task_id);
         }
+        changed
     }
 
     /// Advance orchestration for every registered board while any TUI screen
     /// is open. This uses the daemon's store-wide, lock-safe tick so the
     /// projects screen and an unrelated board keep retries and queues moving;
     /// the tick is shared, so a second TUI or a daemon does not repeat it.
-    fn pump_store_throttled(&mut self) {
+    /// Returns whether a pump was started (or ran inline); its results arrive
+    /// via launch reports, which mark the frame dirty themselves.
+    fn pump_store_throttled(&mut self) -> bool {
         const STORE_PUMP_INTERVAL: Duration = Duration::from_secs(5);
         if self
             .last_store_pump
             .is_some_and(|last| last.elapsed() < STORE_PUMP_INTERVAL)
         {
-            return;
+            return false;
         }
         if self.pump_in_flight() {
-            return;
+            return false;
         }
         self.last_store_pump = Some(Instant::now());
         let Some(store) = self.store.clone() else {
-            return;
+            return false;
         };
         let state = Arc::clone(&self.store_pump_state);
         self.spawn_launch(None, move |_| {
@@ -4549,6 +4585,7 @@ impl App {
                 },
             }
         });
+        true
     }
 
     /// End agents' declared waits whose deadline expired: the task parks in
@@ -4556,16 +4593,17 @@ impl App {
     /// the scan reads every session file, so it runs at most once per
     /// interval, not on every tick. Errors land in the status line instead
     /// of killing the TUI.
-    fn resume_expired_waits_throttled(&mut self) {
+    /// Returns whether a resume scan was started (or ran inline).
+    fn resume_expired_waits_throttled(&mut self) -> bool {
         const WAIT_RESUME_INTERVAL: Duration = Duration::from_secs(10);
         if self
             .last_wait_resume
             .is_some_and(|last| last.elapsed() < WAIT_RESUME_INTERVAL)
         {
-            return;
+            return false;
         }
         if self.pump_in_flight() {
-            return;
+            return false;
         }
         self.last_wait_resume = Some(Instant::now());
         // A direct relaunch (queue off) prepares a worktree and spawns tmux.
@@ -4592,6 +4630,7 @@ impl App {
                 ..LaunchReport::default()
             },
         });
+        true
     }
 
     /// Start queued tasks while slots are free. Throttled like wait-resume:
@@ -4599,19 +4638,20 @@ impl App {
     /// interval, not on every tick. Errors land in the status line instead of
     /// killing the TUI. Headless pumps live on `kanban check-sessions` and
     /// `reconcile_agent_exit`; this is only the interactive one.
-    fn dispatch_queue_throttled(&mut self) {
+    /// Returns whether a dispatch pass was started (or ran inline).
+    fn dispatch_queue_throttled(&mut self) -> bool {
         const QUEUE_DISPATCH_INTERVAL: Duration = Duration::from_secs(5);
         if !self.has_board {
-            return;
+            return false;
         }
         if self
             .last_queue_dispatch
             .is_some_and(|last| last.elapsed() < QUEUE_DISPATCH_INTERVAL)
         {
-            return;
+            return false;
         }
         if self.pump_in_flight() {
-            return;
+            return false;
         }
         self.last_queue_dispatch = Some(Instant::now());
         self.spawn_launch(None, |ops| {
@@ -4624,6 +4664,7 @@ impl App {
                 ..LaunchReport::default()
             }
         });
+        true
     }
 
     /// Let launches run on worker threads; `wake` tells the event loop a
@@ -4675,22 +4716,27 @@ impl App {
 
     /// Reap finished workers, then apply every report they sent. Reaping
     /// first is what makes this complete: a joined worker has already sent.
-    pub fn poll_launches(&mut self) {
-        self.poll_detail_analytics();
+    /// Reaps finished workers and applies their reports. Returns whether any
+    /// of that touched the screen.
+    pub fn poll_launches(&mut self) -> bool {
+        let mut changed = self.poll_detail_analytics();
         let (done, running): (Vec<_>, Vec<_>) = std::mem::take(&mut self.launches)
             .into_iter()
             .partition(|job| job.handle.is_finished());
         self.launches = running;
         for job in done {
+            changed = true;
             if job.handle.join().is_err() {
                 let target = job.task_id.as_deref().unwrap_or("queue pump");
                 self.status = format!("Launch worker for {target} crashed");
             }
         }
         while let Ok(report) = self.launch_rx.try_recv() {
+            changed = true;
             self.apply_launch_report(report);
         }
-        self.poll_project_scan();
+        changed |= self.poll_project_scan();
+        changed
     }
 
     fn apply_launch_report(&mut self, report: LaunchReport) {
@@ -5520,6 +5566,11 @@ impl App {
             // a preserved scroll position survives until the next frame.
             max_scroll: u16::MAX,
             pin_last_message: preserved_scroll.map(|(_, pin)| pin).unwrap_or(true),
+            thread_rev: {
+                self.detail_thread_rev = self.detail_thread_rev.wrapping_add(1);
+                self.detail_thread_rev
+            },
+            thread_cache: None,
             review_edits,
             focus: DetailFocus::Thread,
             answer_input: {
@@ -6347,20 +6398,22 @@ impl App {
         Ok(())
     }
 
-    fn refresh_projects(&mut self) -> Result<()> {
+    fn refresh_projects(&mut self) -> Result<bool> {
         // An action may have changed files while a worker was reading. Do not
         // let that older result overwrite the rename/delete/path change.
         self.project_generation = self.project_generation.wrapping_add(1);
         self.refresh_projects_if_changed()
     }
 
-    fn refresh_projects_if_changed(&mut self) -> Result<()> {
-        self.poll_project_scan();
+    /// Returns whether rows were applied in place; a spawned scan reports via
+    /// `LaunchDone` instead, so that path needs no frame here.
+    fn refresh_projects_if_changed(&mut self) -> Result<bool> {
+        let mut applied = self.poll_project_scan();
         let Some(store) = self.store.clone() else {
-            return Ok(());
+            return Ok(applied);
         };
         let Some(mut cache) = self.project_cache.take() else {
-            return Ok(()); // Exactly one scan may be in flight.
+            return Ok(applied); // Exactly one scan may be in flight.
         };
         let generation = self.project_generation;
         if let Some(wake) = self.launch_wake.clone() {
@@ -6379,8 +6432,9 @@ impl App {
             let rows = cache.load(&store);
             self.project_cache = Some(cache);
             self.apply_project_rows(rows?);
+            applied = true;
         }
-        Ok(())
+        Ok(applied)
     }
 
     /// Analytics for the detail of `task`: cached while its event log is
@@ -6440,17 +6494,18 @@ impl App {
         shown
     }
 
-    fn poll_detail_analytics(&mut self) {
+    /// Applies a finished analytics worker. Returns whether numbers changed.
+    fn poll_detail_analytics(&mut self) -> bool {
         if !self
             .detail_analytics
             .as_ref()
             .is_some_and(|job| job.handle.is_finished())
         {
-            return;
+            return false;
         }
         let job = self.detail_analytics.take().expect("finished analytics");
         let Ok((analytics, last_session)) = job.handle.join() else {
-            return;
+            return false;
         };
         if let Some(detail) = self.detail.as_mut()
             && detail.task_id == job.key.task_id
@@ -6459,22 +6514,28 @@ impl App {
             detail.last_session = last_session.clone();
         }
         self.analytics_cache = Some((job.key, analytics, last_session));
+        true
     }
 
-    fn poll_project_scan(&mut self) {
+    /// Applies a finished projects scan. Returns whether rows were applied.
+    fn poll_project_scan(&mut self) -> bool {
         if !self
             .project_scan
             .as_ref()
             .is_some_and(|scan| scan.is_finished())
         {
-            return;
+            return false;
         }
+        let mut changed = false;
         match self.project_scan.take().expect("finished scan").join() {
             Ok(report) => {
                 self.project_cache = Some(report.cache);
                 if report.generation == self.project_generation {
                     match report.rows {
-                        Ok(rows) => self.apply_project_rows(rows),
+                        Ok(rows) => {
+                            self.apply_project_rows(rows);
+                            changed = true;
+                        }
                         Err(err) => self.status = format!("Projects refresh failed: {err}"),
                     }
                 }
@@ -6482,8 +6543,10 @@ impl App {
             Err(_) => {
                 self.project_cache = Some(projects::ProjectCache::default());
                 self.status = "Projects scan worker crashed".to_string();
+                changed = true;
             }
         }
+        changed
     }
 
     fn apply_project_rows(&mut self, rows: Vec<ProjectRow>) {
@@ -7310,7 +7373,10 @@ impl App {
         self.status = format!("Log of {session_id}");
     }
 
-    fn refresh_log_view(&mut self) {
+    /// Refreshes the pager tail (log writes bypass the fs watcher). Returns
+    /// whether the shown lines or its caption changed.
+    fn refresh_log_view(&mut self) -> bool {
+        let mut changed = false;
         if let Some(log) = self.log_view.as_mut() {
             if let Some(remote) = log.remote.as_mut() {
                 if let Some(pending) = remote.pending.as_ref() {
@@ -7326,10 +7392,12 @@ impl App {
                                 age.saturating_sub(snapshot.at_ms) / 1000
                             );
                             remote.pending = None;
+                            changed = true;
                         }
                         Ok(Err(error)) => {
                             self.status = error.to_string();
                             remote.pending = None;
+                            changed = true;
                         }
                         Err(std::sync::mpsc::TryRecvError::Disconnected) => remote.pending = None,
                         Err(std::sync::mpsc::TryRecvError::Empty) => {}
@@ -7353,9 +7421,14 @@ impl App {
                     });
                 }
             } else {
-                log.lines = load_log_tail(self.ops.data_root(), &log.session_id);
+                let fresh = load_log_tail(self.ops.data_root(), &log.session_id);
+                if fresh != log.lines {
+                    log.lines = fresh;
+                    changed = true;
+                }
             }
         }
+        changed
     }
 
     /// Open the read-only text pager over the task's most recent assembled
@@ -9219,12 +9292,15 @@ impl App {
     }
 
     /// Pick up a Hyprland theme switch while the board is open.
-    fn follow_hyprland_theme(&mut self) {
+    /// Returns whether the theme was re-applied.
+    fn follow_hyprland_theme(&mut self) -> bool {
         if self.settings.follow_hyprland_theme
             && super::theme::hyprland_stamp() != self.hyprland_stamp
         {
             self.apply_theme();
+            return true;
         }
+        false
     }
 
     fn cycle_theme(&mut self) -> Result<()> {

@@ -11,6 +11,7 @@ use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap};
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::SystemTime;
 
 use crate::core::error::{KanbanError, Result};
@@ -2559,22 +2560,24 @@ pub struct Config {
     /// board outside the store (used in place), which inherits the
     /// built-in defaults.
     global_file: Option<PathBuf>,
-    cache: RefCell<Option<LoadedConfig>>,
+    cache: RefCell<Option<Arc<LoadedConfig>>>,
     /// Non-fatal problems found while validating the loaded config — a setting
     /// that is merely ineffective rather than wrong (see [`Self::warnings`]).
     /// Filled by the load that populated `cache`, so a cache hit keeps them.
     warnings: RefCell<Vec<String>>,
 }
 
-/// One load of both files. `global_stamp` is the global file's mtime at load
-/// time; a later change invalidates the entry, so a long-lived process picks
-/// up global edits on its next read.
-#[derive(Clone)]
+/// One load of both files. `global_stamp`/`file_stamp` are the two files'
+/// mtimes at load time; a later change of either invalidates the entry, so a
+/// long-lived process picks up global **and** project edits on its next read.
+/// `raw`/`effective` are shared behind an `Arc`, so a cache hit hands out a
+/// config without cloning two whole board configs.
 struct LoadedConfig {
-    raw: BoardConfig,
-    effective: BoardConfig,
+    raw: Arc<BoardConfig>,
+    effective: Arc<BoardConfig>,
     inherit: InheritFlags,
     global_stamp: Option<SystemTime>,
+    file_stamp: Option<SystemTime>,
 }
 
 impl Config {
@@ -2610,6 +2613,16 @@ impl Config {
         self.global_file
             .as_ref()
             .and_then(|path| fs::metadata(path).ok())
+            .and_then(|metadata| metadata.modified().ok())
+    }
+
+    /// The project file's mtime, `None` while it is absent (the project runs
+    /// on defaults until `init` creates it). Half of the cache key: without
+    /// it, a `.kanban/config.yaml` written by another process would stay
+    /// invisible until restart.
+    fn file_stamp(&self) -> Option<SystemTime> {
+        fs::metadata(&self.config_file)
+            .ok()
             .and_then(|metadata| metadata.modified().ok())
     }
 
@@ -2658,13 +2671,13 @@ impl Config {
     /// this; anything that writes the project file back must start from
     /// [`Self::load_raw`] instead, or global values would be baked in.
     pub fn load(&self) -> Result<BoardConfig> {
-        Ok(self.loaded()?.effective)
+        Ok(self.loaded()?.effective.as_ref().clone())
     }
 
     /// The project file alone (defaults merged, nothing inherited) — the
     /// base for every read-modify-write of `.kanban/config.yaml`.
     pub fn load_raw(&self) -> Result<BoardConfig> {
-        Ok(self.loaded()?.raw)
+        Ok(self.loaded()?.raw.as_ref().clone())
     }
 
     /// Which groups currently follow the global config.
@@ -2672,12 +2685,14 @@ impl Config {
         Ok(self.loaded()?.inherit)
     }
 
-    fn loaded(&self) -> Result<LoadedConfig> {
+    fn loaded(&self) -> Result<Arc<LoadedConfig>> {
         let stamp = self.global_stamp();
+        let file_stamp = self.file_stamp();
         if let Some(cached) = self.cache.borrow().as_ref()
             && cached.global_stamp == stamp
+            && cached.file_stamp == file_stamp
         {
-            return Ok(cached.clone());
+            return Ok(Arc::clone(cached));
         }
         if !self.exists() {
             self.init()?;
@@ -2703,14 +2718,15 @@ impl Config {
         } else {
             config.clone()
         };
-        let loaded = LoadedConfig {
-            raw: config,
-            effective,
+        let loaded = Arc::new(LoadedConfig {
+            raw: Arc::new(config),
+            effective: Arc::new(effective),
             inherit,
             global_stamp: stamp,
-        };
+            file_stamp,
+        });
         *self.warnings.borrow_mut() = warnings;
-        *self.cache.borrow_mut() = Some(loaded.clone());
+        *self.cache.borrow_mut() = Some(Arc::clone(&loaded));
         Ok(loaded)
     }
 

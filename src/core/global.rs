@@ -166,6 +166,11 @@ pub struct GlobalConfig {
     pub backup: Mapping,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub archive_retention_days: Option<u32>,
+    /// Whole days after which a closed task's transcripts (`.kanban/logs`)
+    /// and its landed worktree's `target/` are pruned. `0` disables pruning.
+    /// Machine-local: transcripts never sync, like `backup` and `trash`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub logs_retention_days: Option<u32>,
     /// Whole days after `updated_at` at which an active project decision is stale.
     /// Missing is [`DEFAULT_DECISION_STALE_DAYS`]. `0` disables the warning.
     /// Replicated like [`Self::archive_retention_days`]: not a local-config section.
@@ -516,6 +521,11 @@ impl GlobalConfig {
 impl GlobalConfig {
     pub fn archive_retention_days(&self) -> u32 {
         self.archive_retention_days.unwrap_or(30)
+    }
+
+    /// `logs_retention_days`. Missing is 30 whole days; `0` disables it.
+    pub fn logs_retention_days(&self) -> u32 {
+        self.logs_retention_days.unwrap_or(30)
     }
 
     /// `decision_stale_days`. Missing is [`DEFAULT_DECISION_STALE_DAYS`].

@@ -189,7 +189,6 @@ pub fn tick(
     // state directory or take locks on a fixture.
     crate::core::backup::poke_auto(store.root());
     crate::core::trash::prune_if_due(store);
-
     if only.is_none() {
         match prune_archive_if_due(store) {
             Ok(Some(mut log)) => lines.append(&mut log),
@@ -197,6 +196,9 @@ pub fn tick(
             _ => {}
         }
     }
+    // Transcripts and landed worktree build caches: once a day per project.
+    let days = store.load_global_config()?.logs_retention_days();
+    lines.extend(crate::core::retention::prune_all_if_due(&projects, days));
     lines.append(&mut pump_all(projects, state));
     Ok(lines)
 }

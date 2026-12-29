@@ -744,6 +744,14 @@ server expires tasks and sync delivers deletions when clients reconnect.
 Restoring and rearchiving starts a fresh period. Older archived tasks use
 their last update as a conservative estimate of when they entered Archive.
 
+Log retention: `logs_retention_days` in the store config (top-level, default
+30 whole days, `0` = off) prunes a board's `.kanban/logs` transcripts and the
+`target/` directory of landed `.kanban/worktrees/<task>` once their task sits
+in Done/Archive (or their session record is gone) for that many days, and
+their file mtime has aged past the cutoff. Sessions marked Active are never
+touched. The daemon store pump and every TUI session check once a day per
+project; transcripts are machine-local, so the key does not sync.
+
 Global settings → Common → **Decision stale, days (0 = off)** controls
 `decision_stale_days` in the same store config. The default is 60 whole days.
 `0` disables the warning. An active decision is stale when `updated_at` is at

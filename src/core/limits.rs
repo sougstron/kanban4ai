@@ -117,9 +117,9 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU32, Ordering};
 use std::sync::mpsc::{self, Receiver};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, LazyLock, Mutex, OnceLock};
 use std::thread;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
@@ -2982,7 +2982,12 @@ fn prefer_newer_observation(
 }
 
 static CACHE: OnceLock<Mutex<Option<Arc<LimitsSnapshot>>>> = OnceLock::new();
-static DISK_LOADED: AtomicBool = AtomicBool::new(false);
+/// mtime of `limits.json` at the last disk load; a newer file (another
+/// process refreshed) invalidates the in-memory snapshot. Outer `None` =
+/// first load not done yet, inner `None` = checked and absent.
+static DISK_STAMP: LazyLock<Mutex<Option<Option<SystemTime>>>> = LazyLock::new(|| Mutex::new(None));
+/// Guards a disk reload so concurrent callers do not all re-read the file.
+static DISK_LOADING: AtomicBool = AtomicBool::new(false);
 static REFRESHING: AtomicBool = AtomicBool::new(false);
 
 fn cache() -> &'static Mutex<Option<Arc<LimitsSnapshot>>> {
@@ -3020,16 +3025,48 @@ pub fn set_cached_snapshot_for_tests(snapshot: LimitsSnapshot) {
     }
 }
 
+fn file_stamp() -> Option<SystemTime> {
+    cache_file()
+        .and_then(|path| fs::metadata(path).ok())
+        .and_then(|metadata| metadata.modified().ok())
+}
+
+/// The freshest snapshot: in-memory, or re-read from `limits.json` whenever
+/// the file is newer than the last load — so a refresh another process
+/// landed shows up here without each process fetching providers itself.
 pub fn cached() -> Option<Arc<LimitsSnapshot>> {
-    if let Some(snapshot) = cache().lock().ok().and_then(|value| value.clone()) {
-        return Some(snapshot);
+    let stamp = file_stamp();
+    let seen = DISK_STAMP.lock().ok().and_then(|seen| *seen);
+    let in_memory = cache().lock().ok().and_then(|value| value.clone());
+    if seen.is_none() && in_memory.is_none() {
+        // First call. Load the file once (absent file -> None) and remember it.
+        let snapshot = read_cache_file().map(Arc::new);
+        if let Some(snapshot) = snapshot.as_ref() {
+            store(Arc::clone(snapshot), false);
+        }
+        if let Ok(mut seen) = DISK_STAMP.lock() {
+            *seen = Some(stamp);
+        }
+        return snapshot;
     }
-    if DISK_LOADED.swap(true, Ordering::SeqCst) {
-        return None;
+    if seen == Some(stamp) {
+        // Disk state unchanged since the last load.
+        return in_memory;
     }
-    let snapshot = Arc::new(read_cache_file()?);
-    store(Arc::clone(&snapshot), false);
-    Some(snapshot)
+    // A later snapshot landed on disk (another process refreshed). Skip the
+    // reload while one is already in flight; the next call picks it up.
+    if DISK_LOADING.swap(true, Ordering::SeqCst) {
+        return in_memory;
+    }
+    let snapshot = read_cache_file().map(Arc::new);
+    if let Some(snapshot) = snapshot.as_ref() {
+        store(Arc::clone(snapshot), false);
+    }
+    if let Ok(mut seen) = DISK_STAMP.lock() {
+        *seen = Some(stamp);
+    }
+    DISK_LOADING.store(false, Ordering::SeqCst);
+    snapshot
 }
 
 fn read_cache_file() -> Option<LimitsSnapshot> {
