@@ -2947,7 +2947,10 @@ fn agent_context_records_its_session_origin() {
         Role::Executor,
     )
     .unwrap();
-    assert!(prompt.contains("origin=agent:ses-context"));
+    // Full replay keeps role/kind only; session-id metadata belongs to the
+    // native-resume delta (the thread still stores the origin, asserted above).
+    assert!(prompt.contains("implementation detail"));
+    assert!(!prompt.contains("origin=agent:ses-context"));
 
     ContextManager::new(dir.path())
         .append_context_with_session(

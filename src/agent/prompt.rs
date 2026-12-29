@@ -120,8 +120,7 @@ pub fn build_agent_prompt<'a>(
     }
     let task_id = &task.id;
     let board = Config::new(roots.data_root).load()?;
-    let backups_dir = roots.data_path("backups").join(&task.id);
-    let backups_dir = format!("{}/", backups_dir.display());
+    let orch = OrchestrationSettings::from_mapping(&board.orchestration);
     let form_file = roots
         .data_path("forms")
         .join(format!("{}.ask.yaml", task.id));
@@ -142,10 +141,9 @@ Session contract:\n\
 - KANBAN_SESSION is set to {session_id}.\n\
 - KANBAN_TASK_ID is set to {}.\n\
 - KANBAN_CMD is set to the current kanban4ai executable; use \"$KANBAN_CMD\" instead of bare kanban so callbacks target this binary.\n\
-- Before editing an existing file, copy it to {backups_dir} preserving the repo-relative path.\n\
 - Before changing files or git checkouts outside this project, run \"$KANBAN_CMD\" track {task_id} <path>... so the task's diff shows them.\n\
-- Record important progress with: \"$KANBAN_CMD\" context {} <text> --source agent\n\
-- Keep the session alive with: \"$KANBAN_CMD\" heartbeat --session {session_id}\n\
+- Record context sparingly: at most 1–3 entries per run, only decisions made, verification results (command + outcome), and handoff facts. Do not narrate work in progress; the transcript already has it. Use: \"$KANBAN_CMD\" context {} <text> --source agent\n\
+- Heartbeat is only needed when your reply ends while waiting on a declared external result (prefer \"$KANBAN_CMD\" waiting); the board heartbeats for you while your process runs: \"$KANBAN_CMD\" heartbeat --session {session_id}\n\
 - When implementation and verification are complete, run: \"$KANBAN_CMD\" done {} --session {session_id} --agent\n\
 {clarification_line}\
 - This session is non-interactive and terminates the moment you end your reply; background tasks, \
@@ -173,6 +171,12 @@ Ending a reply without one of those strands the task and forces an automatic res
         task.id,
         task.id
     );
+    if task.branch.is_none() {
+        let backups_dir = format!("{}/", roots.data_path("backups").join(&task.id).display());
+        prompt.push_str(&format!(
+            "- Before editing an existing file, copy it to {backups_dir} preserving the repo-relative path.\n"
+        ));
+    }
     prompt.push_str(&format!(
         "- Proactively record non-blocking ideas, risks, or better alternatives you notice \
 (don't block on them, keep working) with: \"$KANBAN_CMD\" suggest {} <idea>\n\
@@ -236,6 +240,7 @@ not touch the project folder's own checkout.\n"
             Role::Executor
         },
         task,
+        &board,
         &mut prompt,
     );
     prompt.push_str("\nUser task:\n");
@@ -245,9 +250,25 @@ not touch the project folder's own checkout.\n"
         prompt.push_str(&absolute_asset_links(roots, task.description.trim()));
     }
     append_promptmax_brief(roots, task, &mut prompt);
-    append_upstream_results(roots, task, &mut prompt)?;
-    append_spawn_helpers(roots, task, &mut prompt)?;
-    append_thread_context(roots, task, &mut prompt)?;
+    append_upstream_results(
+        roots,
+        task,
+        &mut prompt,
+        orch.orchestrator.upstream_budget_chars.max(0) as usize,
+    )?;
+    append_spawn_helpers(
+        roots,
+        task,
+        &mut prompt,
+        &board,
+        orch.orchestrator.upstream_budget_chars.max(0) as usize,
+    )?;
+    append_thread_context(
+        roots,
+        task,
+        &mut prompt,
+        orch.thread_context_budget_chars.max(0) as usize,
+    )?;
     Ok(prompt)
 }
 
@@ -259,8 +280,9 @@ not touch the project folder's own checkout.\n"
 /// subagent sees its task, `instructions/subagent.md`, and only the context
 /// its parent handed over with `sub spawn --context`.
 fn build_subagent_prompt(roots: Roots<'_>, task: &Task, session_id: &str) -> Result<String> {
+    let orch = Config::new(roots.data_root).get_orchestration()?;
     let mut prompt = subagent_contract(roots, task, session_id);
-    append_child_budget(roots, &mut prompt)?;
+    append_child_budget(&orch, &mut prompt);
     append_subagent_instructions(roots, &mut prompt);
     if let Some(context) = task.sub_context.as_deref() {
         prompt.push_str("\nContext from parent:\n");
@@ -275,7 +297,12 @@ fn build_subagent_prompt(roots: Roots<'_>, task: &Task, session_id: &str) -> Res
     }
     // Its own thread only: follow-ups the parent sent with `sub send` and
     // what earlier runs of this subagent recorded.
-    append_thread_context(roots, task, &mut prompt)?;
+    append_thread_context(
+        roots,
+        task,
+        &mut prompt,
+        orch.thread_context_budget_chars.max(0) as usize,
+    )?;
     Ok(prompt)
 }
 
@@ -356,16 +383,12 @@ fn append_project_decisions(prompt: &mut String, ask: DecisionAsk<'_>) {
     }
 }
 
-fn append_child_budget(roots: Roots<'_>, prompt: &mut String) -> Result<()> {
-    let budget = Config::new(roots.data_root)
-        .get_orchestration()?
-        .subagents
-        .fresh_token_budget;
+fn append_child_budget(orch: &OrchestrationSettings, prompt: &mut String) {
+    let budget = orch.subagents.fresh_token_budget;
     if budget > 0 {
         prompt.push_str(&format!("\nSoft target: {budget} fresh input tokens across runs. Report overruns; never skip required checks."));
     }
     prompt.push_str("\nSearch symbols first; read targeted ranges. For large commands save full logs outside the checkout; show errors, brief excerpts and path, not dumps.\n");
-    Ok(())
 }
 
 /// `.kanban/instructions/subagent.md`: instructions only subagents read.
@@ -417,7 +440,8 @@ Continue from the latest state; do not repeat completed work.",
         if task.permission() == Some("readonly") {
             prompt.push_str("\nReadonly remains mandatory: do not modify project files.");
         }
-        append_child_budget(roots, &mut prompt)?;
+        let orch = Config::new(roots.data_root).get_orchestration()?;
+        append_child_budget(&orch, &mut prompt);
         append_subagent_instructions(roots, &mut prompt);
         append_thread_delta(roots, task, previous_session_id, &mut prompt)?;
         return Ok(prompt);
@@ -448,8 +472,8 @@ Continue from the latest state; do not repeat completed work.",
     let mut prompt = format!(
         "Resume kanban4ai task {}. This is the same backend conversation, but the board session changed; all earlier session-id instructions are superseded.\n\
 KANBAN_SESSION={session_id}; KANBAN_TASK_ID={}; use \"$KANBAN_CMD\" for callbacks.\n\
-Heartbeat: \"$KANBAN_CMD\" heartbeat --session {session_id}\n\
-{finish}. Continue from the latest state; do not repeat work already completed.",
+{finish}. Continue from the latest state; do not repeat work already completed. \
+The board heartbeats while your process runs.",
         task.id, task.id
     );
     if task.permission() == Some("readonly") {
@@ -465,14 +489,11 @@ creating or editing tasks and finishing this task; usual role and column rules s
 record each dispute with \"$KANBAN_CMD\" suggest.",
         );
     }
-    if role == Role::Orchestrator {
-        let board = Config::new(roots.data_root).load()?;
-        if board.task_role(task) == AgentRole::Orchestrator {
-            append_planner_investigation(roots, task, session_id, &board, &mut prompt)?;
-        }
+    let board = Config::new(roots.data_root).load()?;
+    if role == Role::Orchestrator && board.task_role(task) == AgentRole::Orchestrator {
+        append_planner_investigation(roots, task, session_id, &board, &mut prompt)?;
     }
     let prompt_role = if role == Role::Executor {
-        let board = Config::new(roots.data_root).load()?;
         let primary_role = board.task_role(task);
         append_primary_agent_contract(roots, task, session_id, &board, &mut prompt)?;
         if primary_role == AgentRole::Orchestrator {
@@ -483,7 +504,7 @@ record each dispute with \"$KANBAN_CMD\" suggest.",
     } else {
         role
     };
-    append_role_instructions(roots, prompt_role, task, &mut prompt);
+    append_role_instructions(roots, prompt_role, task, &board, &mut prompt);
     if role == Role::Executor && prompt_role == Role::Executor {
         append_subagent_table(roots, task, &mut prompt)?;
     }
@@ -496,15 +517,12 @@ record each dispute with \"$KANBAN_CMD\" suggest.",
 /// [`append_thread_context`]. Finishing with `kanban done` completes the
 /// design phase only — the board stays In Progress and starts the executor.
 fn build_designer_prompt(roots: Roots<'_>, task: &Task, session_id: &str) -> Result<String> {
+    let board = Config::new(roots.data_root).load()?;
+    let orch = OrchestrationSettings::from_mapping(&board.orchestration);
     let form_file = roots
         .data_path("forms")
         .join(format!("{}.ask.yaml", task.id));
     let form_file = form_file.display().to_string();
-    let detached_log = roots
-        .data_path("detached")
-        .join("<task>-<stamp>.log")
-        .display()
-        .to_string();
     let clarification_line = clarification_line(task);
     let finish_clause = long_wait_finish_clause(task.silence);
 
@@ -521,7 +539,7 @@ Session contract:\n\
 - KANBAN_CMD is set to the current kanban4ai executable; use \"$KANBAN_CMD\" instead of bare kanban so callbacks target this binary.\n\
 - Record the plan with: \"$KANBAN_CMD\" context {} <text> --source agent\n\
   Put the whole plan in context so the executor that runs next can see it.\n\
-- Keep the session alive with: \"$KANBAN_CMD\" heartbeat --session {session_id}\n\
+- The board heartbeats while your process runs; heartbeat by hand is only needed when your reply ends while waiting on a declared external result: \"$KANBAN_CMD\" heartbeat --session {session_id}\n\
 - When the plan is recorded, finish with: \"$KANBAN_CMD\" done {} --session {session_id} --agent\n\
   That completes the design phase only. The task stays In Progress; the board\n\
   then starts the assigned implementation bot. Do not treat done as \"the work is finished\".\n\
@@ -533,21 +551,13 @@ monitors, and \"notifications\" die with it, so nothing you launch can re-invoke
 - Long-running foreground commands are safe: the board heartbeats for you while your process runs, \
 with no time limit. Prefer blocking in the foreground and collecting every result before you \
 continue; never end a reply while anything you launched is still running or unread.\n\
-- If a result will take too long to block on, never start it as a plain shell background job: \
-this session's whole process group dies with your reply. Instead run: \
-\"$KANBAN_CMD\" detach {} --session {session_id} --eta <expected-seconds> --note <what you wait for> -- <command> [args...]\n\
-  It survives this session, logs to {detached_log} plus a .status file, and declares the wait. \
-To wait on something you did not detach, use \
-\"$KANBAN_CMD\" waiting {} --session {session_id} --eta <expected-seconds> --note <what you wait for>\n\
-  For event-driven waits use a generous fallback ETA. Your detached script can wake you early: \"$KANBAN_CMD\" wake \"$KANBAN_TASK_ID\" --session \"$KANBAN_SESSION\" --reason \"<result or failure>\". \
-Details: \"$KANBAN_CMD\" detach --help, \"$KANBAN_CMD\" waiting --help.\n\
+- If a result will take too long to block on, see \"$KANBAN_CMD\" detach --help and \
+\"$KANBAN_CMD\" waiting --help instead of a plain shell background job (it would die with your reply).\n\
 - The final command of your reply must be {finish_clause}. \
 Ending a reply without one of those strands the design phase and forces an automatic resume.\n",
         task.id,
         task.title,
         roots.work_path.display(),
-        task.id,
-        task.id,
         task.id,
         task.id,
         task.id,
@@ -562,7 +572,7 @@ Ending a reply without one of those strands the design phase and forces an autom
     append_context_economy(&mut prompt);
     append_interactive_wait(&mut prompt, task, session_id);
     prompt.push_str(role_column_block(Role::Designer));
-    append_role_instructions(roots, Role::Designer, task, &mut prompt);
+    append_role_instructions(roots, Role::Designer, task, &board, &mut prompt);
     prompt.push_str("\nUser task:\n");
     if task.description.trim().is_empty() {
         prompt.push_str(&task.title);
@@ -570,9 +580,25 @@ Ending a reply without one of those strands the design phase and forces an autom
         prompt.push_str(&absolute_asset_links(roots, task.description.trim()));
     }
     append_promptmax_brief(roots, task, &mut prompt);
-    append_upstream_results(roots, task, &mut prompt)?;
-    append_spawn_helpers(roots, task, &mut prompt)?;
-    append_thread_context(roots, task, &mut prompt)?;
+    append_upstream_results(
+        roots,
+        task,
+        &mut prompt,
+        orch.orchestrator.upstream_budget_chars.max(0) as usize,
+    )?;
+    append_spawn_helpers(
+        roots,
+        task,
+        &mut prompt,
+        &board,
+        orch.orchestrator.upstream_budget_chars.max(0) as usize,
+    )?;
+    append_thread_context(
+        roots,
+        task,
+        &mut prompt,
+        orch.thread_context_budget_chars.max(0) as usize,
+    )?;
     Ok(prompt)
 }
 
@@ -604,18 +630,12 @@ Follow it; where it disagrees with the user task above, the user task wins:\n{te
 /// designer it never implements and finishes with `kanban done`, which hands
 /// the slot to the next phase. `style` picks how much it spells out.
 fn build_promptmaxer_prompt(roots: Roots<'_>, task: &Task, session_id: &str) -> Result<String> {
-    let config = Config::new(roots.data_root);
-    let orch = config.get_orchestration()?;
-    let board = config.load()?;
+    let board = Config::new(roots.data_root).load()?;
+    let orch = OrchestrationSettings::from_mapping(&board.orchestration);
     let brief = roots.promptmax_brief(&task.id).display().to_string();
     let form_file = roots
         .data_path("forms")
         .join(format!("{}.ask.yaml", task.id))
-        .display()
-        .to_string();
-    let detached_log = roots
-        .data_path("detached")
-        .join("<task>-<stamp>.log")
         .display()
         .to_string();
     let clarification_line = clarification_line(task);
@@ -639,7 +659,7 @@ Session contract:\n\
 - Write the brief, as Markdown, to: {brief}\n\
   Create the folder if it is missing. That file (and the ask form below) is the only thing you write.\n\
 - Then record a one-line summary with: \"$KANBAN_CMD\" context {id} <text> --source agent\n\
-- Keep the session alive with: \"$KANBAN_CMD\" heartbeat --session {session_id}\n\
+- The board heartbeats while your process runs; heartbeat by hand is only needed when your reply ends while waiting on a declared external result: \"$KANBAN_CMD\" heartbeat --session {session_id}\n\
 - When the brief is written, finish with: \"$KANBAN_CMD\" done {id} --session {session_id} --agent\n\
   That completes the promptmax phase only; done is refused while the brief file is empty. The \
 task stays In Progress and the board starts the next bot with your brief in its prompt.\n\
@@ -653,14 +673,8 @@ monitors, and \"notifications\" die with it, so nothing you launch can re-invoke
 - Long-running foreground commands are safe: the board heartbeats for you while your process runs, \
 with no time limit. Prefer blocking in the foreground and collecting every result before you \
 continue; never end a reply while anything you launched is still running or unread.\n\
-- If a result will take too long to block on, never start it as a plain shell background job: \
-this session's whole process group dies with your reply. Instead run: \
-\"$KANBAN_CMD\" detach {id} --session {session_id} --eta <expected-seconds> --note <what you wait for> -- <command> [args...]\n\
-  It survives this session, logs to {detached_log} plus a .status file, and declares the wait. \
-To wait on something you did not detach, use \
-\"$KANBAN_CMD\" waiting {id} --session {session_id} --eta <expected-seconds> --note <what you wait for>\n\
-  For event-driven waits use a generous fallback ETA. Your detached script can wake you early: \"$KANBAN_CMD\" wake \"$KANBAN_TASK_ID\" --session \"$KANBAN_SESSION\" --reason \"<result or failure>\". \
-Details: \"$KANBAN_CMD\" detach --help, \"$KANBAN_CMD\" waiting --help.\n\
+- If a result will take too long to block on, see \"$KANBAN_CMD\" detach --help and \
+\"$KANBAN_CMD\" waiting --help instead of a plain shell background job (it would die with your reply).\n\
 - The final command of your reply must be {finish_clause}. \
 Ending a reply without one of those strands the promptmax phase and forces an automatic resume.\n\
 - Proactively record non-blocking ideas, risks, or better alternatives you notice with: \
@@ -686,15 +700,25 @@ decisions. Never ask what you can look up yourself.\n",
         PromptmaxStyle::Mega => PROMPTMAX_STYLE_MEGA,
         PromptmaxStyle::Expanded => PROMPTMAX_STYLE_EXPANDED,
     });
-    append_role_instructions(roots, Role::Promptmaxer, task, &mut prompt);
+    append_role_instructions(roots, Role::Promptmaxer, task, &board, &mut prompt);
     prompt.push_str("\nUser task:\n");
     if task.description.trim().is_empty() {
         prompt.push_str(&task.title);
     } else {
         prompt.push_str(&absolute_asset_links(roots, task.description.trim()));
     }
-    append_upstream_results(roots, task, &mut prompt)?;
-    append_thread_context(roots, task, &mut prompt)?;
+    append_upstream_results(
+        roots,
+        task,
+        &mut prompt,
+        orch.orchestrator.upstream_budget_chars.max(0) as usize,
+    )?;
+    append_thread_context(
+        roots,
+        task,
+        &mut prompt,
+        orch.thread_context_budget_chars.max(0) as usize,
+    )?;
     Ok(prompt)
 }
 
@@ -863,7 +887,8 @@ fn build_orchestrator_prompt(roots: Roots<'_>, task: &Task, session_id: &str) ->
         .data_path("forms")
         .join(format!("{}.ask.yaml", task.id));
     let form_file = form_file.display().to_string();
-    let orch = Config::new(roots.data_root).get_orchestration()?;
+    let board = Config::new(roots.data_root).load()?;
+    let orch = OrchestrationSettings::from_mapping(&board.orchestration);
 
     let mut prompt = format!(
         "Task: {}: {}\n\n\
@@ -992,7 +1017,7 @@ inherit this task's own backend and model.\n\n",
 - KANBAN_TASK_ID is set to {}.\n\
 - KANBAN_CMD is set to the current kanban4ai executable; use \"$KANBAN_CMD\" instead of bare kanban so callbacks target this binary.\n\
 - Record your reasoning about the decomposition with: \"$KANBAN_CMD\" context {} <text> --source agent\n\
-- Keep the session alive with: \"$KANBAN_CMD\" heartbeat --session {session_id}\n\
+- The board heartbeats while your process runs; heartbeat by hand is only needed when your reply ends while waiting on a declared external result: \"$KANBAN_CMD\" heartbeat --session {session_id}\n\
 - When the plan is accepted, finish with: \"$KANBAN_CMD\" done {} --session {session_id} --agent\n\
   That completes the planning phase only. This task returns to To Do as the graph's join node:\n\
   it waits for every subtask and then runs again as an ordinary executor to integrate and verify.\n\
@@ -1014,18 +1039,25 @@ inherit this task's own backend and model.\n\n",
     }
     prompt.push_str(role_column_block(Role::Orchestrator));
     append_context_economy(&mut prompt);
-    append_role_instructions(roots, Role::Orchestrator, task, &mut prompt);
+    append_role_instructions(roots, Role::Orchestrator, task, &board, &mut prompt);
     prompt.push_str("\nUser task:\n");
     if task.description.trim().is_empty() {
         prompt.push_str(&task.title);
     } else {
         prompt.push_str(&absolute_asset_links(roots, task.description.trim()));
     }
-    append_thread_context(roots, task, &mut prompt)?;
+    append_thread_context(
+        roots,
+        task,
+        &mut prompt,
+        orch.thread_context_budget_chars.max(0) as usize,
+    )?;
     Ok(prompt)
 }
 
 fn build_reviewer_prompt(roots: Roots<'_>, task: &Task, session_id: &str) -> Result<String> {
+    let board = Config::new(roots.data_root).load()?;
+    let orch = OrchestrationSettings::from_mapping(&board.orchestration);
     let form_file = roots
         .data_path("forms")
         .join(format!("{}.ask.yaml", task.id));
@@ -1050,7 +1082,7 @@ Session contract:\n\
 - KANBAN_SESSION is set to {session_id}.\n\
 - KANBAN_TASK_ID is set to {}.\n\
 - KANBAN_CMD is set to the current kanban4ai executable; use \"$KANBAN_CMD\" instead of bare kanban so callbacks target this binary.\n\
-- Keep the session alive with: \"$KANBAN_CMD\" heartbeat --session {session_id}\n\
+- The board heartbeats while your process runs; heartbeat by hand is only needed when your reply ends while waiting on a declared external result: \"$KANBAN_CMD\" heartbeat --session {session_id}\n\
 - The only way to finish is kanban verdict. Never call done, and never move the task to Done — Done is human-only.\n\
   Approve: \"$KANBAN_CMD\" verdict {} --approve --session {session_id} --agent\n\
   Request changes: \"$KANBAN_CMD\" verdict {} --changes <what to fix> --session {session_id} --agent\n\
@@ -1077,14 +1109,40 @@ monitors, and \"notifications\" die with it, so nothing you launch can re-invoke
     append_context_economy(&mut prompt);
     append_interactive_wait(&mut prompt, task, session_id);
     prompt.push_str(role_column_block(Role::Reviewer));
-    append_role_instructions(roots, Role::Reviewer, task, &mut prompt);
+    append_role_instructions(roots, Role::Reviewer, task, &board, &mut prompt);
+    if let (Some(branch), Some(worktree)) = (&task.branch, &task.worktree) {
+        let checkout = roots
+            .data_path("worktrees")
+            .join(worktree)
+            .display()
+            .to_string();
+        prompt.push_str(&format!(
+            "\nReview scope (do not search for it — this is the whole change): git worktree \
+{checkout} on branch {branch}.{seed} Inspect the complete task diff there, uncommitted \
+changes included: `git -C {checkout} status` plus the diff command above; merged subagent \
+branches are part of the change. Do not review the whole repository, only this diff plus the \
+files it touches.\n",
+            seed = task
+                .seed_commit
+                .as_ref()
+                .map_or(String::new(), |seed| format!(
+                    " It was seeded from baseline commit {seed}; see the full change with \
+`git -C {checkout} diff {seed}`."
+                )),
+        ));
+    }
     prompt.push_str("\nUser task:\n");
     if task.description.trim().is_empty() {
         prompt.push_str(&task.title);
     } else {
         prompt.push_str(&absolute_asset_links(roots, task.description.trim()));
     }
-    append_thread_context(roots, task, &mut prompt)?;
+    append_thread_context(
+        roots,
+        task,
+        &mut prompt,
+        orch.thread_context_budget_chars.max(0) as usize,
+    )?;
     Ok(prompt)
 }
 
@@ -1110,7 +1168,9 @@ you write the plan; do not read the codebase widely yourself.\n",
 - Do not pass `--backend`, `--model`, or `--effort`: the board assigns the subagent model (`{}`). Wrong: `--model same`, `--model executor_cheap`, `--model codex/same`.\n\
 - Wait with `\"$KANBAN_CMD\" sub wait --session {session_id}`. On exit 3, end your reply \
 immediately; the board relaunches you when all finish. On exit 0 or 4, continue.\n\
-- Read each result with `\"$KANBAN_CMD\" sub output <id>`, then `\"$KANBAN_CMD\" sub discard <id>`.\n\
+- Read each result with `\"$KANBAN_CMD\" sub output <id> --discard` — one call reads the result \
+and drops the child's worktree and branch. Use plain `sub output <id>` (and `sub send <id>`) only \
+when you still need the child for a follow-up.\n\
 - Turn the findings into node descriptions and submit the plan. Once the graph exists this \
 planning role ends and every node runs as a solo executor.\n",
         board.task_subagent_model(task).as_str()
@@ -1149,7 +1209,8 @@ Collect existing children and continue at the next incomplete step. This workflo
                 "\nSubagents (side work inside this run)\n\
 Use kanban plan for a static graph of visible tasks.\n\
 - Wait for live children with `\"$KANBAN_CMD\" sub wait --session {session_id}`. On exit 3, end your reply immediately. The board relaunches you when all finish. On exit 0 or 4, continue collecting.\n\
-- Read terminal results with `\"$KANBAN_CMD\" sub output <id>`. Use `\"$KANBAN_CMD\" sub merge <id>` for useful implementation and `\"$KANBAN_CMD\" sub discard <id>` for results you only need to read. Reuse completed steps from this coordination cycle.\n\
+- Read terminal results with `\"$KANBAN_CMD\" sub output <id> --discard` when you only need to read \
+the result; use `\"$KANBAN_CMD\" sub merge <id>` for useful implementation. Reuse completed steps from this coordination cycle.\n\
 - Start with the changed filenames in sub output (optional per-file stats); on a clean handoff do not read the full patch. For findings, disputed decisions, suspicious files or failed checks, use targeted grep and read only the relevant hunk or failing log.\n\
 - Children start on branches seeded from your worktree and see their description and any `--context <file>` excerpts. For follow-up on a terminal child, use `\"$KANBAN_CMD\" sub send <id> <message>`.\n\
 - If investigation is still missing, run `\"$KANBAN_CMD\" sub spawn --parent {id} <title> --description <instructions> --readonly --from-parent`.\n\
@@ -1220,14 +1281,15 @@ Column ownership:
 }
 
 /// Read the current project-wide settings for fresh launches and native resumes.
-fn append_project_instructions(roots: Roots<'_>, prompt: &mut String) {
+fn append_project_instructions(roots: Roots<'_>, board: &BoardConfig, prompt: &mut String) {
     if let Some(text) = global_prompt(roots, true) {
         prompt
             .push_str("\nGlobal instructions (from Global Settings); they apply to every task:\n");
         prompt.push_str(&text);
         prompt.push('\n');
     }
-    if let Ok(Some(text)) = Config::new(roots.data_root).get_instructions() {
+    let text = board.instructions.trim();
+    if !text.is_empty() {
         prompt.push_str(&format!(
             "\nProject instructions (from Project Settings); they apply to every task in this project and supersede earlier Project Settings instructions:\n{text}\n"
         ));
@@ -1259,7 +1321,13 @@ fn global_prompt(roots: Roots<'_>, common: bool) -> Option<String> {
 ///
 /// Role-specific instructions come before project-wide instructions so the
 /// selected role is established before generic guidance and task text.
-fn append_role_instructions(roots: Roots<'_>, role: Role, task: &Task, prompt: &mut String) {
+fn append_role_instructions(
+    roots: Roots<'_>,
+    role: Role,
+    task: &Task,
+    board: &BoardConfig,
+    prompt: &mut String,
+) {
     append_project_decisions(
         prompt,
         DecisionAsk::Board {
@@ -1280,7 +1348,7 @@ fn append_role_instructions(roots: Roots<'_>, role: Role, task: &Task, prompt: &
             ));
         }
     }
-    append_project_instructions(roots, prompt);
+    append_project_instructions(roots, board, prompt);
 }
 
 /// The results of the tasks this one depends on — the context half of a DAG
@@ -1299,7 +1367,12 @@ fn append_role_instructions(roots: Roots<'_>, role: Role, task: &Task, prompt: &
 /// `orchestration.orchestrator.upstream_budget_chars`, split evenly across the
 /// dependencies, which is the point: a node should read a small distillation
 /// of upstream, not its transcript.
-fn append_upstream_results(roots: Roots<'_>, task: &Task, prompt: &mut String) -> Result<()> {
+fn append_upstream_results(
+    roots: Roots<'_>,
+    task: &Task,
+    prompt: &mut String,
+    upstream_budget: usize,
+) -> Result<()> {
     if task.depends_on.is_empty() {
         return Ok(());
     }
@@ -1313,11 +1386,7 @@ fn append_upstream_results(roots: Roots<'_>, task: &Task, prompt: &mut String) -
             "\n\nWhat this task needs from upstream (written by the orchestrator that planned it):\n{needs}\n"
         ));
     }
-    let budget = Config::new(roots.data_root)
-        .get_orchestration()?
-        .orchestrator
-        .upstream_budget_chars
-        .max(0) as usize;
+    let budget = upstream_budget;
     if budget == 0 {
         return Ok(());
     }
@@ -1353,7 +1422,12 @@ fn append_upstream_results(roots: Roots<'_>, task: &Task, prompt: &mut String) -
     Ok(())
 }
 
-fn append_thread_context(roots: Roots<'_>, task: &Task, prompt: &mut String) -> Result<()> {
+fn append_thread_context(
+    roots: Roots<'_>,
+    task: &Task,
+    prompt: &mut String,
+    thread_budget: usize,
+) -> Result<()> {
     let thread = ThreadManager::new(roots.data_root)?.load(&task.id)?;
     let origins_with_agent_context: std::collections::HashSet<_> = thread
         .messages
@@ -1383,9 +1457,33 @@ fn append_thread_context(roots: Roots<'_>, task: &Task, prompt: &mut String) -> 
         return Ok(());
     }
 
+    // Budget the replay like upstream results: the newest messages are kept
+    // whole, older ones are dropped deterministically until the section fits.
+    // `0` disables the budget.
+    let mut kept_from = 0;
+    if thread_budget > 0 {
+        let mut total = 0usize;
+        kept_from = messages.len();
+        for (index, message) in messages.iter().enumerate().rev() {
+            let cost = message.body.len() + message.answer.as_deref().map_or(0, str::len) + 96;
+            if total + cost > thread_budget && index < messages.len() - 1 {
+                break;
+            }
+            total += cost;
+            kept_from = index;
+        }
+    }
     prompt.push_str("\n\nThread context and review feedback:\n");
-    for message in messages {
-        append_message(roots, prompt, &message);
+    if kept_from > 0 {
+        prompt.push_str(&format!(
+            "({} earlier message{} omitted to fit the thread-context budget; their content \
+is already reflected in the task state and newer notes)\n",
+            kept_from,
+            if kept_from == 1 { "" } else { "s" }
+        ));
+    }
+    for message in &messages[kept_from..] {
+        append_message(roots, prompt, message, false);
     }
     Ok(())
 }
@@ -1417,35 +1515,48 @@ fn append_thread_delta(
         .collect();
     if !messages.is_empty() {
         prompt.push_str("\n\nNew thread context since the previous run:\n");
-        for message in messages {
-            append_message(roots, prompt, &message);
+        for message in &messages {
+            append_message(roots, prompt, message, true);
         }
     }
     Ok(())
 }
 
-fn append_message(roots: Roots<'_>, prompt: &mut String, message: &Message) {
+/// `delta` marks the resume replay, where the session ids are semantically
+/// important (they delimit "new since the previous run") and messages are
+/// referenced by id. The full replay keeps only role and kind — plus the id
+/// when the message carries an answer that may be referenced.
+fn append_message(roots: Roots<'_>, prompt: &mut String, message: &Message, delta: bool) {
     prompt.push_str("- [");
     prompt.push_str(message.role.as_str());
     prompt.push(' ');
     prompt.push_str(message.kind.as_str());
-    prompt.push(' ');
-    prompt.push_str(&message.id);
-    if let Some(author) = message
-        .author
-        .as_deref()
-        .filter(|author| !author.trim().is_empty())
+    if delta
+        || message
+            .answer
+            .as_deref()
+            .is_some_and(|a| !a.trim().is_empty())
     {
-        prompt.push_str(" by ");
-        prompt.push_str(author.trim());
+        prompt.push(' ');
+        prompt.push_str(&message.id);
     }
-    if let Some(origin) = message
-        .origin
-        .as_deref()
-        .filter(|origin| !origin.trim().is_empty())
-    {
-        prompt.push_str(" origin=");
-        prompt.push_str(origin.trim());
+    if delta {
+        if let Some(author) = message
+            .author
+            .as_deref()
+            .filter(|author| !author.trim().is_empty())
+        {
+            prompt.push_str(" by ");
+            prompt.push_str(author.trim());
+        }
+        if let Some(origin) = message
+            .origin
+            .as_deref()
+            .filter(|origin| !origin.trim().is_empty())
+        {
+            prompt.push_str(" origin=");
+            prompt.push_str(origin.trim());
+        }
     }
     prompt.push_str("] ");
     let mut body = message.body.trim();
@@ -1502,14 +1613,20 @@ KANBAN_SESSION={session_id}\nKANBAN_TASK_ID={}\nKANBAN_CMD=$KANBAN_CMD\n",
     )
 }
 
-fn append_spawn_helpers(roots: Roots<'_>, task: &Task, prompt: &mut String) -> Result<()> {
+fn append_spawn_helpers(
+    roots: Roots<'_>,
+    task: &Task,
+    prompt: &mut String,
+    board: &BoardConfig,
+    upstream_budget: usize,
+) -> Result<()> {
     if Role::from_phase(task.run_phase) != Role::Executor {
         return Ok(());
     }
-    if Config::new(roots.data_root).load()?.task_role(task) == AgentRole::Executor {
+    if board.task_role(task) == AgentRole::Executor {
         append_subagent_table(roots, task, prompt)?;
     }
-    append_legacy_helpers(roots, task, prompt)
+    append_legacy_helpers(roots, task, prompt, upstream_budget)
 }
 
 fn append_wave_guidance(task: &Task, prompt: &mut String) {
@@ -1530,7 +1647,12 @@ fn append_subagent_table(roots: Roots<'_>, task: &Task, prompt: &mut String) -> 
 
 /// Legacy `spawned: true` helpers (visible board tasks) keep their result
 /// digest.
-fn append_legacy_helpers(roots: Roots<'_>, task: &Task, prompt: &mut String) -> Result<()> {
+fn append_legacy_helpers(
+    roots: Roots<'_>,
+    task: &Task,
+    prompt: &mut String,
+    upstream_budget: usize,
+) -> Result<()> {
     let ops = crate::core::operations::Operations::new(roots.data_root);
     let children: Vec<_> = ops
         .storage
@@ -1544,13 +1666,7 @@ fn append_legacy_helpers(roots: Roots<'_>, task: &Task, prompt: &mut String) -> 
         return Ok(());
     }
     prompt.push_str("\nSpawned helpers (board tasks):\n");
-    let budget = ops
-        .config
-        .get_orchestration()?
-        .orchestrator
-        .upstream_budget_chars
-        .max(0) as usize
-        / children.len();
+    let budget = upstream_budget / children.len();
     let threads = ThreadManager::new(roots.data_root)?;
     for child in children {
         prompt.push_str(&format!(

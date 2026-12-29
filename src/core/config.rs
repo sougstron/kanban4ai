@@ -288,6 +288,7 @@ agents:
     extra_args: []
 orchestration:
   queue_enabled: true
+  thread_context_budget_chars: 6000
   max_running_total: 3
   max_running_per_backend:
     claude: 2
@@ -1110,6 +1111,10 @@ pub struct OrchestrationSettings {
     pub spawn: SpawnSettings,
     pub subagents: SubagentSettings,
     pub queue_enabled: bool,
+    /// Character budget for the thread-context replay in a fresh prompt
+    /// (`append_thread_context`). Newest messages are kept whole; older ones
+    /// are dropped until the section fits. `0` disables the budget.
+    pub thread_context_budget_chars: i64,
     /// Total concurrently running agents. `0` means unlimited.
     pub max_running_total: i64,
     /// Per-backend caps keyed by backend name. `0` means unlimited.
@@ -2458,6 +2463,7 @@ impl OrchestrationSettings {
 
         OrchestrationSettings {
             queue_enabled: bool_at("queue_enabled"),
+            thread_context_budget_chars: int_at("thread_context_budget_chars"),
             max_running_total: int_at("max_running_total"),
             max_running_per_backend: cap_map_at("max_running_per_backend"),
             max_running_per_backend_model: cap_map_at("max_running_per_backend_model"),

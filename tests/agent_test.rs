@@ -1251,6 +1251,39 @@ fn full_prompt_does_not_replay_agent_reply_when_same_run_posted_context() {
 }
 
 #[test]
+fn thread_replay_respects_budget_keeping_newest_messages() {
+    let dir = tempfile::tempdir().unwrap();
+    let storage = Storage::new(dir.path());
+    storage.init_board().unwrap();
+    let task = storage.create_task(NewTask::titled("Budgeted")).unwrap();
+    write_agent_config(
+        dir.path(),
+        "orchestration:\n  thread_context_budget_chars: 600\n",
+    );
+    for index in 0..6 {
+        post_with_test_origin(
+            dir.path(),
+            &task.id,
+            "agent",
+            &format!("note {index} {}", "x".repeat(200)),
+            &format!("agent:ses-{index}"),
+        );
+    }
+    let prompt = build_agent_prompt(dir.path(), &task, "ses-new", false, Role::Executor).unwrap();
+    assert!(prompt.contains("earlier messages omitted"));
+    assert!(prompt.contains("note 5"));
+    assert!(!prompt.contains("note 0 "));
+    // `0` disables the budget: the whole thread replays again.
+    write_agent_config(
+        dir.path(),
+        "orchestration:\n  thread_context_budget_chars: 0\n",
+    );
+    let prompt = build_agent_prompt(dir.path(), &task, "ses-new", false, Role::Executor).unwrap();
+    assert!(!prompt.contains("earlier messages omitted"));
+    assert!(prompt.contains("note 0 "));
+}
+
+#[test]
 fn pi_launch_plan_uses_print_and_thinking_effort() {
     let dir = tempfile::tempdir().unwrap();
     let storage = Storage::new(dir.path());

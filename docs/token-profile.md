@@ -204,16 +204,13 @@ agent `context`, its captured whole-session `agent-reply` is not rendered again
 for a fresh launch. Native resume goes further and renders only messages after
 the previous run, since that conversation already contains its own output.
 
-Further budgeting means setting a configurable maximum
-for this section (for example 2k tokens), walking newest-to-oldest, keeping
-recent messages whole, and replacing the omitted prefix with a deterministic
-notice or rule-based summary. Questions still awaiting answers and the latest
-human answer must be pinned so truncation cannot hide the task's blocking
-state. Use the existing cheap token estimator rather than adding an LLM call;
-the same clamp pattern in `core/reply.rs` is the model. Store the full thread
-unchanged—the budget applies only when rendering a launch prompt. With native
-resume this becomes primarily a fallback for fresh launches, not something
-paid on every wake.
+Implemented: `orchestration.thread_context_budget_chars` (default 6000,
+`0` disables it) caps this section. Rendering walks newest-to-oldest, keeps
+recent messages whole, and replaces the omitted prefix with a deterministic
+notice; the full thread stays on disk and native resume still renders only
+the delta, so the budget is primarily a fallback for fresh launches. Answers
+are rendered inline with their question and the newest entries are kept
+whole, so recent decisions and review feedback survive truncation.
 
 ## 7. Automation
 
