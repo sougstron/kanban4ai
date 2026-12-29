@@ -1,5 +1,6 @@
 use crate::core::config::{AgentRole, BoardConfig, Config, OrchestrationSettings, PromptmaxStyle};
 use crate::core::context::result_digest;
+use crate::core::decision::{DecisionFilter, DecisionStore};
 use crate::core::error::Result;
 use crate::core::models::{Message, MessageKind, MessageStatus, Role, Task, TaskStatus};
 use crate::core::project::Roots;
@@ -350,7 +351,17 @@ enum DecisionAsk<'a> {
     Summary,
 }
 
-fn append_project_decisions(prompt: &mut String, ask: DecisionAsk<'_>) {
+fn append_project_decisions(roots: Roots<'_>, prompt: &mut String, ask: DecisionAsk<'_>) {
+    // A decision lookup round is pure overhead when nothing is active: inline
+    // the skip so agents lose no tokens or calls on an empty board.
+    let any_active = DecisionStore::new(roots.data_root)
+        .list(&DecisionFilter::active())
+        .map(|decisions| !decisions.is_empty())
+        .unwrap_or(false);
+    if !any_active {
+        prompt.push_str("\nProject decisions: none active — skip decision lookup.\n");
+        return;
+    }
     prompt.push_str(
         "\nProject decisions (mandatory, before work; active only):\n\
 - \"$KANBAN_CMD\" decision index\n\
@@ -395,7 +406,7 @@ fn append_child_budget(orch: &OrchestrationSettings, prompt: &mut String) {
 /// The project-wide `instructions:` and the other role files never reach a
 /// subagent.
 fn append_subagent_instructions(roots: Roots<'_>, prompt: &mut String) {
-    append_project_decisions(prompt, DecisionAsk::Summary);
+    append_project_decisions(roots, prompt, DecisionAsk::Summary);
     if let Some(text) = global_prompt(roots, false) {
         prompt.push_str("\nGlobal instructions for subagents:\n");
         prompt.push_str(&text);
@@ -1329,6 +1340,7 @@ fn append_role_instructions(
     prompt: &mut String,
 ) {
     append_project_decisions(
+        roots,
         prompt,
         DecisionAsk::Board {
             task_id: &task.id,

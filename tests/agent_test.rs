@@ -11,6 +11,7 @@ use kanban4ai::agent::{
     record_recent_model, sort_efforts, sort_opencode_models,
 };
 use kanban4ai::core::context::ContextManager;
+use kanban4ai::core::decision::{DecisionStatus, DecisionStore, NewDecision};
 use kanban4ai::core::models::{
     MessageKind, MessageRole, Role, RunPhase, Task, TaskKind, TaskStatus,
 };
@@ -375,6 +376,27 @@ fn every_role_prompt_names_decision_commands_before_work() {
         .create_task(NewTask {
             title: "Follow the rules".into(),
             ..Default::default()
+        })
+        .unwrap();
+    // With nothing active the prompt inlines the skip instead of the lookup
+    // commands, so agents lose no round on an empty board.
+    for role in [Role::Executor, Role::Designer] {
+        let prompt = build_agent_prompt(dir.path(), &task, "ses-dec", false, role).unwrap();
+        assert!(
+            prompt.contains("Project decisions: none active — skip decision lookup."),
+            "{role:?}\n{prompt}"
+        );
+        assert!(!prompt.contains("decision index"), "{role:?}\n{prompt}");
+    }
+
+    DecisionStore::new(dir.path())
+        .create(NewDecision {
+            title: "Lock before writes".into(),
+            summary: "Hold the board lock".into(),
+            body: "Hold the board lock for read-modify-write cycles.".into(),
+            reason: "atomicity".into(),
+            status: DecisionStatus::Active,
+            tags: vec!["storage".into()],
         })
         .unwrap();
     for role in [
