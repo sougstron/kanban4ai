@@ -87,12 +87,12 @@ fn subagent_prompt_is_short_and_carries_no_board_rules() {
     ] {
         assert!(!prompt.contains(banned), "{banned:?} in:\n{prompt}");
     }
-    // The test board has no active decisions: the prompt inlines the skip.
     assert!(
-        prompt.contains("Project decisions: none active — skip decision lookup."),
+        prompt.contains("Project decisions: none on this board. Do not run decision index."),
         "{prompt}"
     );
-    assert!(!prompt.contains("decision index"), "{prompt}");
+    assert!(!prompt.contains("decision list --all --tag <tag>"));
+    assert!(!prompt.contains("decision show <D-ID>"));
     assert!(!prompt.contains("Name it in the summary so the parent can ask the human."));
     assert!(!prompt.contains("decision show D-"));
     assert!(prompt.contains(&format!(
@@ -187,8 +187,10 @@ fn subagent_instructions_reach_only_subagents_and_project_ones_never_do() {
     assert!(!sub_resume.contains("PROJECT-WIDE RULE"));
     assert!(!sub_resume.contains("suggest"));
     assert!(!sub_resume.contains("heartbeat"));
-    assert!(sub_resume.contains("Project decisions: none active — skip decision lookup."));
-    assert!(!sub_resume.contains("decision index"));
+    assert!(
+        sub_resume.contains("Project decisions: none on this board. Do not run decision index.")
+    );
+    assert!(!sub_resume.contains("decision show <D-ID>"));
     assert!(!sub_resume.contains("Name it in the summary"));
 
     let parent_prompt =
@@ -296,6 +298,50 @@ fn global_prompt_text_is_segregated_on_fresh_and_resume_prompts() {
     .unwrap();
     assert!(resumed.contains("ROLE-ONLY"));
     assert!(resumed.find("ROLE-ONLY") < resumed.find("GLOBAL-COMMON"));
+}
+
+#[test]
+fn solo_executor_prompt_omits_global_instructions() {
+    let (dir, ops, _recorder) = common::ops_with_recorder(true);
+    let global_path = dir.path().join("global.yaml");
+    let global = GlobalConfig {
+        instructions: "GLOBAL-COMMON dedicate subagents".into(),
+        subagent_instructions: "GLOBAL-SUBAGENT".into(),
+        ..Default::default()
+    };
+    fs::write(&global_path, serde_yaml_ng::to_string(&global).unwrap()).unwrap();
+    let mut cfg = ops.config.load_raw().unwrap();
+    cfg.auto_launch.insert("role".into(), "executor".into());
+    cfg.instructions = "PROJECT-STAYS".into();
+    ops.config.save(&cfg).unwrap();
+    let task = ops
+        .create_task(NewTask {
+            title: "Solo".into(),
+            ..Default::default()
+        })
+        .unwrap();
+    let roots =
+        kanban4ai::core::project::Roots::same(dir.path()).with_global_file(Some(&global_path));
+    let fresh = build_agent_prompt(roots, &task, "ses-exec", false, Role::Executor).unwrap();
+    assert!(fresh.contains("Do not delegate subagents"), "{fresh}");
+    assert!(fresh.contains("PROJECT-STAYS"), "{fresh}");
+    assert!(
+        !fresh.contains("GLOBAL-COMMON"),
+        "solo executor must not receive global instructions:\n{fresh}"
+    );
+    let roots =
+        kanban4ai::core::project::Roots::same(dir.path()).with_global_file(Some(&global_path));
+    let resumed =
+        build_resume_prompt(roots, &task, "ses-exec-2", "ses-exec", Role::Executor).unwrap();
+    assert!(resumed.contains("PROJECT-STAYS"), "{resumed}");
+    assert!(
+        !resumed.contains("GLOBAL-COMMON"),
+        "solo executor resume must not receive global instructions:\n{resumed}"
+    );
+    let roots =
+        kanban4ai::core::project::Roots::same(dir.path()).with_global_file(Some(&global_path));
+    let orch = build_agent_prompt(roots, &task, "ses-exec", false, Role::Orchestrator).unwrap();
+    assert!(orch.contains("GLOBAL-COMMON"), "{orch}");
 }
 
 #[test]

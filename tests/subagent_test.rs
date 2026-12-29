@@ -7,11 +7,14 @@ mod common;
 
 use common::RecordingLauncher;
 use kanban4ai::core::context::ContextManager;
+use kanban4ai::core::error::Result;
 use kanban4ai::core::models::{
     IntegrationState, RunMode, SessionStatus, SubState, Task, TaskStatus,
 };
+use kanban4ai::core::operations::AgentLauncher;
 use kanban4ai::core::operations::{AgentExitOutcome, Operations};
 use kanban4ai::core::project::ProjectStore;
+use kanban4ai::core::project::Roots;
 use kanban4ai::core::session::SessionManager;
 use kanban4ai::core::stats;
 use kanban4ai::core::storage::{NewTask, Storage};
@@ -21,6 +24,7 @@ use kanban4ai::core::thread::ThreadManager;
 use std::fs;
 use std::path::Path;
 use std::process::{Command, Stdio};
+use std::sync::{Arc, Mutex};
 use std::thread;
 
 fn orchestration(ops: &Operations, key: &str, yaml: &str) {
@@ -196,6 +200,70 @@ fn done_skips_review_and_landing_and_wakes_the_parent() {
             .digest
             .contains("the answer is 42")
     );
+    let sessions = SessionManager::new(dir.path());
+    assert_eq!(
+        sessions.load_session("ses-parent").unwrap().status,
+        SessionStatus::Closed
+    );
+    assert_eq!(
+        sessions
+            .load_session(woken.session.as_deref().unwrap())
+            .unwrap()
+            .resume_of
+            .as_deref(),
+        Some("ses-parent")
+    );
+}
+
+#[test]
+fn sub_wait_wake_closes_the_old_session_before_launch() {
+    let (dir, _, _) = common::ops_with_recorder(true);
+    let closed_at_launch = Arc::new(Mutex::new(Vec::new()));
+    let named = Arc::new(Mutex::new(Vec::new()));
+    let ops = Operations::with_launcher(
+        dir.path(),
+        Box::new(ObserveLaunch {
+            closed_at_launch: closed_at_launch.clone(),
+            named: named.clone(),
+        }),
+    );
+    let parent = parent(&ops);
+    let child = spawn(&ops, &parent, "Research");
+    parent_waits(&ops, &parent);
+    finish(&ops, &child.id, "done");
+    assert_eq!(closed_at_launch.lock().unwrap().as_slice(), &[true]);
+    assert_eq!(
+        named.lock().unwrap().as_slice(),
+        &["ses-parent".to_string()]
+    );
+    assert_eq!(load(&ops, &parent.id).auto_resumes, 0);
+}
+
+struct ObserveLaunch {
+    closed_at_launch: Arc<Mutex<Vec<bool>>>,
+    named: Arc<Mutex<Vec<String>>>,
+}
+
+impl AgentLauncher for ObserveLaunch {
+    fn launch(
+        &self,
+        roots: Roots<'_>,
+        _task: &Task,
+        session_id: &str,
+        _revert: bool,
+    ) -> Result<bool> {
+        let sessions = SessionManager::new(roots.data_root);
+        if let Some(current) = sessions.load_session(session_id) {
+            if let Some(old) = current.resume_of.as_deref() {
+                let closed = sessions
+                    .load_session(old)
+                    .is_some_and(|session| session.status == SessionStatus::Closed);
+                self.closed_at_launch.lock().unwrap().push(closed);
+                self.named.lock().unwrap().push(old.to_string());
+            }
+        }
+        Ok(true)
+    }
 }
 
 #[test]

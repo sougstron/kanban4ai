@@ -619,24 +619,34 @@ pub fn build_launch_plan<'a>(
 
 /// Find the most recent completed kanban session for this task whose Codex,
 /// pi-family, or Grok transcript exposed a native conversation id. Human starts
-/// reset both counters, so only automatic relaunches are eligible.
+/// reset both counters, so only automatic relaunches are eligible — except a
+/// `sub wait` wake, which names the closed session on `resume_of` and must
+/// reopen that conversation without spending `auto_resumes`.
 fn native_resume_candidate(
     data_root: &Path,
     task: &Task,
     current_session_id: &str,
     backend: &str,
 ) -> Option<(String, String)> {
-    if task.auto_resumes == 0 && task.crash_restarts == 0 {
+    let forced = SessionManager::new(data_root)
+        .load_session(current_session_id)
+        .and_then(|session| session.resume_of);
+    if forced.is_none() && task.auto_resumes == 0 && task.crash_restarts == 0 {
         return None;
     }
     let provenance_dir = data_root.join(".kanban").join("provenance");
     let mut sessions = SessionManager::new(data_root).list_sessions();
     sessions.sort_by_key(|session| session.started_at);
     sessions.into_iter().rev().find_map(|session| {
-        if session.id == current_session_id
-            || session.task_id != task.id
-            || session.status == SessionStatus::Active
-        {
+        // A wake names one session. Do not fall back to an older conversation.
+        if let Some(id) = forced.as_deref() {
+            if session.id != id {
+                return None;
+            }
+        } else if session.id == current_session_id || session.task_id != task.id {
+            return None;
+        }
+        if session.task_id != task.id || session.status == SessionStatus::Active {
             return None;
         }
         let manifest = provenance::load_manifest(&provenance_dir, &session.id)?;

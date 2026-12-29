@@ -64,16 +64,18 @@ record.
 
 `kanban guide` names `decision` in the command list for agent, subagent,
 orchestrator, and planner because that subcommand exists. The prose also tells
-the role to run `decision index`, `decision list --all --tag`, and
-`decision show`.
+the role to run `decision list --all --tag` and `decision show` when the
+index is not empty. An empty index is one line in the prompt: do not run
+`decision index`.
 
 ## Agent contract
 
-Every role, including a resumed session and a subagent, is told to do this
-before other work. Prompts name the commands. They do not embed rule bodies.
+Every role, including a resumed session and a subagent, sees the decision
+index in the prompt before other work. Prompts do not embed rule bodies.
+They do not ask for `decision index` when the index was readable.
 
-1. `"$KANBAN_CMD" decision index`
-2. `"$KANBAN_CMD" decision list --all --tag <tag>` for each relevant tag
+1. If the prompt says there are no decisions, do not run `"$KANBAN_CMD" decision index`.
+2. Otherwise the index text is already in the prompt. Run `"$KANBAN_CMD" decision list --all --tag <tag>` for each relevant tag.
 3. Read the untagged rule summaries in the index even when no tag matches
 4. `"$KANBAN_CMD" decision show <D-ID>` for each rule that applies
 5. Follow active rules only
