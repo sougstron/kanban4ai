@@ -133,9 +133,11 @@ they are edited: press `s` on the Projects screen. Saved under the store
   Settings **Display** tab (Space unticks/ticks the focused backend); ticking
   every row and saving drops the key.
 - `instructions` and `subagent_instructions`: optional text edited on the
-  Global Settings **Prompt** tab. Common instructions reach task agents.
-  Subagent instructions reach child agents. Each is added before the
-  corresponding project instructions on fresh and resumed runs.
+  Global Settings **Prompt** tab. Common instructions reach orchestrator,
+  designer, reviewer, and promptmaxer prompts, not the solo executor (that
+  role cannot spawn subagents, so a global "delegate" instruction would only
+  be refused). Subagent instructions reach child agents. Each is added before
+  the corresponding project instructions on fresh and resumed runs.
 - `daemon.interval`: 60 - seconds between `kanban daemon` ticks. `--interval` on the command line overrides. This is the only orchestration cadence that lives in the store config, because the daemon spans projects.
 - `tui.file_manager`: unset - command the Projects screen's `o folder` button
   hands the work folder to (the folder is appended as the last argument;

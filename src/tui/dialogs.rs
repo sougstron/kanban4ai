@@ -8042,7 +8042,7 @@ fn render_description_textarea(
     let title = if matches!(modal.modal, Modal::Settings) {
         " Instructions for every task (Enter newline) "
     } else if matches!(modal.modal, Modal::GlobalSettings) {
-        " Global instructions for every task (Enter newline) "
+        " Global instructions (not the solo executor) (Enter newline) "
     } else {
         " Description (Ctrl+V paste, Enter newline) "
     };

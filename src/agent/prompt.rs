@@ -1,5 +1,5 @@
 use crate::core::config::{AgentRole, BoardConfig, Config, OrchestrationSettings, PromptmaxStyle};
-use crate::core::context::result_digest;
+use crate::core::context::{is_kanban_subagent_wake, result_digest};
 use crate::core::error::Result;
 use crate::core::models::{Message, MessageKind, MessageStatus, Role, Task, TaskStatus};
 use crate::core::project::Roots;
@@ -323,14 +323,14 @@ enum DecisionAsk<'a> {
     Summary,
 }
 
-fn append_project_decisions(prompt: &mut String, ask: DecisionAsk<'_>) {
-    prompt.push_str(
-        "\nProject decisions (mandatory, before work; active only):\n\
-- \"$KANBAN_CMD\" decision index\n\
-- matching tags: \"$KANBAN_CMD\" decision list --all --tag <tag>\n\
-- untagged rules: read their summaries in the index even when no tag matches\n\
-- each applicable rule: \"$KANBAN_CMD\" decision show <D-ID>\n",
-    );
+fn decision_index_is_empty(text: &str) -> bool {
+    let text = text.trim();
+    text.contains("No decision tags yet.")
+        && !text.contains("Untagged (")
+        && !text.contains("Unreadable (")
+}
+
+fn append_stale_decision_line(prompt: &mut String, ask: DecisionAsk<'_>) {
     match ask {
         DecisionAsk::Board {
             task_id,
@@ -356,6 +356,40 @@ fn append_project_decisions(prompt: &mut String, ask: DecisionAsk<'_>) {
     }
 }
 
+/// Used only when the index cannot be read. A readable empty index is one
+/// line; a readable non-empty index is inlined, so neither path asks for
+/// `decision index` before work.
+fn append_decision_tool_ritual(prompt: &mut String, ask: DecisionAsk<'_>) {
+    prompt.push_str(
+        "\nProject decisions (mandatory, before work; active only):\n\
+- \"$KANBAN_CMD\" decision index\n\
+- matching tags: \"$KANBAN_CMD\" decision list --all --tag <tag>\n\
+- untagged rules: read their summaries in the index even when no tag matches\n\
+- each applicable rule: \"$KANBAN_CMD\" decision show <D-ID>\n",
+    );
+    append_stale_decision_line(prompt, ask);
+}
+
+fn append_project_decisions(roots: Roots<'_>, prompt: &mut String, ask: DecisionAsk<'_>) {
+    let Ok(index) = crate::core::decision::DecisionStore::new(roots.data_root).index_text() else {
+        append_decision_tool_ritual(prompt, ask);
+        return;
+    };
+    if decision_index_is_empty(&index) {
+        prompt.push_str("\nProject decisions: none on this board. Do not run decision index.\n");
+        return;
+    }
+    prompt.push_str("\nProject decisions (index included; do not run decision index):\n");
+    prompt.push_str(index.trim());
+    prompt.push('\n');
+    prompt.push_str(
+        "- matching tags: \"$KANBAN_CMD\" decision list --all --tag <tag>\n\
+- untagged rules are listed above; read those summaries even when no tag matches\n\
+- each applicable rule: \"$KANBAN_CMD\" decision show <D-ID>\n",
+    );
+    append_stale_decision_line(prompt, ask);
+}
+
 fn append_child_budget(roots: Roots<'_>, prompt: &mut String) -> Result<()> {
     let budget = Config::new(roots.data_root)
         .get_orchestration()?
@@ -372,7 +406,7 @@ fn append_child_budget(roots: Roots<'_>, prompt: &mut String) -> Result<()> {
 /// The project-wide `instructions:` and the other role files never reach a
 /// subagent.
 fn append_subagent_instructions(roots: Roots<'_>, prompt: &mut String) {
-    append_project_decisions(prompt, DecisionAsk::Summary);
+    append_project_decisions(roots, prompt, DecisionAsk::Summary);
     if let Some(text) = global_prompt(roots, false) {
         prompt.push_str("\nGlobal instructions for subagents:\n");
         prompt.push_str(&text);
@@ -1220,10 +1254,13 @@ Column ownership:
 }
 
 /// Read the current project-wide settings for fresh launches and native resumes.
-fn append_project_instructions(roots: Roots<'_>, prompt: &mut String) {
-    if let Some(text) = global_prompt(roots, true) {
-        prompt
-            .push_str("\nGlobal instructions (from Global Settings); they apply to every task:\n");
+/// Global instructions are omitted for the solo executor: they often say to
+/// delegate, and `sub spawn` is refused for that role.
+fn append_project_instructions(roots: Roots<'_>, prompt: &mut String, include_global: bool) {
+    if include_global && let Some(text) = global_prompt(roots, true) {
+        prompt.push_str(
+            "\nGlobal instructions (from Global Settings); they do not apply to the solo executor role:\n",
+        );
         prompt.push_str(&text);
         prompt.push('\n');
     }
@@ -1261,6 +1298,7 @@ fn global_prompt(roots: Roots<'_>, common: bool) -> Option<String> {
 /// selected role is established before generic guidance and task text.
 fn append_role_instructions(roots: Roots<'_>, role: Role, task: &Task, prompt: &mut String) {
     append_project_decisions(
+        roots,
         prompt,
         DecisionAsk::Board {
             task_id: &task.id,
@@ -1280,7 +1318,7 @@ fn append_role_instructions(roots: Roots<'_>, role: Role, task: &Task, prompt: &
             ));
         }
     }
-    append_project_instructions(roots, prompt);
+    append_project_instructions(roots, prompt, role != Role::Executor);
 }
 
 /// The results of the tasks this one depends on — the context half of a DAG
@@ -1379,6 +1417,7 @@ fn append_thread_context(roots: Roots<'_>, task: &Task, prompt: &mut String) -> 
                     && message.origin.as_ref().is_some_and(|origin| origins_with_agent_context.contains(origin))))
         })
         .collect();
+    let messages = keep_latest_wake_note(messages);
     if messages.is_empty() {
         return Ok(());
     }
@@ -1415,6 +1454,7 @@ fn append_thread_delta(
                 && !message.body.trim().is_empty()
         })
         .collect();
+    let messages = keep_latest_wake_note(messages);
     if !messages.is_empty() {
         prompt.push_str("\n\nNew thread context since the previous run:\n");
         for message in messages {
@@ -1422,6 +1462,30 @@ fn append_thread_delta(
         }
     }
     Ok(())
+}
+
+/// Wake notes are a roster. Replay only the newest kanban one; a human
+/// message that shares the prefix stays. Call this before any thread-budget
+/// trim so old copies cannot spend that budget.
+fn keep_latest_wake_note(messages: Vec<Message>) -> Vec<Message> {
+    let latest = messages.iter().rposition(|message| {
+        message.role == crate::core::models::MessageRole::System
+            && message.kind == MessageKind::Context
+            && message.origin.as_deref() == Some("kanban")
+            && is_kanban_subagent_wake(message.author.as_deref(), &message.body)
+    });
+    messages
+        .into_iter()
+        .enumerate()
+        .filter(|(index, message)| {
+            latest == Some(*index)
+                || !(message.role == crate::core::models::MessageRole::System
+                    && message.kind == MessageKind::Context
+                    && message.origin.as_deref() == Some("kanban")
+                    && is_kanban_subagent_wake(message.author.as_deref(), &message.body))
+        })
+        .map(|(_, message)| message)
+        .collect()
 }
 
 fn append_message(roots: Roots<'_>, prompt: &mut String, message: &Message) {
@@ -1454,7 +1518,7 @@ fn append_message(roots: Roots<'_>, prompt: &mut String, message: &Message) {
         && message.kind == MessageKind::Context
         && message.origin.as_deref() == Some("kanban")
         && message.author.as_deref() == Some("kanban")
-        && body.starts_with("Subagents finished: ")
+        && is_kanban_subagent_wake(Some("kanban"), body)
     {
         body = body.lines().next().unwrap_or_default();
         body = body

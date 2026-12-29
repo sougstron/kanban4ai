@@ -7014,6 +7014,13 @@ impl Operations {
             return Ok(RespawnOutcome::Noop);
         }
         let session_mgr = self.session_manager();
+        // A wake (`resume_attempt` is None) must close the waited session
+        // before launch. Native resume ignores an Active session, and closing
+        // after the task already points at the new id would strand the task
+        // if the close failed. The fence below still matches `task.session`.
+        if resume_attempt.is_none() {
+            session_mgr.close_session(expected_session)?;
+        }
         let new_session_id = {
             let _guard = self.storage.lock()?;
             let Some(mut task) = self.storage.load_task(task_id)? else {
@@ -7045,6 +7052,17 @@ impl Operations {
             self.claim_run_phase(&mut task)?;
             task.updated_at = timefmt::now();
             session_mgr.link_named_session(&task.id, &new_session_id, &task.title)?;
+            if resume_attempt.is_none() {
+                // Wake, not an auto-resume: point native resume at the session
+                // that just waited, without incrementing `auto_resumes`.
+                if let Some(mut linked) = session_mgr.load_session(&new_session_id) {
+                    linked.resume_of = Some(expected_session.to_string());
+                    if let Err(err) = session_mgr.save_session(&linked) {
+                        session_mgr.unlink_session(&new_session_id);
+                        return Err(err);
+                    }
+                }
+            }
             if let Err(err) = self.storage.save_task(&task) {
                 session_mgr.unlink_session(&new_session_id);
                 return Err(err);

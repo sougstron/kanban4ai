@@ -848,6 +848,11 @@ pub struct Session {
     /// records the usage then, under these launch-time tags.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pending_usage: Option<crate::core::stats::Tags>,
+    /// Closed session whose native conversation this launch should reopen.
+    /// Set on a `sub wait` wake so the relaunch can resume without spending
+    /// `auto_resumes` (a human restart leaves this unset and stays a fresh prompt).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resume_of: Option<String>,
 }
 
 fn is_false(value: &bool) -> bool {
@@ -877,6 +882,7 @@ impl Session {
             wait_exited: false,
             wait_trigger: None,
             pending_usage: None,
+            resume_of: None,
         }
     }
 

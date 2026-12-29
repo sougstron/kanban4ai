@@ -385,19 +385,18 @@ fn every_role_prompt_names_decision_commands_before_work() {
         Role::Promptmaxer,
     ] {
         let prompt = build_agent_prompt(dir.path(), &task, "ses-dec", false, role).unwrap();
-        assert!(prompt.contains("decision index"), "{role:?}\n{prompt}");
         assert!(
-            prompt.contains("decision list --all --tag <tag>"),
-            "{role:?}"
-        );
-        assert!(prompt.contains("decision show <D-ID>"), "{role:?}");
-        assert!(
-            prompt.contains("Stale active: do not use it until the human confirms"),
-            "non-silence stale ask missing for {role:?}:\n{prompt}"
+            prompt.contains("Project decisions: none on this board. Do not run decision index."),
+            "{role:?}\n{prompt}"
         );
         assert!(
-            prompt.contains("\"$KANBAN_CMD\" ask TASK-001 <question> --agent"),
-            "{role:?}"
+            !prompt.contains("decision list --all --tag <tag>"),
+            "empty index still asks for list/show: {role:?}"
+        );
+        assert!(!prompt.contains("decision show <D-ID>"), "{role:?}");
+        assert!(
+            !prompt.contains("Stale active"),
+            "empty index still carries the stale ritual: {role:?}"
         );
         assert!(
             !prompt.contains("status: active"),
@@ -416,20 +415,26 @@ fn every_role_prompt_names_decision_commands_before_work() {
     ] {
         let prompt = build_agent_prompt(dir.path(), &silent, "ses-dec", false, role).unwrap();
         assert!(
-            prompt.contains("\"$KANBAN_CMD\" suggest TASK-001 <what you skipped>"),
-            "silence stale skip missing for {role:?}:\n{prompt}"
+            prompt.contains("Project decisions: none on this board. Do not run decision index."),
+            "{role:?}\n{prompt}"
         );
         assert!(
             !prompt.contains("until the human confirms"),
             "silence prompt asks about a stale rule for {role:?}"
         );
+        assert!(
+            !prompt.contains("<what you skipped>"),
+            "empty index still names the stale-skip tool for {role:?}"
+        );
     }
 
     let resume =
         build_resume_prompt(dir.path(), &task, "ses-next", "ses-dec", Role::Executor).unwrap();
-    assert!(resume.contains("decision index"), "{resume}");
-    assert!(resume.contains("decision show <D-ID>"), "{resume}");
-    assert!(resume.contains("until the human confirms"), "{resume}");
+    assert!(
+        resume.contains("Project decisions: none on this board. Do not run decision index."),
+        "{resume}"
+    );
+    assert!(!resume.contains("decision show <D-ID>"), "{resume}");
 }
 
 #[test]
@@ -2184,4 +2189,235 @@ fn executor_prompt_carries_the_brief_only_after_a_finished_pass() {
     task.run_phase = Some(RunPhase::Design);
     let design = build_agent_prompt(dir.path(), &task, "ses-d", false, Role::Designer).unwrap();
     assert!(design.contains("Patch src/lib.rs:10 only."), "{design}");
+}
+
+#[test]
+fn nonempty_decision_index_is_inlined_and_does_not_ask_for_the_tool() {
+    let dir = tempfile::tempdir().unwrap();
+    let storage = Storage::new(dir.path());
+    storage.init_board().unwrap();
+    let mut created = kanban4ai::core::decision::NewDecision::titled("Keep the cache");
+    created.summary = "Do not drop the cache on retry".into();
+    created.body = "SECRET-BODY-NOT-IN-PROMPT".into();
+    kanban4ai::core::decision::DecisionStore::new(dir.path())
+        .create(created)
+        .unwrap();
+    let task = storage.create_task(NewTask::titled("Follow it")).unwrap();
+    let prompt = build_agent_prompt(dir.path(), &task, "ses-dec", false, Role::Executor).unwrap();
+    assert!(prompt.contains("Keep the cache"), "{prompt}");
+    assert!(
+        prompt.contains("Do not drop the cache on retry"),
+        "{prompt}"
+    );
+    assert!(prompt.contains("do not run decision index"), "{prompt}");
+    assert!(
+        prompt.contains("decision list --all --tag <tag>"),
+        "{prompt}"
+    );
+    assert!(prompt.contains("decision show <D-ID>"), "{prompt}");
+    assert!(
+        prompt.contains("Stale active: do not use it until the human confirms"),
+        "{prompt}"
+    );
+    assert!(!prompt.contains("SECRET-BODY-NOT-IN-PROMPT"), "{prompt}");
+    assert!(!prompt.contains("mandatory, before work"), "{prompt}");
+
+    let mut silent = task.clone();
+    silent.silence = true;
+    let silent_prompt =
+        build_agent_prompt(dir.path(), &silent, "ses-dec", false, Role::Executor).unwrap();
+    assert!(silent_prompt.contains("\"$KANBAN_CMD\" suggest TASK-001 <what you skipped>"));
+    assert!(!silent_prompt.contains("until the human confirms"));
+
+    let mut child = task.clone();
+    child.parent_task = Some(task.id.clone());
+    child.kind = Some(TaskKind::Subagent);
+    let child_prompt =
+        build_agent_prompt(dir.path(), &child, "ses-child", false, Role::Executor).unwrap();
+    assert!(child_prompt.contains("Keep the cache"), "{child_prompt}");
+    assert!(child_prompt.contains("Name it in the summary so the parent can ask the human."));
+    assert!(!child_prompt.contains("SECRET-BODY-NOT-IN-PROMPT"));
+}
+
+#[test]
+fn result_digest_skips_kanban_wake_notes() {
+    let dir = tempfile::tempdir().unwrap();
+    let storage = Storage::new(dir.path());
+    storage.init_board().unwrap();
+    let task = storage.create_task(NewTask::titled("Digest")).unwrap();
+    let threads = ThreadManager::new(dir.path()).unwrap();
+    threads
+        .post(
+            &task.id,
+            MessageRole::Agent,
+            MessageKind::Context,
+            "the real conclusion",
+            None,
+            vec![],
+            Some("agent".into()),
+        )
+        .unwrap();
+    threads
+        .post(
+            &task.id,
+            MessageRole::System,
+            MessageKind::Context,
+            "Subagents finished: TASK-002 done\n| id | state |\n| TASK-002 | done | huge roster that must not spend the upstream budget",
+            None,
+            vec![],
+            Some("kanban".into()),
+        )
+        .unwrap();
+    let digest = kanban4ai::core::context::result_digest(&threads, &task.id, 80).unwrap();
+    assert!(digest.contains("the real conclusion"), "{digest}");
+    assert!(!digest.contains("Subagents finished"), "{digest}");
+    assert!(!digest.contains("huge roster"), "{digest}");
+}
+
+#[test]
+fn wake_history_replays_only_the_newest_note() {
+    let dir = tempfile::tempdir().unwrap();
+    let storage = Storage::new(dir.path());
+    storage.init_board().unwrap();
+    let task = storage.create_task(NewTask::titled("Replay")).unwrap();
+    post_with_test_origin(
+        dir.path(),
+        &task.id,
+        "human",
+        "human said keep this",
+        "human",
+    );
+    post_system_kanban(
+        dir.path(),
+        &task.id,
+        "Subagents finished: TASK-OLD done\n| id | state |\n| TASK-OLD | done |",
+    );
+    post_system_kanban(
+        dir.path(),
+        &task.id,
+        "Subagents finished: TASK-NEW done. Read each with kanban sub output <id>.\n| id | state |\n| TASK-NEW | done |",
+    );
+    post_with_test_origin(
+        dir.path(),
+        &task.id,
+        "human",
+        "Subagents finished: kept because a human wrote it",
+        "human",
+    );
+    let prompt = build_agent_prompt(dir.path(), &task, "ses-new", false, Role::Executor).unwrap();
+    assert_eq!(prompt.matches("Subagents finished:").count(), 2, "{prompt}");
+    assert!(
+        prompt.contains("Subagents finished: TASK-NEW done"),
+        "{prompt}"
+    );
+    assert!(!prompt.contains("TASK-OLD"), "{prompt}");
+    assert!(!prompt.contains("Read each"), "{prompt}");
+    assert!(!prompt.contains("| id |"), "{prompt}");
+    assert!(prompt.contains("human said keep this"), "{prompt}");
+    assert!(prompt.contains("kept because a human wrote it"), "{prompt}");
+}
+
+#[test]
+fn sub_wait_resume_of_reopens_native_session_without_auto_resumes() {
+    let dir = tempfile::tempdir().unwrap();
+    let storage = Storage::new(dir.path());
+    storage.init_board().unwrap();
+    write_agent_config(
+        dir.path(),
+        r#"auto_launch:
+  enabled: true
+  default_agent: codex
+notifications:
+  enabled: false
+agents:
+  codex:
+    command: codex
+"#,
+    );
+    let mut task = storage.create_task(NewTask::titled("Wake resume")).unwrap();
+    task.agent_backend = Some("codex".into());
+    task.auto_resumes = 0;
+    task.crash_restarts = 0;
+    storage.save_task(&task).unwrap();
+
+    let sessions = SessionManager::new(dir.path());
+    let mut previous = sessions
+        .link_named_session(&task.id, "ses-waited", "waited")
+        .unwrap();
+    previous.status = kanban4ai::core::models::SessionStatus::Closed;
+    previous.ended_at = Some(previous.last_seen);
+    sessions.save_session(&previous).unwrap();
+    provenance::write_manifest(
+        &storage.provenance_dir,
+        &InputManifest {
+            session_id: previous.id.clone(),
+            backend: "codex".into(),
+            backend_session_id: Some("codex-waited-thread".into()),
+            ..InputManifest::default()
+        },
+    )
+    .unwrap();
+
+    let mut current = sessions
+        .link_named_session(&task.id, "ses-wake", "wake")
+        .unwrap();
+    current.resume_of = Some(previous.id.clone());
+    sessions.save_session(&current).unwrap();
+
+    let plan = build_launch_plan(dir.path(), &task, "ses-wake", false).unwrap();
+    assert_eq!(
+        plan.args.get(0..3),
+        Some(
+            &[
+                "exec".to_string(),
+                "resume".to_string(),
+                "codex-waited-thread".to_string()
+            ][..]
+        )
+    );
+    assert!(
+        plan.prompt.starts_with("Resume kanban4ai task"),
+        "{}",
+        plan.prompt
+    );
+    assert!(
+        !plan.prompt.contains("Before editing an existing file"),
+        "{}",
+        plan.prompt
+    );
+    assert_eq!(
+        storage.load_task(&task.id).unwrap().unwrap().auto_resumes,
+        0
+    );
+
+    let fresh = build_launch_plan(dir.path(), &task, "ses-human", false).unwrap();
+    assert!(fresh.resumed_backend_session.is_none());
+    assert!(
+        fresh.prompt.contains("Before editing an existing file"),
+        "{}",
+        fresh.prompt
+    );
+}
+
+fn post_system_kanban(root: &std::path::Path, task_id: &str, body: &str) {
+    let manager = ThreadManager::new(root).unwrap();
+    let posted = manager
+        .post(
+            task_id,
+            MessageRole::System,
+            MessageKind::Context,
+            body,
+            None,
+            vec![],
+            Some("kanban".into()),
+        )
+        .unwrap();
+    let mut thread = manager.load(task_id).unwrap();
+    thread
+        .messages
+        .iter_mut()
+        .find(|message| message.id == posted.id)
+        .unwrap()
+        .origin = Some("kanban".into());
+    manager.save(task_id, &mut thread).unwrap();
 }

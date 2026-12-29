@@ -214,6 +214,19 @@ impl ContextManager {
 /// prose addressed to the human: several kilobytes of tables and pleasantries
 /// that, being the newest message, would spend the entire budget and evict
 /// the deliberately compact progress notes the digest exists to carry.
+///
+/// A `sub wait` wake note (`author: kanban`, body starting with
+/// [`SUBAGENT_WAKE_PREFIX`]) is skipped the same way: it is a roster, and
+/// being the newest context message it would spend the whole upstream budget
+/// and evict the conclusion the digest exists to carry.
+pub const SUBAGENT_WAKE_PREFIX: &str = "Subagents finished:";
+
+/// Board wake note, not a task result. Human context that happens to share
+/// the prefix is kept: only kanban-authored notes match.
+pub fn is_kanban_subagent_wake(author: Option<&str>, body: &str) -> bool {
+    author == Some("kanban") && body.trim_start().starts_with(SUBAGENT_WAKE_PREFIX)
+}
+
 pub fn result_digest(threads: &ThreadManager, task_id: &str, budget: usize) -> Result<String> {
     let thread = threads.load(task_id)?;
     let has_agent_context = thread.messages.iter().any(|message| {
@@ -230,6 +243,7 @@ pub fn result_digest(threads: &ThreadManager, task_id: &str, budget: usize) -> R
         .filter(|message| message.kind == MessageKind::Context)
         .filter(|message| message.status != MessageStatus::Rejected)
         .filter(|message| !(has_agent_context && message.author.as_deref() == Some("agent-reply")))
+        .filter(|message| !is_kanban_subagent_wake(message.author.as_deref(), &message.body))
     {
         let body = crate::core::compaction::compact_text(message.body.trim());
         if body.is_empty() {

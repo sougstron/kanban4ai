@@ -1077,7 +1077,10 @@ impl Operations {
     /// Wake every parent session in a `sub wait` whose targets are all
     /// terminal and whose process is gone. The parent relaunches directly —
     /// its family already held the slot — and the wake is not an
-    /// auto-resume, so `auto_resumes` does not grow. Fenced on the task's
+    /// auto-resume, so `auto_resumes` does not grow. The closed session is
+    /// named on the new one (`resume_of`) so native resume can reopen it.
+    /// The note is only the waited ids and states; the live table is inserted
+    /// separately and is not copied into the thread. Fenced on the task's
     /// current session, so concurrent callers wake it exactly once.
     pub fn wake_subagent_waits(&self) -> Result<Vec<WaitWake>> {
         let session_mgr = self.session_manager();
