@@ -3007,9 +3007,13 @@ pub fn now_secs_for_tests() -> i64 {
     now_secs()
 }
 
-/// Install a snapshot into the in-memory cache, **replacing** whatever is
-/// cached wholesale and touching neither the merge logic nor the on-disk
-/// `limits.json`.
+#[cfg(debug_assertions)]
+thread_local! {
+    static TEST_SNAPSHOT: std::cell::RefCell<Option<Arc<LimitsSnapshot>>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Override the snapshot for the current test thread, independent of disk
+/// refreshes and fixtures installed by parallel tests.
 ///
 /// `#[doc(hidden)]`, debug builds only: this exists so tests can drive the
 /// executor-pool gate deterministically instead of reading the developer
@@ -3020,9 +3024,7 @@ pub fn now_secs_for_tests() -> i64 {
 #[doc(hidden)]
 #[cfg(debug_assertions)]
 pub fn set_cached_snapshot_for_tests(snapshot: LimitsSnapshot) {
-    if let Ok(mut value) = cache().lock() {
-        *value = Some(Arc::new(snapshot));
-    }
+    TEST_SNAPSHOT.set(Some(Arc::new(snapshot)));
 }
 
 fn file_stamp() -> Option<SystemTime> {
@@ -3035,6 +3037,10 @@ fn file_stamp() -> Option<SystemTime> {
 /// the file is newer than the last load — so a refresh another process
 /// landed shows up here without each process fetching providers itself.
 pub fn cached() -> Option<Arc<LimitsSnapshot>> {
+    #[cfg(debug_assertions)]
+    if let Some(snapshot) = TEST_SNAPSHOT.with_borrow(Clone::clone) {
+        return Some(snapshot);
+    }
     let stamp = file_stamp();
     let seen = DISK_STAMP.lock().ok().and_then(|seen| *seen);
     let in_memory = cache().lock().ok().and_then(|value| value.clone());

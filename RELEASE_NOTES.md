@@ -1,3 +1,27 @@
+# kanban4ai 0.9.4
+
+These notes come from the diff since 0.9.3. There were no `.changes/` logs.
+
+- Run `kanban stats --family TASK-ID` to compare a parent and its children,
+  then see totals. Parallel time counts separately for each run. Repeated
+  final usage snapshots no longer inflate totals. The report flags children
+  over `orchestration.subagents.fresh_token_budget` (100,000 uncached input
+  tokens by default). This is a soft target, not a stop condition.
+- After `sub wait`, supported backends can reopen the native conversation
+  without spending an automatic resume. Wake notes list the relevant
+  children instead of repeating the family table. Fresh prompts keep the
+  newest thread messages within `thread_context_budget_chars` (6,000 by
+  default). Set either budget to zero to disable it.
+- Prompts include the project decision index when available. Solo executors
+  still receive project instructions but skip global delegation instructions.
+- The daemon and TUI check daily for old local transcripts and build outputs
+  in landed task worktrees. Retention defaults to 30 days. Set
+  `logs_retention_days: 0` in the store config to disable cleanup.
+
+Compatibility: the new settings have defaults. Session records can include
+an optional `resume_of` pointing to the closed session. There is no change
+to task files, the sync journal schema or the sync protocol.
+
 # kanban4ai 0.9.3
 
 Notes are from the reviewed diff since 0.9.2. There were no `.changes/` logs.
