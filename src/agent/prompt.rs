@@ -1,5 +1,5 @@
 use crate::core::config::{AgentRole, BoardConfig, Config, OrchestrationSettings, PromptmaxStyle};
-use crate::core::context::{is_kanban_subagent_wake, result_digest};
+use crate::core::context::{is_kanban_subagent_wake, result_digest, result_digest_latest};
 use crate::core::error::Result;
 use crate::core::models::{Message, MessageKind, MessageStatus, Role, Task, TaskStatus};
 use crate::core::project::Roots;
@@ -398,11 +398,19 @@ fn append_decision_tool_ritual(prompt: &mut String, ask: DecisionAsk<'_>) {
 }
 
 fn append_project_decisions(roots: Roots<'_>, prompt: &mut String, ask: DecisionAsk<'_>) {
-    let Ok(index) = crate::core::decision::DecisionStore::new(roots.data_root).index_text() else {
+    let store = crate::core::decision::DecisionStore::new(roots.data_root);
+    let Ok(index) = store.index_text() else {
         append_decision_tool_ritual(prompt, ask);
         return;
     };
-    if decision_index_is_empty(&index) {
+    // A navigator with tag headers but no rules (and nothing unreadable) is
+    // dead weight in every prompt: tags without decisions point at nothing.
+    // Collapse it to the same one-liner as an empty board.
+    let no_decisions = store
+        .list(&crate::core::decision::DecisionFilter::all())
+        .is_ok_and(|decisions| decisions.is_empty())
+        && !index.contains("Unreadable (");
+    if decision_index_is_empty(&index) || no_decisions {
         prompt.push_str("\nProject decisions: none on this board. Do not run decision index.\n");
         return;
     }
@@ -1257,7 +1265,7 @@ Never put waiting --eta on subagents, never redo their work, never run done for 
             let orch = OrchestrationSettings::from_mapping(&board.orchestration);
             let max_children = orch.subagents.max_children.unwrap_or(orch.spawn.max_children);
             prompt.push_str(&format!(
-                "- The child limit is {max_children} per attempt. Count every child created during this attempt, including children you already collected. A new attempt after a Review submission starts with all slots available. Reserve a slot for independent review before spawning implementation. Two slots cover research-only work. Implementation needs at least three. If the remaining steps cannot fit, report the required increase with `\"$KANBAN_CMD\" fail {id} --session {session_id} \"Raise orchestration.subagents.max_children to <required total>\"`.\n"
+                "- The child limit is {max_children} per attempt; it counts every child created during this attempt, including children you already collected. A new attempt after a Review submission starts with all slots available. Fix-and-review cycles multiply children, so batch all review findings into ONE fix child and one re-review — never one child per finding. Reserve a slot for independent review before spawning implementation. Two slots cover research-only work. Implementation needs at least three. If the remaining steps cannot fit, report the required increase with `\"$KANBAN_CMD\" fail {id} --session {session_id} \"Raise orchestration.subagents.max_children to <required total>\"`.\n"
             ));
         }
     }
@@ -1451,7 +1459,18 @@ fn append_upstream_results(
             upstream.status.as_str(),
             upstream.title.trim()
         ));
-        let digest = result_digest(&threads, &upstream.id, per_dependency)?;
+        // A settled upstream (review/done/archive) carries only its latest
+        // entry: its fix-and-review history already served the run that lived
+        // through it and is noise downstream.
+        let digest = if matches!(
+            upstream.status,
+            TaskStatus::Review | TaskStatus::Done | TaskStatus::Archive
+        ) {
+            prompt.push_str("  (settled upstream: only its latest recorded result is shown)\n");
+            result_digest_latest(&threads, &upstream.id, per_dependency)?
+        } else {
+            result_digest(&threads, &upstream.id, per_dependency)?
+        };
         if digest.is_empty() {
             prompt.push_str("  (finished without recording a result)\n");
             continue;
@@ -1743,7 +1762,7 @@ fn append_legacy_helpers(
             child.id, child.status, child.title
         ));
         if matches!(child.status, TaskStatus::Review | TaskStatus::Done) {
-            prompt.push_str(&result_digest(&threads, &child.id, budget)?);
+            prompt.push_str(&result_digest_latest(&threads, &child.id, budget)?);
             prompt.push('\n');
         }
     }
