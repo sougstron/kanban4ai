@@ -1,3 +1,39 @@
+# kanban4ai 0.9.7
+
+Orchestration gained an `auto` role. `kanban create --role auto` (and the
+`role: auto` agent setting) lets the primary model choose after inspection
+between solo work with independent review, competing readonly hypotheses or
+parallel implementation, instead of committing to executor or orchestrator up
+front. It can finish without children and does not enable the Planner.
+
+New family reports: `kanban stats --family TASK-ID` shows parent and child
+usage, current-attempt slots, parallel capacity and a suggested next action
+alongside lifetime usage. Family cards group overlapping child lifetimes into
+waves, infer roles and fix→review transitions from title prefixes and readonly
+mode, flag budget overruns and call out three or more review cards.
+
+Subagent tooling expanded: `sub read` reads numbered lines, outlines or
+symbol declarations in the active task checkout and skips repeated overlaps
+unless `--repeat`; `sub map` publishes per-file observations (symbols, line
+ranges, facts, links, open questions) that only matching file contents reveal,
+marking other versions `STALE`; `sub review` shows reviewer seeds and finding
+history; `sub budget` shows fresh input including live usage. `sub wait --any`
+wakes the parent on the first terminal target instead of the full barrier.
+
+Fresh-input guidance for OMP children: a reminder lands on the next tool
+result at 70% and at 100% of the token target (highest level only, once per
+level per run), and OMP children spill tool output above 12 KB to an artifact,
+keeping a 3 KB head and a 5 KB tail. Both are independent of global OMP
+settings; a zero target disables reminders.
+
+`orchestration.executors` now accepts `investigation`, `implementation`,
+`fix` and `review` keys mapping to `backend/model`, applied for matching
+title prefixes after explicit launch overrides. Project overrides inherit
+with the executor group.
+
+No changes to on-disk board formats, `config.yaml`, the sync journal record
+schema or the sync protocol; peers on 0.9.6 stay compatible.
+
 # kanban4ai 0.9.6
 
 Runner logs now follow the same task even when the laptop and server assign
@@ -1642,39 +1678,5 @@ in-place update.
   `resolve_callback_binary_falls_back_to_a_literal_deleted_file`
 - `cargo fmt --all -- --check`, `cargo clippy --all-targets -- -D warnings`,
   `cargo test --locked`, `cargo build --release --locked`, and
-  `sh scripts/test-packaging.sh`
-# kanban4ai 0.6.6
 
-Orchestrated plan nodes no longer inherit the planner's large model. A
-role-less node lands on the cheap executor pool, so subtasks can fail over
-instead of every child running opus/high because the planner did.
-
-## Changed
-
-- **Plan nodes default to the cheap executor pool** (`core/config.rs`,
-  `core/operations.rs`, `core/graph.rs`, `agent/prompt.rs`, `docs/config.md`,
-  `docs/orchestration.md`; `tests/graph_test.rs`). An orchestrated node with
-  no `role:` used to copy the planner's own backend/model/effort. The planner
-  runs on a large model because planning is hard, so every subtask inherited
-  that assignment — and because the copy looked like an explicit per-task
-  pick, `apply_executor_pool` refused to touch it. New
-  `orchestration.orchestrator.default_role` (`cheap` | `middle` | `inherit`,
-  default `cheap`) picks what a role-less node is assigned. The non-empty
-  executor pools are addressable as role profiles: plan validation accepts
-  them, the orchestrator prompt lists their contents and names the default,
-  and `apply_plan` materializes candidate #0. A candidate is the node's whole
-  assignment; an unset field is the backend's default, not the planner's
-  value. `inherit` keeps the pre-0.6.6 copy. A `cheap`/`middle` value with no
-  candidates behind it falls back to inherit.
-
-## Verification coverage
-
-- role-less nodes land on cheap candidate #0 and do not glue the planner's
-  effort onto it; `role: middle` is accepted as a pool name
-  (`tests/graph_test.rs`:
-  `planned_nodes_default_to_the_cheap_pool_instead_of_the_planners_model`)
-- `default_role: inherit` still copies the planner
-  (`tests/graph_test.rs`: `default_role_inherit_keeps_the_planners_assignment`)
-- the orchestrator prompt lists pool contents and the unset-role default
-  (`tests/graph_test.rs`:
-  `the_orchestrator_prompt_lists_the_executor_pools_and_the_default_role`)
+Older notes: docs/release-history.md
