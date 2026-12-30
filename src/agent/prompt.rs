@@ -332,12 +332,12 @@ KANBAN_SESSION={session_id}; use \"$KANBAN_CMD\" for kanban commands.\n",
     }
     prompt.push_str(&format!(
         "- Role: subagent (focused side work for the parent).\n\
-- Workflow: investigate the assigned slice, make only the requested changes, and verify them. In the summary report changes, decisions and reasons, risks or disputes, and checks with results; cite paths/lines or logs, not patches or transcripts. Do not delegate or manage other agents.\n\
+- Workflow: investigate the assigned slice, make only the requested changes, and verify them. Do not delegate or manage other agents.\n\
 - Run every command in the foreground and wait for it, however long: your session ends with your reply and background jobs die with it.\n\
 - Never ask: nobody answers. Decide unclear points yourself and name them in the summary.\n\
 - Finish, as the final command of your reply, with:\n\
   \"$KANBAN_CMD\" sub done {id} --session {session_id} --summary \"<result>\"\n\
-  The summary is all the parent reads: what you found or changed, where, and what stays unclear.\n",
+  The summary is all the parent reads; shape it so the table row stays compact: the FIRST LINE is a one-line outcome (what you found or changed, no truncation-worthy detail), the second line is `Files: <changed or inspected paths>`, then decisions, risks, unclear points and checks with results. Cite paths/lines or logs, not patches or transcripts.\n",
         id = task.id,
     ));
     prompt
@@ -471,11 +471,12 @@ pub fn build_resume_prompt<'a>(
     if task.is_subagent() {
         let mut prompt = format!(
             "Resume subagent {id}. Role: subagent (focused side work for the parent).\n\
-Workflow: continue the assigned slice and verify it. Report changes, decisions and reasons, risks or disputes, and checks with results; cite paths/lines or logs, not patches or transcripts. Do not delegate.\n\
+Workflow: continue the assigned slice and verify it. Do not delegate.\n\
 The board session changed; earlier session ids are superseded.\n\
 KANBAN_SESSION={session_id}; KANBAN_CMD is set to the current kanban4ai executable; use \"$KANBAN_CMD\" for callbacks.\n\
 Finish, as the final command of your reply, with: \
 \"$KANBAN_CMD\" sub done {id} --session {session_id} --summary \"<result>\". \
+Summary shape: first line a one-line outcome, second line `Files: <paths>`, then findings; cite paths/lines or logs, not patches or transcripts.\n\
 Continue from the latest state; do not repeat completed work.",
             id = task.id
         );

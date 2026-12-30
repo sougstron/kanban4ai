@@ -103,9 +103,9 @@ fn subagent_prompt_is_short_and_carries_no_board_rules() {
     assert!(prompt.contains("Role: subagent"));
     assert!(prompt.contains("Workflow: investigate the assigned slice"));
     for requirement in [
-        "decisions and reasons",
-        "risks or disputes",
-        "checks with results",
+        "FIRST LINE is a one-line outcome",
+        "`Files: <changed or inspected paths>`",
+        "decisions, risks, unclear points and checks with results",
         "paths/lines or logs",
         "not patches or transcripts",
     ] {
