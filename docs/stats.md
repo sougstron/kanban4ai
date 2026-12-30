@@ -237,6 +237,17 @@ across runs (100000 uncached input tokens by default, 0 disables it).
 Children receive the target and the report marks excess usage `OVER`.
 It does not interrupt work or suppress required verification.
 
+OMP children receive a reminder on the next tool result at 60% (narrow
+exploration), 85% (focus on implementation and checks), and 100% (explain
+the overrun to the parent). Only the highest applicable reminder appears,
+once per level per run. A final response without another tool result cannot
+receive a reminder. Setting the target to zero disables reminders.
+
+Only OMP children use a 12 KB tool output spill threshold with a 3 KB head
+and a 5 KB tail (up to 100 tail lines). Read omitted details via the artifact
+link. This profile is independent of the token target and does not change
+global OMP settings.
+
 ## Compact CLI report
 
 Opt in with `kanban stats --compact`. Totals, time windows, task counts,

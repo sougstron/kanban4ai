@@ -572,6 +572,30 @@ pub fn build_launch_plan<'a>(
     std::fs::create_dir_all(&logs_dir)?;
     let prompt_file = logs_dir.join(format!("{session_id}.prompt.txt"));
     atomic_write_text(&prompt_file, &prompt)?;
+    if backend == "omp" && task.is_subagent() {
+        let overlay = logs_dir.join(format!("{session_id}.omp.yml"));
+        atomic_write_text(&overlay, include_str!("omp-child.yml"))?;
+        args.push(format!("--config={}", overlay.display()));
+
+        let budget = OrchestrationSettings::from_mapping(&config.orchestration)
+            .subagents
+            .fresh_token_budget;
+        if budget > 0 {
+            let previous =
+                crate::core::stats::task_analytics(roots.data_root, &task.id, task.created_at)
+                    .breakdown
+                    .input;
+            let hook = logs_dir.join(format!("{session_id}.budget.js"));
+            atomic_write_text(
+                &hook,
+                &format!(
+                    "const budget = {budget}, previous = {previous};\n{}",
+                    include_str!("omp-budget.js")
+                ),
+            )?;
+            args.push(format!("--extension={}", hook.display()));
+        }
+    }
 
     // claude, codex, opencode, the pi family (pi/omp, via `--mode json`),
     // grok (`--output-format streaming-messages-json`), and kimi
