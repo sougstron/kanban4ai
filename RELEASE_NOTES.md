@@ -1,3 +1,11 @@
+# kanban4ai 0.9.6
+
+Runner logs now follow the same task even when the laptop and server assign
+it different task numbers. This fixes HTTP 400 “Runner log task does not
+exist” for those uploads. Update both peers: log requests, snapshots and
+cache keys now use the stable task UID. Board, configuration and journal
+formats are unchanged.
+
 # kanban4ai 0.9.5
 
 These notes come from the diff since 0.9.4. There were no `.changes/` logs.
