@@ -118,6 +118,17 @@ pub fn short_elapsed(seconds: i64) -> String {
     }
 }
 
+/// The `Files:` line of a subagent's summary, if the summary follows the
+/// structured shape the subagent prompt asks for.
+pub fn files_line(task: &Task) -> Option<String> {
+    let text = task.sub_summary.as_deref().unwrap_or("").trim();
+    text.lines()
+        .skip(1)
+        .map(str::trim)
+        .find(|line| line.starts_with("Files:"))
+        .map(str::to_owned)
+}
+
 /// The first line of a subagent's summary (or its failure reason), at most
 /// `max` characters.
 pub fn summary_line(task: &Task, max: usize) -> String {
@@ -1428,7 +1439,14 @@ impl Operations {
                     state_label(task),
                     short_elapsed(subagent_elapsed(task, now)),
                     task.title.trim().replace('|', "/"),
-                    summary_line(task, 120).replace('|', "/")
+                    {
+                        let mut summary = summary_line(task, 120).replace('|', "/");
+                        if let Some(files) = files_line(task) {
+                            summary.push_str("; ");
+                            summary.push_str(&files.replace('|', "/"));
+                        }
+                        summary
+                    }
                 )
             })
             .collect();
