@@ -524,7 +524,23 @@ collecting the children. The configured subagent model applies to those child
 runs. This role block is placed before the user task and Global Settings in
 fresh and resumed prompts so generic instructions cannot silently override it.
 
-The selected primary role overrides generic delegation advice. The coordinator
+**Auto** (`--role auto`) lets the primary model choose after inspection:
+solo, local work with independent review, competing readonly hypotheses or
+parallel implementation. It can finish without children. It does not enable
+the separate Planner. For competing explanations compare reproductions and
+counterexamples, not votes. Specify scope, interfaces, constraints, acceptance
+checks, budget and evidence in each child's description.
+
+Before each wave, `kanban stats --family TASK-ID` shows current-attempt
+slots, parallel capacity and a suggested next action alongside lifetime usage.
+Live transcript figures may be incomplete. Remaining fresh input is an
+advisory target per child, not a shared monetary cap. Use `Investigation`,
+`Implementation`, `Fix` or `Review` as title prefixes. Set the corresponding
+lowercase key under `orchestration.executors` to `backend/model` in Agents.
+Explicit launch overrides win, then the purpose model, then the task's
+subagent policy. Project overrides inherit with the executor group.
+
+The selected primary role overrides generic delegation advice. In explicit Orchestrator mode the coordinator
 does not edit project files directly: it uses `"$KANBAN_CMD" sub spawn --parent
 <task> <title> --description <instructions> --readonly --from-parent` for the
 investigation, waits with `"$KANBAN_CMD" sub wait`, reads it with

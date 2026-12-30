@@ -135,6 +135,22 @@ fn spawn_requires_live_executor_session_and_ignores_legacy_policy() {
 }
 
 #[test]
+fn auto_can_finish_solo() {
+    let (_dir, ops, _) = common::ops_with_recorder(false);
+    let mut task = parent(&ops);
+    task.agent_role = Some("auto".into());
+    ops.storage.save_task(&task).unwrap();
+    record_result(&ops, &task);
+    assert_eq!(
+        ops.complete_task(&task.id, "ses-parent", true)
+            .unwrap()
+            .unwrap()
+            .status,
+        TaskStatus::Review
+    );
+}
+
+#[test]
 fn executor_role_rejects_subagent_creation() {
     let (_dir, ops, _) = common::ops_with_recorder(false);
     sub_config(&ops, "policy: forced");

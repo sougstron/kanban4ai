@@ -6753,6 +6753,17 @@ impl App {
                 });
             }
         }
+        for phase in crate::core::config::CHILD_PHASES {
+            if let Some(candidate) = config.child_candidate(phase) {
+                let key = candidate_key(&candidate);
+                if !options.iter().any(|o| o.value.as_ref() == Some(&key)) {
+                    options.push(SelectOption {
+                        label: key.clone(),
+                        value: Some(key),
+                    });
+                }
+            }
+        }
         options
     }
 
@@ -10461,7 +10472,11 @@ fn selector_index(modal: &ModalState, field: DialogField) -> Option<usize> {
         DialogField::ArbiterEffort => Some(modal.arbiter.effort_selected),
         DialogField::ArbiterAgent => Some(modal.arbiter.agent_selected),
         DialogField::ReviewerOnChanges => Some(modal.reviewer_on_changes_selected),
-        DialogField::ExecutorMiddle1
+        DialogField::SubInvestigation
+        | DialogField::SubImplementation
+        | DialogField::SubFix
+        | DialogField::SubReview
+        | DialogField::ExecutorMiddle1
         | DialogField::ExecutorMiddle2
         | DialogField::ExecutorMiddle3
         | DialogField::ExecutorCheap1
@@ -10722,6 +10737,12 @@ fn fill_settings_group(modal: &mut ModalState, config: &BoardConfig, group: Inhe
 /// slot option list populated first.
 fn fill_executor_slots(modal: &mut ModalState, config: &BoardConfig) {
     let orch = OrchestrationSettings::from_mapping(&config.orchestration);
+    for (index, phase) in crate::core::config::CHILD_PHASES.iter().enumerate() {
+        modal.executor_selected[6 + index] = config
+            .child_candidate(phase)
+            .map(|c| executor_option_index(modal, &candidate_key(&c)))
+            .unwrap_or(0);
+    }
     for slot in 0..6usize {
         let candidate = if slot < 3 {
             orch.executors.middle.get(slot)
@@ -10880,6 +10901,7 @@ fn lines_or_blank(text: &str) -> Vec<String> {
 }
 
 struct OrchestrationDraft {
+    child_models: [Option<RoleCandidate>; 4],
     executor_middle: Vec<RoleCandidate>,
     executor_cheap: Vec<RoleCandidate>,
     executor_week_percent: f64,
@@ -11032,6 +11054,12 @@ fn parse_orchestration_modal(
         ));
     }
     Ok(OrchestrationDraft {
+        child_models: [
+            parse_executor_slot(modal, DialogField::SubInvestigation)?,
+            parse_executor_slot(modal, DialogField::SubImplementation)?,
+            parse_executor_slot(modal, DialogField::SubFix)?,
+            parse_executor_slot(modal, DialogField::SubReview)?,
+        ],
         executor_middle,
         executor_cheap,
         executor_week_percent,
@@ -11359,10 +11387,10 @@ fn parse_settings_groups(
     .to_string();
     let role = textarea_text(&modal.role);
     let subagent_model = textarea_text(&modal.subagent_model);
-    if !matches!(role.as_str(), "executor" | "orchestrator") {
+    if crate::core::config::AgentRole::parse(&role).is_none() {
         return Err((
             DialogField::AgentRole,
-            "Role must be executor or orchestrator".into(),
+            "Role must be executor, auto or orchestrator".into(),
         ));
     }
     if !matches!(
@@ -11543,6 +11571,17 @@ fn apply_orchestration_draft(orch: &mut Mapping, draft: &OrchestrationDraft) {
     };
     {
         let executors = ensure_mapping(orch, "executors");
+        for (phase, candidate) in crate::core::config::CHILD_PHASES
+            .into_iter()
+            .zip(&draft.child_models)
+        {
+            if let Some(candidate) = candidate {
+                let entry = pool_entry(executors.get(phase), candidate);
+                executors.insert(phase.into(), entry);
+            } else {
+                executors.remove(phase);
+            }
+        }
         for (key, candidates) in [
             ("middle", &draft.executor_middle),
             ("cheap", &draft.executor_cheap),

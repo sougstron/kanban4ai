@@ -63,6 +63,24 @@ fn spawn(ops: &Operations, parent: &Task, title: &str) -> Task {
 }
 
 #[test]
+fn auto_can_delegate_by_purpose_and_observe_capacity() {
+    let (dir, ops, _) = common::ops_with_recorder(true);
+    let mut parent = parent(&ops);
+    parent.agent_role = Some("auto".into());
+    ops.storage.save_task(&parent).unwrap();
+    orchestration(&ops, "executors", "review: claude/haiku");
+    orchestration(&ops, "subagents", "max_children: 1");
+    let child = spawn(&ops, &parent, "Review API");
+    assert_eq!(child.agent_backend.as_deref(), Some("claude"));
+    assert_eq!(child.ai_model.as_deref(), Some("haiku"));
+    let report = stats::family_report(dir.path(), &parent, &[child], 500).unwrap();
+    assert!(
+        report.contains("slots_left=0") && report.contains("next=wait"),
+        "{report}"
+    );
+}
+
+#[test]
 fn spawn_validates_overrides_before_creating_children() {
     let (_dir, ops, _) = common::ops_with_recorder(false);
     orchestration(&ops, "roles", "research: [codex/gpt-5]");
@@ -1145,6 +1163,7 @@ fn stats_fold_subagents_into_the_parent() {
     );
     let family = stats::family_report(dir.path(), &parent, &[child], 500).unwrap();
     assert!(family.contains("600 0 0 400 0 OVER"));
+    assert!(family.contains("remaining_target=0"));
     assert!(family.contains("\"read\": 3"));
     assert!(family.contains("Wave 1:") && family.contains("implementation: children=1 fresh=600"));
     assert!(family.contains("Children: 1 fresh=600 budget_per_child=500"));

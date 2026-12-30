@@ -186,7 +186,7 @@ The Diff tab does not count; the thread itself has to be showing that end.
   a live session cannot be queued
 - `n`: New task — always created in To Do, regardless of the focused column
 - `s`: Open Project Settings from Board or Detail. The dialog is split into
-  six **tabs** — `Common │ Designer │ Reviewer │ Executor │ Decisions │ Prompt` — rendered as a
+  four **tabs** — `Common │ Agents │ Decisions │ Prompt` — rendered as a
   labelled strip with a rule under it. **Left/Right switch tabs** (wrapping at
   the ends) while picking blocks, from any field; inside a block they belong
   to the block (see *Dialog block navigation*). Tab/BackTab keep
@@ -199,19 +199,20 @@ The Diff tab does not count; the thread itself has to be showing that end.
   group's fields show the global values dimmed, and Tab, the mouse and Save
   skip them; unticking makes them editable, starting from those global
   values. See `docs/config.md` ("Inheriting settings from the global config").
-  - **Common**: project name, theme, then the agent group (default agent
-    launcher), task sorting, the thread/restart group (hide kanban messages,
+  - **Common**: project name, theme, task sorting, the thread/restart group (hide kanban messages,
     crash-restart schedule), the limits group (queue switch, the four cap
     groups), and the read-only Worktree isolation row (`available`, or
     `unavailable — <reason>`; probed once when the dialog opens, since the
     probe runs git)
-  - **Designer**: enable-for-all toggle and the designer bot's nested
+  - **Agents**: default primary agent first, including its execution role
+    (Executor, Orchestrator or Auto). Next come the designer's enable-for-all toggle and nested
     agent-settings launcher, then the promptmaxer: its enable-for-all toggle,
     the Mega checkbox (off = expanded brief) and its own launcher, whose model
-    list adds `same` (the task's own backend and model)
-  - **Reviewer**: enable-for-all toggle, launcher, where `--changes` verdicts
-    drop the task, and the review bounce cap
-  - **Executor**: the six ordered pool slots (`Middle 1st–3rd`, `Cheap
+    list adds `same` (the task's own backend and model).
+    Reviewer settings include its toggle, launcher, where `--changes` verdicts
+    drop the task, and the review bounce cap. Choose individual backend/model
+    overrides for investigation, implementation, fix and review, followed by
+    the six ordered pool slots (`Middle 1st–3rd`, `Cheap
     1st–3rd`, filterable `backend/model` selectors annotated with live quota
     numbers from the limits cache and an `(out of quota)` mark), the resolved
     `next:` order line, and the two quota floors (`Week %`, `5h %`). See
@@ -714,7 +715,7 @@ in [configuration](config.md#named-permission-presets).
 ### Agent role and subagent model
 
 The primary **Agent settings** popup in Project Settings and Global Settings
-also contains **Role** (`executor` or `orchestrator`) and **Subagent model**
+also contains **Role** (`executor`, `auto` or `orchestrator`) and **Subagent model**
 (`same`, `executor_middle`, or `executor_cheap`). Project values inherit from
 Global Settings with the other agent settings; changing the inheritance toggle,
 saving, and reopening preserves the effective values. These settings are stored
