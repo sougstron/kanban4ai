@@ -803,10 +803,14 @@ pub fn family_report(
         String::from("Task runs running_s waiting_s fresh cache_read cache_write output unsplit\n");
     let mut total = TaskAnalytics::default();
     let mut children_fresh = 0;
+    let mut fresh = HashMap::new();
+    let mut sessions = HashSet::new();
     for task in std::iter::once(parent).chain(children) {
         let row = rows.remove(task.id.as_str()).unwrap().1.finish();
         let b = row.breakdown;
         let child = task.id != parent.id;
+        sessions.extend(row.counted_sessions);
+        fresh.insert(task.id.as_str(), b.input);
         if child {
             children_fresh += b.input;
         }
@@ -855,6 +859,12 @@ pub fn family_report(
         children.len()
     )
     .unwrap();
+    use super::coordination;
+    let (reads, repeats) = coordination::read_counts(project, parent)?;
+    writeln!(out, "Source reads={reads} repeated_lines={repeats}").unwrap();
+    out.push_str(&coordination::wave_report(children, &fresh));
+    out.push_str(&coordination::review_report(project, children)?);
+    out.push_str(&coordination::tool_bytes(project, &sessions)?);
     if source.skipped_lines > 0 {
         writeln!(
             out,

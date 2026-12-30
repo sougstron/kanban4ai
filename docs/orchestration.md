@@ -735,6 +735,17 @@ alias of `kanban sub spawn`.
 
 ### Waking the parent (`sub wait`)
 
+`--any` sets `wait_trigger: any_subagent` and wakes on the first terminal
+target after the parent exits. Use explicit IDs if early collection unblocks
+independent work; otherwise keep the default barrier below.
+
+Use Investigation, Implementation, Fix and Review title prefixes. Start summary
+lines with PASS, FINDINGS or BLOCKED. Review the full task diff first. For a
+follow-up, `sub review` supplies the previous seed and finding history: compare
+the verified seed to the new snapshot, check affected dependencies, and verify
+fixes independently with test evidence. Repeat full review if the revision is
+missing, scope changes, or architecture or security boundaries change.
+
 `kanban sub wait [<id>...]` (no ids: every live subagent) declares a wait with
 **no deadline**: `wait_until` unset, `wait_trigger: subagents`,
 `wait_for: [ids]`, and exits 3 — the agent ends its reply. Exit 0 (all done)

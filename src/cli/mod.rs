@@ -753,6 +753,30 @@ enum Command {
 
 #[derive(Subcommand)]
 enum SubCommand {
+    /// Read numbered source lines (default 60), skipping previously seen lines.
+    Read {
+        file: String,
+        #[arg(long, default_value_t = 1)]
+        start: usize,
+        #[arg(long)]
+        end: Option<usize>,
+        #[arg(long, conflicts_with = "start")]
+        symbol: Option<String>,
+        #[arg(long,conflicts_with_all=["symbol","start","end"])]
+        outline: bool,
+        #[arg(long)]
+        repeat: bool,
+    },
+    /// List shared observations or publish a versioned note on a file.
+    Map {
+        file: Option<String>,
+        #[arg(long, requires = "file")]
+        note: Option<String>,
+    },
+    /// Show current fresh input across closed runs and this live session.
+    Budget,
+    /// Review revisions and finding history for this family.
+    Review,
     /// Create and start a subagent of the parent executor session. It runs
     /// outside the board queue and never appears on the board.
     Spawn {
@@ -802,6 +826,9 @@ enum SubCommand {
     /// 4 some failed or were cancelled.
     Wait {
         ids: Vec<String>,
+        /// Resume after the first terminal target rather than all.
+        #[arg(long)]
+        any: bool,
         #[arg(long)]
         session: Option<String>,
         #[arg(long)]
@@ -965,6 +992,7 @@ fn require_sub_caller(ops: &Operations, id: &str, allow_self: bool) -> Result<Ta
 fn sub_wait(
     ops: &Operations,
     ids: Vec<String>,
+    any: bool,
     session: Option<String>,
     json: bool,
 ) -> Result<ExitCode> {
@@ -978,7 +1006,13 @@ fn sub_wait(
     })?;
     let session_id = env_session(session);
     pump_subagents_with_monitors(ops);
-    let (states, waiting) = match ops.sub_wait(&parent, &session_id, &ids)? {
+    use crate::core::models::WaitTrigger;
+    let trigger = if any {
+        WaitTrigger::AnySubagent
+    } else {
+        WaitTrigger::Subagents
+    };
+    let (states, waiting) = match ops.wait_for_subagents(&parent, &session_id, &ids, trigger)? {
         crate::core::subagents::SubWait::Finished(states) => (states, false),
         crate::core::subagents::SubWait::Waiting(states) => (states, true),
     };
@@ -994,21 +1028,56 @@ fn sub_wait(
         if waiting {
             println!(
                 "Waiting declared (no deadline). End your reply now; the board relaunches you \
-                 when every awaited subagent is done, failed, or cancelled."
+                 when {} awaited subagent is done, failed, or cancelled.",
+                if any { "any" } else { "every" }
             );
         }
     }
     Ok(ExitCode::from(if waiting {
         3
-    } else if states.iter().all(|s| s.success) {
+    } else if states.iter().filter(|s| s.terminal).all(|s| s.success) {
         0
     } else {
         4
     }))
 }
 
+fn coordinate(ops: &Operations, query: crate::core::coordination::Query<'_>) -> Result<()> {
+    let id = std::env::var("KANBAN_TASK_ID")
+        .map_err(|_| KanbanError::Permission("Requires an active task session".into()))?;
+    print!("{}", ops.coordinate(&id, &env_session(None), query)?);
+    Ok(())
+}
+
 fn run_sub(ops: &Operations, command: SubCommand) -> Result<ExitCode> {
     match command {
+        SubCommand::Read {
+            file,
+            start,
+            end,
+            symbol,
+            outline,
+            repeat,
+        } => coordinate(
+            ops,
+            crate::core::coordination::Query::Read {
+                file: &file,
+                start,
+                end,
+                symbol: symbol.as_deref(),
+                outline,
+                repeat,
+            },
+        )?,
+        SubCommand::Map { file, note } => coordinate(
+            ops,
+            crate::core::coordination::Query::Map {
+                file: file.as_deref(),
+                fact: note.as_deref(),
+            },
+        )?,
+        SubCommand::Budget => coordinate(ops, crate::core::coordination::Query::Budget)?,
+        SubCommand::Review => coordinate(ops, crate::core::coordination::Query::Review)?,
         SubCommand::Spawn {
             title,
             parent,
@@ -1093,7 +1162,12 @@ fn run_sub(ops: &Operations, command: SubCommand) -> Result<ExitCode> {
                 task.sub_state.map(|s| s.as_str()).unwrap_or("done")
             );
         }
-        SubCommand::Wait { ids, session, json } => return sub_wait(ops, ids, session, json),
+        SubCommand::Wait {
+            ids,
+            any,
+            session,
+            json,
+        } => return sub_wait(ops, ids, any, session, json),
         SubCommand::Output { id, json, discard } => {
             require_sub_caller(ops, &id, false)?;
             print_output(ops, &id, json)?;
@@ -2266,7 +2340,7 @@ fn dispatch(cli: Cli) -> Result<ExitCode> {
                         .is_some_and(|t| t.is_subagent())
                 })
             {
-                return sub_wait(&ops, ids, Some(session_id), json);
+                return sub_wait(&ops, ids, false, Some(session_id), json);
             }
             loop {
                 let states = ops.wait_poll(&ids)?;

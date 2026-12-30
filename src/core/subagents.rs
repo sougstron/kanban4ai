@@ -30,6 +30,13 @@ use crate::core::storage::NewTask;
 use crate::core::timefmt;
 use crate::core::vcs;
 
+fn ready(trigger: WaitTrigger, states: &[ChildState]) -> bool {
+    match trigger {
+        WaitTrigger::Subagents => states.iter().all(|s| s.terminal),
+        WaitTrigger::AnySubagent => states.iter().any(|s| s.terminal),
+    }
+}
+
 /// `kanban sub spawn`. `from_parent: None` resolves to "not readonly": a
 /// writing subagent starts from a snapshot of the parent's worktree,
 /// uncommitted edits included.
@@ -1031,6 +1038,16 @@ impl Operations {
     /// Declares a wait with no deadline (`wait_trigger: subagents`) unless
     /// every target is already terminal.
     pub fn sub_wait(&self, parent_id: &str, session_id: &str, ids: &[String]) -> Result<SubWait> {
+        self.wait_for_subagents(parent_id, session_id, ids, WaitTrigger::Subagents)
+    }
+
+    pub fn wait_for_subagents(
+        &self,
+        parent_id: &str,
+        session_id: &str,
+        ids: &[String],
+        trigger: WaitTrigger,
+    ) -> Result<SubWait> {
         let parent = self
             .storage
             .load_task(parent_id)?
@@ -1060,14 +1077,22 @@ impl Operations {
             return Ok(SubWait::Finished(self.sub_states(&all)?));
         }
         let states = self.sub_states(&targets)?;
-        if states.iter().all(|s| s.terminal) {
+        if ready(trigger, &states) {
             return Ok(SubWait::Finished(states));
         }
         let declared = self.session_manager().set_trigger_wait(
             session_id,
-            WaitTrigger::Subagents,
+            trigger,
             targets.clone(),
-            Some(format!("subagents {}", targets.join(", "))),
+            Some(format!(
+                "{}subagents {}",
+                if trigger == WaitTrigger::AnySubagent {
+                    "any "
+                } else {
+                    ""
+                },
+                targets.join(", ")
+            )),
         )?;
         if !declared {
             return Err(KanbanError::Permission(format!(
@@ -1099,11 +1124,11 @@ impl Operations {
         let now = timefmt::now();
         let mut woken = Vec::new();
         for session in session_mgr.list_active_sessions() {
-            if session.wait_trigger != Some(WaitTrigger::Subagents) {
+            let Some(trigger) = session.wait_trigger else {
                 continue;
-            }
+            };
             let states = self.sub_states(&session.wait_for)?;
-            if !states.iter().all(|s| s.terminal) {
+            if !ready(trigger, &states) {
                 continue;
             }
             let process_gone =
@@ -1119,6 +1144,7 @@ impl Operations {
                 "Subagents finished: {}",
                 states
                     .iter()
+                    .filter(|s| s.terminal)
                     .map(|s| format!("{} {}", s.id, s.state))
                     .collect::<Vec<_>>()
                     .join(", ")
@@ -1428,19 +1454,47 @@ impl Operations {
     /// Empty when there is nothing to list.
     pub fn subagent_table(&self, parent_id: &str, open_only: bool) -> Result<String> {
         let now = timefmt::now();
-        let rows: Vec<String> = self
-            .subagents_of(parent_id)?
+        let mut children = self.subagents_of(parent_id)?;
+        let reviews = children
             .iter()
-            .filter(|task| !open_only || task.is_open_subagent())
+            .filter(|t| crate::core::coordination::phase(t) == "review")
+            .count();
+        children.retain(|task| !open_only || task.is_open_subagent());
+        let keys = children
+            .iter()
+            .map(|t| (t.id.clone(), t.created_at))
+            .collect::<Vec<_>>();
+        let usage = crate::core::stats::tasks_analytics(self.data_root(), &keys);
+        let budget = self
+            .config
+            .get_orchestration()?
+            .subagents
+            .fresh_token_budget;
+        let rows: Vec<String> = children
+            .iter()
             .map(|task| {
                 format!(
                     "| {} | {} | {} | {} | {} |",
                     task.id,
                     state_label(task),
-                    short_elapsed(subagent_elapsed(task, now)),
+                    {
+                        let mut cell = short_elapsed(subagent_elapsed(task, now));
+                        let row = &usage[&task.id];
+                        let fresh = row.breakdown.input;
+                        if !row.breakdown.is_empty() {
+                            cell.push_str(&format!(" {fresh}f"));
+                            if budget > 0 && fresh.cast_unsigned() >= budget {
+                                cell.push_str(" OVER");
+                            }
+                        }
+                        cell
+                    },
                     task.title.trim().replace('|', "/"),
                     {
                         let mut summary = summary_line(task, 120).replace('|', "/");
+                        if task.sub_state == Some(SubState::Failed) {
+                            summary.insert_str(0, "FAILED ");
+                        }
                         if let Some(files) = files_line(task) {
                             summary.push_str("; ");
                             summary.push_str(&files.replace('|', "/"));
@@ -1454,8 +1508,13 @@ impl Operations {
             return Ok(String::new());
         }
         Ok(format!(
-            "| id | state | time | title | summary |\n|---|---|---|---|---|\n{}\n",
-            rows.join("\n")
+            "| id | state | time | title | summary |\n|---|---|---|---|---|\n{}\n{}",
+            rows.join("\n"),
+            if reviews >= 3 {
+                format!("{reviews} reviews in family; check sub review before another round.\n")
+            } else {
+                String::new()
+            }
         ))
     }
 
