@@ -2357,6 +2357,34 @@ fn result_digest_skips_kanban_wake_notes() {
 }
 
 #[test]
+fn result_digest_latest_keeps_only_the_newest_entry() {
+    let dir = tempfile::tempdir().unwrap();
+    let storage = Storage::new(dir.path());
+    storage.init_board().unwrap();
+    let task = storage.create_task(NewTask::titled("Digest")).unwrap();
+    let threads = ThreadManager::new(dir.path()).unwrap();
+    for (author, body) in [
+        ("agent", "older intermediate note"),
+        ("agent", "the final conclusion"),
+    ] {
+        threads
+            .post(
+                &task.id,
+                MessageRole::Agent,
+                MessageKind::Context,
+                body,
+                None,
+                vec![],
+                Some(author.into()),
+            )
+            .unwrap();
+    }
+    let digest = kanban4ai::core::context::result_digest_latest(&threads, &task.id, 200).unwrap();
+    assert!(digest.contains("the final conclusion"), "{digest}");
+    assert!(!digest.contains("older intermediate note"), "{digest}");
+}
+
+#[test]
 fn wake_history_replays_only_the_newest_note() {
     let dir = tempfile::tempdir().unwrap();
     let storage = Storage::new(dir.path());

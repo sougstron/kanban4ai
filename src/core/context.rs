@@ -227,7 +227,27 @@ pub fn is_kanban_subagent_wake(author: Option<&str>, body: &str) -> bool {
     author == Some("kanban") && body.trim_start().starts_with(SUBAGENT_WAKE_PREFIX)
 }
 
+/// Only the newest recorded context entry: the conclusion a settled
+/// (review/done) upstream reached. Its fix-and-review history is the road
+/// there, and the road is what a downstream node never needs.
+pub fn result_digest_latest(
+    threads: &ThreadManager,
+    task_id: &str,
+    budget: usize,
+) -> Result<String> {
+    result_digest_bounded(threads, task_id, budget, 1)
+}
+
 pub fn result_digest(threads: &ThreadManager, task_id: &str, budget: usize) -> Result<String> {
+    result_digest_bounded(threads, task_id, budget, usize::MAX)
+}
+
+fn result_digest_bounded(
+    threads: &ThreadManager,
+    task_id: &str,
+    budget: usize,
+    max_messages: usize,
+) -> Result<String> {
     let thread = threads.load(task_id)?;
     let has_agent_context = thread.messages.iter().any(|message| {
         message.kind == MessageKind::Context
@@ -248,6 +268,9 @@ pub fn result_digest(threads: &ThreadManager, task_id: &str, budget: usize) -> R
         let body = crate::core::compaction::compact_text(message.body.trim());
         if body.is_empty() {
             continue;
+        }
+        if kept.len() >= max_messages {
+            break;
         }
         let remaining = budget.saturating_sub(used);
         if remaining == 0 {
