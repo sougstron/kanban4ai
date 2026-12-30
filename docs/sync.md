@@ -851,7 +851,8 @@ runs:
   поколения игнорируется, локальные receipts исключают повторное исполнение.
   HTTP stop/rerun на чужом узле также записывает intent, а не прямой proxy.
 - **Лог запуска с другого узла.** Runner-клиент раз в `sync.log_interval`
-  отправляет bounded tail через `PUT /sync/v3/logs/<project UID>/<task>`.
+  отправляет bounded tail через `PUT /sync/v3/logs/<project UID>/<task UID>`.
+  Поле `task` содержит тот же UID: локальные номера на узлах могут различаться.
   Другие клиенты получают его с сервера через GET того же пути; UI показывает
   возраст снимка. `follow=1` разрешён, когда отвечающий узел — сам runner
   или сервер. HTTP к другому клиенту и публикации логов в git нет.
@@ -908,7 +909,7 @@ runs:
 - Настройки хвоста — `sync.log_interval` (default 60 с) и
   `sync.log_tail_bytes` (default 65536; 1…1048576), локальные.
   Снимок проверяется по известному узлу, store, проекту, задаче и поколению;
-  cache — `sync/logs/<node>/<project UID>/TASK-N.json`. TUI `L` читает
+  cache — `sync/logs/<node>/<project UID>/<task UID>.json`. TUI `L` читает
   локальный лог либо хвост с сервера без блокировки UI; `q` возвращает назад.
   При недоступном сервере остаётся последний кэш с возрастом.
 
@@ -1286,7 +1287,7 @@ Node-токен привязан к клиенту в hub registry. Старые
 | GET | `/sync/v3/snapshot` | поток NDJSON (10.4) |
 | GET/PUT | `/sync/blobs/{sha256}` | content-addressed blobs; PUT до операций, GET до apply |
 | POST | `/sync/v3/bye` | `{reason,at}` |
-| PUT/GET | `/sync/v3/logs/{project_uid}/{task}` | ограниченный хвост лога runner (7.1) |
+| PUT/GET | `/sync/v3/logs/{project_uid}/{task_uid}` | ограниченный хвост лога runner (7.1) |
 
 Pull `after=N` подтверждает получение всего ≤ N: сервер записывает cursor=N.
 SSE после обрыва возобновляется с последнего **применённого** next. Сервер
