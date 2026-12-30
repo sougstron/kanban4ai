@@ -799,6 +799,22 @@ agents:
     assert!(has_arg_pair(&plan.args, "--mode", "json"));
     assert!(plan.transcript_file.is_some());
     assert!(plan.resolve_agent.is_none());
+    assert!(!plan.args.iter().any(|a| a.starts_with("--config=")));
+    assert!(!plan.args.iter().any(|a| a.starts_with("--extension=")));
+
+    let mut child = task.clone();
+    child.kind = Some(TaskKind::Subagent);
+    child.parent_task = Some(task.id.clone());
+    child.id.push_str("-1");
+    let child_plan = build_launch_plan(dir.path(), &child, "ses-omp-child", false).unwrap();
+    for flag in ["--config=", "--extension="] {
+        let path = child_plan
+            .args
+            .iter()
+            .find_map(|arg| arg.strip_prefix(flag))
+            .unwrap();
+        assert!(std::path::Path::new(path).is_file());
+    }
 }
 
 #[test]
