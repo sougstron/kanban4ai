@@ -9691,7 +9691,7 @@ impl SessionView {
                 if let Some(note) = &session.wait_note {
                     view.wait_notes.insert(task.id.clone(), note.clone());
                 }
-                if session.wait_trigger == Some(crate::core::models::WaitTrigger::Subagents) {
+                if session.wait_trigger.is_some() {
                     view.wait_subagents
                         .insert(task.id.clone(), session.wait_for.clone());
                 }

@@ -5,6 +5,7 @@ pub mod code;
 pub mod compaction;
 pub mod config;
 pub mod context;
+pub mod coordination;
 pub mod daemon;
 pub mod decision;
 pub mod error;

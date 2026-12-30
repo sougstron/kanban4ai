@@ -332,12 +332,12 @@ KANBAN_SESSION={session_id}; use \"$KANBAN_CMD\" for kanban commands.\n",
     }
     prompt.push_str(&format!(
         "- Role: subagent (focused side work for the parent).\n\
-- Workflow: investigate the assigned slice, make only the requested changes, and verify them. Do not delegate or manage other agents.\n\
+- Workflow: investigate the assigned slice, verify changes. Do not delegate.\n\
 - Run every command in the foreground and wait for it, however long: your session ends with your reply and background jobs die with it.\n\
 - Never ask: nobody answers. Decide unclear points yourself and name them in the summary.\n\
 - Finish, as the final command of your reply, with:\n\
   \"$KANBAN_CMD\" sub done {id} --session {session_id} --summary \"<result>\"\n\
-  The summary is all the parent reads; shape it so the table row stays compact: the FIRST LINE is a one-line outcome (what you found or changed, no truncation-worthy detail), the second line is `Files: <changed or inspected paths>`, then decisions, risks, unclear points and checks with results. Cite paths/lines or logs, not patches or transcripts.\n",
+  FIRST LINE is a one-line outcome starting PASS, FINDINGS or BLOCKED; second `Files: <changed or inspected paths>`, then decisions, risks, unclear points and checks with results. Cite paths/lines or logs, not patches or transcripts.\n",
         id = task.id,
     ));
     prompt
@@ -426,9 +426,10 @@ fn append_project_decisions(roots: Roots<'_>, prompt: &mut String, ask: Decision
 }
 
 fn append_child_budget(orch: &OrchestrationSettings, prompt: &mut String) {
+    prompt.push_str("\nUse sub map [FILE] [--note 'symbol:lines, fact, links, unknowns']; sub read FILE --outline|--symbol NAME|--start N --end M skips repeats (--repeat). For review/fixes see sub review; report `Finding: ID OPEN|FIXED|VERIFIED|REOPENED evidence/test` per line.");
     let budget = orch.subagents.fresh_token_budget;
     if budget > 0 {
-        prompt.push_str(&format!("\nSoft target: {budget} fresh input tokens across runs. Report overruns; never skip required checks."));
+        prompt.push_str(&format!("\nSoft target: {budget} fresh input tokens across runs (sub budget). At 70% narrow reads; at 100% report progress, remaining work and cause; never skip required checks."));
     }
     prompt.push_str("\nSearch symbols first; read targeted ranges. For large commands save full logs outside the checkout; show errors, brief excerpts and path, not dumps.\n");
 }
@@ -1251,14 +1252,15 @@ Collect existing children and continue at the next incomplete step. This workflo
             prompt.push_str(&format!(
                 "\nSubagents (side work inside this run)\n\
 Use kanban plan for a static graph of visible tasks.\n\
-- Wait for live children with `\"$KANBAN_CMD\" sub wait --session {session_id}`. On exit 3, end your reply immediately. The board relaunches you when all finish. On exit 0 or 4, continue collecting.\n\
+- Wait for live children with `\"$KANBAN_CMD\" sub wait --session {session_id}`. On exit 3, end your reply immediately. Default: wake after all; use `--any <live ids>` only if early results unblock independent work. On exit 0 or 4, continue collecting. Never check integration while writers are outstanding.\n\
 - Read terminal results with `\"$KANBAN_CMD\" sub output <id> --discard` when you only need to read \
 the result; use `\"$KANBAN_CMD\" sub merge <id>` for useful implementation. Reuse completed steps from this coordination cycle.\n\
 - Start with the changed filenames in sub output (optional per-file stats); on a clean handoff do not read the full patch. For findings, disputed decisions, suspicious files or failed checks, use targeted grep and read only the relevant hunk or failing log.\n\
 - Children start on branches seeded from your worktree and see their description and any `--context <file>` excerpts. For follow-up on a terminal child, use `\"$KANBAN_CMD\" sub send <id> <message>`.\n\
 - If investigation is still missing, run `\"$KANBAN_CMD\" sub spawn --parent {id} <title> --description <instructions> --readonly --from-parent`.\n\
 - If implementation is still needed, run `\"$KANBAN_CMD\" sub spawn --parent {id} <title> --description <instructions> --from-parent` and merge its result before review. All implementation goes through children.\n\
-- If independent review is still needed, run `\"$KANBAN_CMD\" sub spawn --parent {id} <title> --description <instructions> --readonly --from-parent` with a separate child. Instruct it to inspect the complete, untruncated task diff including merged work against the parent task baseline (the reviewer's seed is not that baseline), and report each finding with severity and file:line evidence, or explicitly no findings. Give it the baseline and any needed context. For research-only work review the findings instead. Once collected, run your own final checks.\n\
+- If independent review is still needed, run `\"$KANBAN_CMD\" sub spawn --parent {id} <title> --description <instructions> --readonly --from-parent` with a separate child. First review: inspect the complete, untruncated task diff including merged work against the parent task baseline (the reviewer's seed is not that baseline), and report each finding with severity and file:line evidence, or explicitly no findings. Give it the baseline and any needed context. For research-only work review the findings instead. Once collected, run your own final checks.\n\
+- Title prefixes: Investigation, Implementation, Fix, Review. Share versioned facts via `sub map`. Before re-review run `sub review`; pass the last independently checked seed, scope and finding IDs. Use a fresh reviewer on `git diff <checked-seed> HEAD`, affected dependencies, prior findings and integration tests. Require full review on missing/uncertain baseline, changed scope, architecture or security boundaries. Track `Finding: ID OPEN|FIXED|VERIFIED|REOPENED evidence/test` through summaries; independently verify fixes before finishing.\n\
 - Do not pass `--backend`, `--model`, or `--effort`: the board assigns the subagent model (`{}`). Wrong: `--model same`, `--model executor_cheap`, `--model codex/same`.\n\
 Never put waiting --eta on subagents, never redo their work, never run done for them. Your own done is refused while they are live.\n",
                 board.task_subagent_model(task).as_str()

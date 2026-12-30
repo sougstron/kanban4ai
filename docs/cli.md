@@ -111,10 +111,24 @@ only `sub done`). See [orchestration](orchestration.md#subagents-coresubagentsrs
 - `sub done <id> [--session S] --summary TEXT` finishes it: no Review, no
   landing, branch kept. The summary is required and non-empty; an agent's
   plain `done` from the subagent's session is refused for lack of one.
-- `sub wait [<id>...] [--session S] [--json]` waits without a deadline (no ids:
+- `sub read FILE [--start N --end M | --symbol NAME | --outline] [--repeat]`
+  reads numbered lines in the active task checkout. One-based inclusive,
+  60 lines by default. Outline and symbol search recognize common declaration
+  patterns, not full language syntax. Overlap for the same task and file hash
+  is skipped unless `--repeat` is set.
+- `sub map [FILE]` shows family observations; `sub map FILE --note TEXT`
+  publishes a symbol, line range, fact, links or open question. Only matching
+  file contents reveal the note; other versions are marked `STALE`.
+- `sub review` shows reviewer seeds and the history of summary lines
+  `Finding: ID OPEN|FIXED|VERIFIED|REOPENED evidence/test`. Reuse IDs.
+  `sub budget` shows fresh input including available live usage.
+  These tools use the current task and session environment.
+- `sub wait [<id>...] [--any] [--session S] [--json]` waits without a deadline (no ids:
   every live subagent). Exit `0` all done, `3` waiting declared — **end the
   reply now**, the board relaunches you when all are terminal — `4` some
   failed or were cancelled.
+  With `--any`, one terminal target suffices; pass explicit IDs to include
+  work that may have finished before the call. Live siblings keep running.
 - `sub output <id> [--json]` prints state, reason, branch, diff stat,
   changed files and the summary. `sub merge <id>` merges its branch into the parent's
   worktree; `sub discard <id>` drops worktree and branch.

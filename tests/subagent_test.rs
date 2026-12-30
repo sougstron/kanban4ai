@@ -216,6 +216,144 @@ fn done_skips_review_and_landing_and_wakes_the_parent() {
 }
 
 #[test]
+fn first_terminal_wakes_once_while_sibling_runs() {
+    use kanban4ai::core::models::WaitTrigger;
+    let (_dir, ops, recorder) = common::ops_with_recorder(true);
+    let parent = parent(&ops);
+    let first = spawn(&ops, &parent, "First");
+    let other = spawn(&ops, &parent, "Slow");
+    let ids = [first.id.clone(), other.id.clone()];
+    let before = launches(&recorder, &parent.id);
+    assert!(matches!(
+        ops.wait_for_subagents(&parent.id, "ses-parent", &ids, WaitTrigger::AnySubagent)
+            .unwrap(),
+        SubWait::Waiting(_)
+    ));
+    ops.reconcile_agent_exit(&parent.id, "ses-parent", 0)
+        .unwrap();
+    finish(&ops, &first.id, "PASS");
+    assert_eq!(launches(&recorder, &parent.id), before + 1);
+    assert!(load(&ops, &other.id).is_live_subagent());
+    let resumed = load(&ops, &parent.id);
+    assert!(matches!(
+        ops.wait_for_subagents(
+            &parent.id,
+            resumed.session.as_deref().unwrap(),
+            &ids,
+            WaitTrigger::AnySubagent
+        )
+        .unwrap(),
+        SubWait::Finished(_)
+    ));
+    finish(&ops, &other.id, "PASS");
+    assert_eq!(launches(&recorder, &parent.id), before + 1);
+}
+
+#[test]
+fn source_history_is_private_but_facts_follow_content() {
+    use kanban4ai::core::coordination::Query;
+    let (dir, ops, _) = common::ops_with_recorder(true);
+    let parent = parent(&ops);
+    let child = spawn(&ops, &parent, "Investigation");
+    let file = "unit.rs";
+    let p = dir.path().join(file);
+    fs::write(&p, "fn a() {}\nfn b() {}\nfn c() {}\n").unwrap();
+    let read = |start, end, repeat| Query::Read {
+        file,
+        start,
+        end: Some(end),
+        repeat,
+        outline: false,
+        symbol: None,
+    };
+    let run = |q| ops.coordinate(&parent.id, "ses-parent", q).unwrap();
+    assert!(run(read(1, 2, false)).contains("fn b"));
+    let overlap = run(read(2, 3, false));
+    assert!(!overlap.contains("fn b") && overlap.contains("fn c"));
+    assert!(run(read(2, 2, true)).contains("fn b"));
+    assert!(
+        run(Query::Read {
+            file,
+            start: 1,
+            end: None,
+            repeat: true,
+            outline: false,
+            symbol: Some("c")
+        })
+        .starts_with("3:")
+    );
+    run(Query::Map {
+        file: Some(file),
+        fact: Some("b calls a"),
+    });
+    let sibling = |q| {
+        ops.coordinate(&child.id, child.session.as_deref().unwrap(), q)
+            .unwrap()
+    };
+    assert!(sibling(read(1, 2, false)).contains("fn b"));
+    assert!(
+        sibling(Query::Map {
+            file: None,
+            fact: None
+        })
+        .contains("b calls a")
+    );
+    fs::write(&p, "fn d() {}\n").unwrap();
+    assert!(run(read(1, 1, false)).contains("fn d"));
+    let stale = sibling(Query::Map {
+        file: None,
+        fact: None,
+    });
+    assert!(stale.contains("STALE") && !stale.contains("b calls a"));
+    assert!(
+        ops.coordinate(
+            &parent.id,
+            "ses-parent",
+            Query::Read {
+                file: "/etc/passwd",
+                start: 1,
+                end: None,
+                repeat: false,
+                outline: false,
+                symbol: None
+            }
+        )
+        .is_err()
+    );
+    assert!(run(Query::Budget).contains("target=100000"));
+    let report = stats::family_report(dir.path(), &parent, &[child], 100000).unwrap();
+    assert!(report.contains("repeated_lines=3"));
+}
+
+#[test]
+fn review_history_keeps_evidence_and_counts_reopened_ids() {
+    use kanban4ai::core::coordination::Query;
+    let (dir, ops, _) = common::ops_with_recorder(true);
+    let parent = parent(&ops);
+    for (title, summary) in [
+        ("Review", "FINDINGS\nFinding: R1 OPEN file:1"),
+        ("Fix", "PASS\nFinding: R1 FIXED test_a"),
+        ("Review again", "FINDINGS\nFinding: R1 REOPENED test_b"),
+    ] {
+        let child = spawn(&ops, &parent, title);
+        finish(&ops, &child.id, summary);
+    }
+    let history = ops
+        .coordinate(&parent.id, "ses-parent", Query::Review)
+        .unwrap();
+    assert!(history.contains("R1 FIXED test_a") && history.contains("R1 REOPENED test_b"));
+    assert!(history.contains("unique=1 repeated=1"));
+    let report = stats::family_report(
+        dir.path(),
+        &parent,
+        &ops.subagents_of(&parent.id).unwrap(),
+        0,
+    )
+    .unwrap();
+    assert!(report.contains("Additional reviews=1 fix→review=1"));
+}
+
+#[test]
 fn sub_wait_wake_closes_the_old_session_before_launch() {
     let (dir, _, _) = common::ops_with_recorder(true);
     let closed_at_launch = Arc::new(Mutex::new(Vec::new()));
@@ -992,8 +1130,23 @@ fn stats_fold_subagents_into_the_parent() {
     let analytics = stats::task_analytics(dir.path(), &parent.id, parent.created_at);
     assert_eq!(analytics.subagents.count, 1);
     assert_eq!(analytics.subagents.tokens, 1000);
+    let logs = dir.path().join(".kanban/logs");
+    fs::create_dir_all(&logs).unwrap();
+    fs::write(
+        logs.join("ses-sub-usage.transcript.jsonl"),
+        r#"{"type":"tool_execution_end","toolName":"read","result":{"content":[{"text":"abc"}]}}
+{"type":"agent_end","messages":[{"text":"abc"}]}"#,
+    )
+    .unwrap();
+    assert!(
+        ops.subagent_table(&parent.id, false)
+            .unwrap()
+            .contains("600f")
+    );
     let family = stats::family_report(dir.path(), &parent, &[child], 500).unwrap();
     assert!(family.contains("600 0 0 400 0 OVER"));
+    assert!(family.contains("\"read\": 3"));
+    assert!(family.contains("Wave 1:") && family.contains("implementation: children=1 fresh=600"));
     assert!(family.contains("Children: 1 fresh=600 budget_per_child=500"));
     assert_eq!(analytics.breakdown.output, 400);
     let report = stats::load(dir.path());

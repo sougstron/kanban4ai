@@ -107,6 +107,7 @@ string_enum!(SubCollected {
 // `wait_for` subagent reached a terminal sub-state.
 string_enum!(WaitTrigger {
     Subagents => "subagents",
+    AnySubagent => "any_subagent",
 });
 
 // How a worktree-isolated task's branch stands relative to the project's
