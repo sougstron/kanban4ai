@@ -97,7 +97,7 @@ fn cap_chars(text: &str, budget: usize) -> String {
 fn require_orchestrator_role(role: AgentRole) -> Result<()> {
     if role == AgentRole::Executor {
         return Err(KanbanError::Permission(
-            "executor role is solo. Select the orchestrator role to run subagents".into(),
+            "executor role is solo. Select auto or the orchestrator role to run subagents".into(),
         ));
     }
     Ok(())
@@ -314,7 +314,17 @@ impl Operations {
             }
             let explicit =
                 request.backend.is_some() || request.model.is_some() || request.effort.is_some();
-            let profile = if explicit {
+            let purpose = super::coordination::child_phase(&request.title, request.readonly);
+            let mut request = request;
+            let candidate = (!explicit)
+                .then(|| board.child_candidate(purpose))
+                .flatten();
+            let profile = if let Some(candidate) = candidate.as_ref() {
+                request.backend = candidate.backend.clone();
+                request.model = candidate.model.clone();
+                request.effort = candidate.effort.clone();
+                None
+            } else if explicit {
                 None
             } else {
                 match board.task_subagent_model(&parent) {
@@ -336,7 +346,8 @@ impl Operations {
             } else {
                 None
             };
-            let same_backend = request.backend.is_none() || request.backend == parent.agent_backend;
+            let same_backend = candidate.is_none()
+                && (request.backend.is_none() || request.backend == parent.agent_backend);
             let context = request
                 .context
                 .as_deref()
@@ -366,7 +377,9 @@ impl Operations {
                         .effort
                         .or_else(|| same_backend.then(|| parent.ai_effort.clone()).flatten())
                 },
-                agent_name: if profile.is_none() && same_backend {
+                agent_name: if let Some(candidate) = candidate {
+                    candidate.agent
+                } else if profile.is_none() && same_backend {
                     parent.agent_name.clone()
                 } else {
                     None

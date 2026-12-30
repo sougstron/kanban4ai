@@ -337,7 +337,7 @@ KANBAN_SESSION={session_id}; use \"$KANBAN_CMD\" for kanban commands.\n",
 - Never ask: nobody answers. Decide unclear points yourself and name them in the summary.\n\
 - Finish, as the final command of your reply, with:\n\
   \"$KANBAN_CMD\" sub done {id} --session {session_id} --summary \"<result>\"\n\
-  FIRST LINE is a one-line outcome starting PASS, FINDINGS or BLOCKED; second `Files: <changed or inspected paths>`, then decisions, risks, unclear points and checks with results. Cite paths/lines or logs, not patches or transcripts.\n",
+  FIRST LINE is a one-line outcome starting PASS, FINDINGS or BLOCKED; second `Files: <changed or inspected paths>`, then Changes:, Checks: (commands and outcomes), Decisions:, Risks: (including unclear points). Cite paths/lines or logs, not patches or transcripts.\n",
         id = task.id,
     ));
     prompt
@@ -477,7 +477,7 @@ The board session changed; earlier session ids are superseded.\n\
 KANBAN_SESSION={session_id}; KANBAN_CMD is set to the current kanban4ai executable; use \"$KANBAN_CMD\" for callbacks.\n\
 Finish, as the final command of your reply, with: \
 \"$KANBAN_CMD\" sub done {id} --session {session_id} --summary \"<result>\". \
-Summary shape: first line a one-line outcome, second line `Files: <paths>`, then findings; cite paths/lines or logs, not patches or transcripts.\n\
+Summary shape: first line PASS, FINDINGS or BLOCKED and outcome, second line `Files: <paths>`, then Changes:, Checks:, Decisions:, Risks:; cite paths/lines or logs, not patches or transcripts.\n\
 Continue from the latest state; do not repeat completed work.",
             id = task.id
         );
@@ -549,7 +549,7 @@ record each dispute with \"$KANBAN_CMD\" suggest.",
         role
     };
     append_role_instructions(roots, prompt_role, task, &board, &mut prompt);
-    if role == Role::Executor && prompt_role == Role::Executor {
+    if role == Role::Executor && board.task_role(task) == AgentRole::Executor {
         append_subagent_table(roots, task, &mut prompt)?;
     }
     append_thread_delta(roots, task, previous_session_id, &mut prompt)?;
@@ -790,6 +790,7 @@ fn append_promptmax_run_facts(
         AgentRole::Executor => facts.push_str(
             "- Primary agent role: Executor (solo). The executor owns implementation, verification, and the final result; do not plan subagent delegation.\n",
         ),
+        AgentRole::Auto => facts.push_str("- Auto: recommend the least costly sufficient strategy based on risk, uncertainty and independent work. Delegation is optional.\n"),
         AgentRole::Orchestrator => facts.push_str(&format!(
             "- Primary agent role: Orchestrator (execution workflow, not the separate DAG `orchestrate` phase). It must investigate first, delegate implementation and an independent review to children, then run its own final checks. The board assigns the subagent model ({}).\n",
             board.task_subagent_model(task).as_str()
@@ -1236,11 +1237,16 @@ fn append_primary_agent_contract(
             "\nRole: executor (solo primary agent)\n\
 Workflow: inspect, implement, verify, and finish the task yourself. Do not delegate subagents; the subagent commands are not part of this role.\n",
         ),
-        AgentRole::Orchestrator => {
+        AgentRole::Auto | AgentRole::Orchestrator => {
+            let auto = board.task_role(task) == AgentRole::Auto;
+            if auto {
+                prompt.push_str("\nRole: Auto. Inspect first, then choose the least costly sufficient strategy and state why. Work solo for routine changes; for a small feature implement yourself and use one independent review unless the board reviewer covers it. For ambiguous bugs compare independent investigations. For large changes define interfaces before parallel writers. For risky refactors investigate, implement and independently review. For architecture compare alternative proposals. You may change strategy as evidence arrives. Delegation is optional; use only the applicable steps below. Collect existing children first. Always run your own final checks.\n");
+            } else {
             prompt.push_str(
                 "\nRole: orchestrator (primary execution mode distinct from the DAG `orchestrate` phase)\n\
 Collect existing children and continue at the next incomplete step. This workflow is mandatory and overrides generic solo guidance. Use child titles that identify investigation, implementation, and review.\n",
             );
+            }
             if let Some(submitted_at) = task.completed_at.as_ref() {
                 let submitted_at = crate::core::timefmt::format(submitted_at);
                 prompt.push_str(&format!(
@@ -1258,15 +1264,20 @@ the result; use `\"$KANBAN_CMD\" sub merge <id>` for useful implementation. Reus
 - Start with the changed filenames in sub output (optional per-file stats); on a clean handoff do not read the full patch. For findings, disputed decisions, suspicious files or failed checks, use targeted grep and read only the relevant hunk or failing log.\n\
 - Children start on branches seeded from your worktree and see their description and any `--context <file>` excerpts. For follow-up on a terminal child, use `\"$KANBAN_CMD\" sub send <id> <message>`.\n\
 - If investigation is still missing, run `\"$KANBAN_CMD\" sub spawn --parent {id} <title> --description <instructions> --readonly --from-parent`.\n\
-- If implementation is still needed, run `\"$KANBAN_CMD\" sub spawn --parent {id} <title> --description <instructions> --from-parent` and merge its result before review. All implementation goes through children.\n\
+- If implementation is still needed, run `\"$KANBAN_CMD\" sub spawn --parent {id} <title> --description <instructions> --from-parent` and merge its result before review. {implementation_rule}\n\
 - If independent review is still needed, run `\"$KANBAN_CMD\" sub spawn --parent {id} <title> --description <instructions> --readonly --from-parent` with a separate child. First review: inspect the complete, untruncated task diff including merged work against the parent task baseline (the reviewer's seed is not that baseline), and report each finding with severity and file:line evidence, or explicitly no findings. Give it the baseline and any needed context. For research-only work review the findings instead. Once collected, run your own final checks.\n\
 - Title prefixes: Investigation, Implementation, Fix, Review. Share versioned facts via `sub map`. Before re-review run `sub review`; pass the last independently checked seed, scope and finding IDs. Use a fresh reviewer on `git diff <checked-seed> HEAD`, affected dependencies, prior findings and integration tests. Require full review on missing/uncertain baseline, changed scope, architecture or security boundaries. Track `Finding: ID OPEN|FIXED|VERIFIED|REOPENED evidence/test` through summaries; independently verify fixes before finishing.\n\
 - Do not pass `--backend`, `--model`, or `--effort`: the board assigns the subagent model (`{}`). Wrong: `--model same`, `--model executor_cheap`, `--model codex/same`.\n\
 Never put waiting --eta on subagents, never redo their work, never run done for them. Your own done is refused while they are live.\n",
-                board.task_subagent_model(task).as_str()
+                board.task_subagent_model(task).as_str(),
+                implementation_rule = if auto { "You may also implement locally." } else { "All implementation goes through children." }
             ));
             let orch = OrchestrationSettings::from_mapping(&board.orchestration);
             let max_children = orch.subagents.max_children.unwrap_or(orch.spawn.max_children);
+            if auto {
+                prompt.push_str(&format!("- Limit: {max_children} children per attempt, depth {}. If disabled or insufficient, work locally. Reserve review capacity for risky work. Batch related fixes.\n", orch.subagents.max_depth));
+                return Ok(());
+            }
             prompt.push_str(&format!(
                 "- The child limit is {max_children} per attempt; it counts every child created during this attempt, including children you already collected. A new attempt after a Review submission starts with all slots available. Fix-and-review cycles multiply children, so batch all review findings into ONE fix child and one re-review — never one child per finding. Reserve a slot for independent review before spawning implementation. Two slots cover research-only work. Implementation needs at least three. If the remaining steps cannot fit, report the required increase with `\"$KANBAN_CMD\" fail {id} --session {session_id} \"Raise orchestration.subagents.max_children to <required total>\"`.\n"
             ));
@@ -1721,6 +1732,8 @@ fn append_spawn_helpers(
 }
 
 fn append_wave_guidance(task: &Task, prompt: &mut String) {
+    prompt.push_str(&format!("\nBefore each wave run \"$KANBAN_CMD\" stats --family {}. Decide launch, narrow/batch, wait/collect or stop using remaining slots, reported fresh tokens, repeated fixes and expected new evidence. Missing usage is unknown, not free. Never skip mandatory review.\n", task.id));
+    prompt.push_str("For competing hypotheses, give independent readonly investigators different explanations to falsify, the same observations and no sibling conclusions. Compare reproductions, counterexamples and file:line evidence, not votes. Resolve contradictions with a discriminating check before implementation.\nEach child description is a contract: goal; owned paths and exclusions; agreed interfaces; constraints; acceptance checks; time/token budget; expected evidence and result format.\n");
     prompt.push_str("\nGroup related small tasks by module. Give children file/symbol boundaries and prior findings. Spawn independent slices together within limits, then sub wait once per wave. Integrate before shared checks. Before repeating work, check collected history with \"$KANBAN_CMD\" sub list --parent ");
     prompt.push_str(&task.id);
     prompt.push_str(".\n");

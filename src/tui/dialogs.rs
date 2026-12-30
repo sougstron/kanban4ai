@@ -249,6 +249,10 @@ pub enum DialogField {
     AutoModeArbiter,
     AutoModeArbiterTimeout,
     AutoModeMaxResolverRuns,
+    SubInvestigation,
+    SubImplementation,
+    SubFix,
+    SubReview,
     ExecutorMiddle1,
     ExecutorMiddle2,
     ExecutorMiddle3,
@@ -308,9 +312,7 @@ const TASK_OPTIONS_FIELDS: [DialogField; 9] = [
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SettingsTab {
     Common,
-    Designer,
-    Reviewer,
-    Executor,
+    Agents,
     /// Project Settings only: the project's decision rules, browsable and
     /// filtered by tag.
     Decisions,
@@ -325,22 +327,18 @@ pub enum SettingsTab {
 }
 
 impl SettingsTab {
-    pub const ALL: [SettingsTab; 6] = [
+    pub const ALL: [SettingsTab; 4] = [
         SettingsTab::Common,
-        SettingsTab::Designer,
-        SettingsTab::Reviewer,
-        SettingsTab::Executor,
+        SettingsTab::Agents,
         SettingsTab::Decisions,
         SettingsTab::Instructions,
     ];
 
     /// The Global Settings strip: project controls plus global filters,
     /// prompts and sync.
-    pub const GLOBAL: [SettingsTab; 8] = [
+    pub const GLOBAL: [SettingsTab; 6] = [
         SettingsTab::Common,
-        SettingsTab::Designer,
-        SettingsTab::Reviewer,
-        SettingsTab::Executor,
+        SettingsTab::Agents,
         SettingsTab::Auto,
         SettingsTab::Instructions,
         SettingsTab::Global,
@@ -350,9 +348,7 @@ impl SettingsTab {
     pub fn label(self) -> &'static str {
         match self {
             SettingsTab::Common => "Common",
-            SettingsTab::Designer => "Designer",
-            SettingsTab::Reviewer => "Reviewer",
-            SettingsTab::Executor => "Executor",
+            SettingsTab::Agents => "Agents",
             SettingsTab::Decisions => "Decisions",
             SettingsTab::Instructions => "Prompt",
             SettingsTab::Global => "Display",
@@ -365,9 +361,7 @@ impl SettingsTab {
     fn short_label(self) -> &'static str {
         match self {
             SettingsTab::Common => "Com",
-            SettingsTab::Designer => "Des",
-            SettingsTab::Reviewer => "Rev",
-            SettingsTab::Executor => "Exe",
+            SettingsTab::Agents => "Agt",
             SettingsTab::Decisions => "Dec",
             SettingsTab::Instructions => "Prm",
             SettingsTab::Global => "Dsp",
@@ -392,12 +386,10 @@ impl SettingsTab {
 /// One settings tab's field page, Save/Cancel inclusive: the buttons render
 /// under every tab and save the whole dialog, not just the visible one. Each
 /// inheritable group leads with its "Inherit from global" checkbox.
-const SETTINGS_PAGE_COMMON_FIELDS: [DialogField; 26] = [
+const SETTINGS_PAGE_COMMON_FIELDS: [DialogField; 24] = [
     DialogField::Title,
     DialogField::Theme,
     DialogField::FollowHyprlandTheme,
-    DialogField::InheritAgent,
-    DialogField::AgentSettings,
     DialogField::InheritTaskSort,
     DialogField::TaskSort,
     DialogField::InheritDetailTab,
@@ -421,29 +413,25 @@ const SETTINGS_PAGE_COMMON_FIELDS: [DialogField; 26] = [
     DialogField::Cancel,
 ];
 
-const SETTINGS_PAGE_DESIGNER_FIELDS: [DialogField; 8] = [
+const SETTINGS_PAGE_AGENTS_FIELDS: &[DialogField] = &[
+    DialogField::InheritAgent,
+    DialogField::AgentSettings,
     DialogField::InheritDesigner,
     DialogField::DesignerEnabled,
     DialogField::DesignerAgentSettings,
     DialogField::PromptmaxEnabled,
     DialogField::PromptmaxMega,
     DialogField::PromptmaxAgentSettings,
-    DialogField::Confirm,
-    DialogField::Cancel,
-];
-
-const SETTINGS_PAGE_REVIEWER_FIELDS: [DialogField; 7] = [
     DialogField::InheritReviewer,
     DialogField::ReviewerEnabled,
     DialogField::ReviewerAgentSettings,
     DialogField::ReviewerOnChanges,
     DialogField::ReviewerMaxRounds,
-    DialogField::Confirm,
-    DialogField::Cancel,
-];
-
-const SETTINGS_PAGE_EXECUTOR_FIELDS: [DialogField; 15] = [
     DialogField::InheritExecutor,
+    DialogField::SubInvestigation,
+    DialogField::SubImplementation,
+    DialogField::SubFix,
+    DialogField::SubReview,
     DialogField::ExecutorMiddle1,
     DialogField::ExecutorMiddle2,
     DialogField::ExecutorMiddle3,
@@ -453,6 +441,35 @@ const SETTINGS_PAGE_EXECUTOR_FIELDS: [DialogField; 15] = [
     DialogField::ExecutorWeekThreshold,
     DialogField::ExecutorFiveHourThreshold,
     DialogField::InheritSubagents,
+    DialogField::SpawnMaxDepth,
+    DialogField::SpawnMaxChildren,
+    DialogField::SubagentMaxParallel,
+    DialogField::Confirm,
+    DialogField::Cancel,
+];
+const GLOBAL_SETTINGS_PAGE_AGENTS_FIELDS: &[DialogField] = &[
+    DialogField::AgentSettings,
+    DialogField::DesignerEnabled,
+    DialogField::DesignerAgentSettings,
+    DialogField::PromptmaxEnabled,
+    DialogField::PromptmaxMega,
+    DialogField::PromptmaxAgentSettings,
+    DialogField::ReviewerEnabled,
+    DialogField::ReviewerAgentSettings,
+    DialogField::ReviewerOnChanges,
+    DialogField::ReviewerMaxRounds,
+    DialogField::SubInvestigation,
+    DialogField::SubImplementation,
+    DialogField::SubFix,
+    DialogField::SubReview,
+    DialogField::ExecutorMiddle1,
+    DialogField::ExecutorMiddle2,
+    DialogField::ExecutorMiddle3,
+    DialogField::ExecutorCheap1,
+    DialogField::ExecutorCheap2,
+    DialogField::ExecutorCheap3,
+    DialogField::ExecutorWeekThreshold,
+    DialogField::ExecutorFiveHourThreshold,
     DialogField::SpawnMaxDepth,
     DialogField::SpawnMaxChildren,
     DialogField::SubagentMaxParallel,
@@ -523,14 +540,13 @@ const SETTINGS_PAGE_INSTRUCTIONS_FIELDS: [DialogField; 4] = [
 /// The Global Settings Common page: the machine-only settings first, then
 /// the global half of every inheritable group on that tab. The other tabs
 /// are the project pages minus their inherit checkbox.
-const GLOBAL_SETTINGS_PAGE_COMMON_FIELDS: [DialogField; 22] = [
+const GLOBAL_SETTINGS_PAGE_COMMON_FIELDS: [DialogField; 21] = [
     DialogField::Theme,
     DialogField::FollowHyprlandTheme,
     DialogField::EscapeToProjects,
     DialogField::ArchiveRetentionDays,
     DialogField::DecisionStaleDays,
     DialogField::UpdateCheckOnOpen,
-    DialogField::AgentSettings,
     DialogField::TaskSort,
     DialogField::DetailTabDiff,
     DialogField::Runner,
@@ -591,9 +607,7 @@ pub(crate) fn settings_page_fields(tab: SettingsTab) -> &'static [DialogField] {
         SettingsTab::Common | SettingsTab::Global | SettingsTab::Sync | SettingsTab::Auto => {
             &SETTINGS_PAGE_COMMON_FIELDS
         }
-        SettingsTab::Designer => &SETTINGS_PAGE_DESIGNER_FIELDS,
-        SettingsTab::Reviewer => &SETTINGS_PAGE_REVIEWER_FIELDS,
-        SettingsTab::Executor => &SETTINGS_PAGE_EXECUTOR_FIELDS,
+        SettingsTab::Agents => SETTINGS_PAGE_AGENTS_FIELDS,
         SettingsTab::Decisions => &SETTINGS_PAGE_DECISIONS_FIELDS,
         SettingsTab::Instructions => &SETTINGS_PAGE_INSTRUCTIONS_FIELDS,
     }
@@ -608,23 +622,7 @@ pub(crate) fn global_settings_page_fields(tab: SettingsTab) -> &'static [DialogF
         // Global Settings never shows the project's decision rules; the
         // tab is unreachable there and falls back to Common.
         SettingsTab::Decisions => &GLOBAL_SETTINGS_PAGE_COMMON_FIELDS,
-        SettingsTab::Designer => &SETTINGS_PAGE_DESIGNER_FIELDS[1..],
-        SettingsTab::Reviewer => &SETTINGS_PAGE_REVIEWER_FIELDS[1..],
-        SettingsTab::Executor => &[
-            DialogField::ExecutorMiddle1,
-            DialogField::ExecutorMiddle2,
-            DialogField::ExecutorMiddle3,
-            DialogField::ExecutorCheap1,
-            DialogField::ExecutorCheap2,
-            DialogField::ExecutorCheap3,
-            DialogField::ExecutorWeekThreshold,
-            DialogField::ExecutorFiveHourThreshold,
-            DialogField::SpawnMaxDepth,
-            DialogField::SpawnMaxChildren,
-            DialogField::SubagentMaxParallel,
-            DialogField::Confirm,
-            DialogField::Cancel,
-        ],
+        SettingsTab::Agents => GLOBAL_SETTINGS_PAGE_AGENTS_FIELDS,
         SettingsTab::Sync => &GLOBAL_SETTINGS_PAGE_SYNC_FIELDS,
         SettingsTab::Auto => &GLOBAL_SETTINGS_PAGE_AUTO_FIELDS,
     }
@@ -636,9 +634,6 @@ pub(crate) fn global_settings_page_fields(tab: SettingsTab) -> &'static [DialogF
 pub(crate) fn tab_for_field(field: DialogField) -> Option<SettingsTab> {
     match field {
         DialogField::Title
-        | DialogField::AgentSettings
-        | DialogField::AgentRole
-        | DialogField::SubagentModel
         | DialogField::Theme
         | DialogField::FollowHyprlandTheme
         | DialogField::TaskSort
@@ -656,7 +651,6 @@ pub(crate) fn tab_for_field(field: DialogField) -> Option<SettingsTab> {
         | DialogField::AutoRestartEnabled
         | DialogField::AutoRestartDelays
         | DialogField::IsolationStatus
-        | DialogField::InheritAgent
         | DialogField::InheritLimits
         | DialogField::InheritCommon
         | DialogField::InheritTaskSort
@@ -665,22 +659,30 @@ pub(crate) fn tab_for_field(field: DialogField) -> Option<SettingsTab> {
         | DialogField::ArchiveRetentionDays
         | DialogField::DecisionStaleDays
         | DialogField::UpdateCheckOnOpen => Some(SettingsTab::Common),
-        DialogField::InheritDesigner
+        DialogField::InheritAgent
+        | DialogField::AgentSettings
+        | DialogField::AgentRole
+        | DialogField::SubagentModel
+        | DialogField::InheritDesigner
         | DialogField::DesignerEnabled
         | DialogField::PromptmaxEnabled
         | DialogField::PromptmaxMega
         | DialogField::DesignerAgentSettings
-        | DialogField::PromptmaxAgentSettings => Some(SettingsTab::Designer),
+        | DialogField::PromptmaxAgentSettings => Some(SettingsTab::Agents),
         DialogField::InheritReviewer
         | DialogField::ReviewerEnabled
         | DialogField::ReviewerAgentSettings
         | DialogField::ReviewerOnChanges
-        | DialogField::ReviewerMaxRounds => Some(SettingsTab::Reviewer),
+        | DialogField::ReviewerMaxRounds => Some(SettingsTab::Agents),
         DialogField::InheritSubagents
         | DialogField::SpawnMaxDepth
         | DialogField::SpawnMaxChildren
         | DialogField::SubagentMaxParallel
         | DialogField::InheritExecutor
+        | DialogField::SubInvestigation
+        | DialogField::SubImplementation
+        | DialogField::SubFix
+        | DialogField::SubReview
         | DialogField::ExecutorMiddle1
         | DialogField::ExecutorMiddle2
         | DialogField::ExecutorMiddle3
@@ -688,7 +690,7 @@ pub(crate) fn tab_for_field(field: DialogField) -> Option<SettingsTab> {
         | DialogField::ExecutorCheap2
         | DialogField::ExecutorCheap3
         | DialogField::ExecutorWeekThreshold
-        | DialogField::ExecutorFiveHourThreshold => Some(SettingsTab::Executor),
+        | DialogField::ExecutorFiveHourThreshold => Some(SettingsTab::Agents),
         DialogField::DecisionList | DialogField::DecisionTags => Some(SettingsTab::Decisions),
         DialogField::Description | DialogField::SubagentInstructions => {
             Some(SettingsTab::Instructions)
@@ -772,7 +774,11 @@ pub(crate) fn field_group(field: DialogField) -> Option<InheritGroup> {
         | DialogField::ReviewerAgent
         | DialogField::ReviewerOnChanges
         | DialogField::ReviewerMaxRounds => Some(InheritGroup::Reviewer),
-        DialogField::ExecutorMiddle1
+        DialogField::SubInvestigation
+        | DialogField::SubImplementation
+        | DialogField::SubFix
+        | DialogField::SubReview
+        | DialogField::ExecutorMiddle1
         | DialogField::ExecutorMiddle2
         | DialogField::ExecutorMiddle3
         | DialogField::ExecutorCheap1
@@ -1248,8 +1254,8 @@ pub struct ModalState {
     /// each slot keeps its own selection and filter text. Index order is
     /// priority: 0-2 middle ("smart"), 3-5 cheap.
     pub executor_slot_options: Vec<SelectOption>,
-    pub executor_selected: [usize; 6],
-    pub executor_filters: [String; 6],
+    pub executor_selected: [usize; 10],
+    pub executor_filters: [String; 10],
     /// Remaining-percent floors a provider must clear before a pool
     /// candidate is considered usable.
     pub executor_week_threshold: Box<TextArea<'static>>,
@@ -1390,7 +1396,7 @@ impl ModalState {
             max_running_reviewer: Box::new(one_line("1")),
             max_running_executor: Box::new(one_line("3")),
             executor_slot_options: Vec::new(),
-            executor_selected: [0; 6],
+            executor_selected: [0; 10],
             executor_filters: Default::default(),
             executor_week_threshold: Box::new(one_line("5")),
             executor_five_hour_threshold: Box::new(one_line("15")),
@@ -2651,7 +2657,11 @@ impl ModalState {
             DialogField::ArbiterBackend => Some(self.arbiter.backend_filter.as_str()),
             DialogField::ReviewerModel => Some(self.reviewer.model_filter.as_str()),
             DialogField::ArbiterModel => Some(self.arbiter.model_filter.as_str()),
-            DialogField::ExecutorMiddle1
+            DialogField::SubInvestigation
+            | DialogField::SubImplementation
+            | DialogField::SubFix
+            | DialogField::SubReview
+            | DialogField::ExecutorMiddle1
             | DialogField::ExecutorMiddle2
             | DialogField::ExecutorMiddle3
             | DialogField::ExecutorCheap1
@@ -2676,7 +2686,11 @@ impl ModalState {
             DialogField::ArbiterBackend => Some(&mut self.arbiter.backend_filter),
             DialogField::ReviewerModel => Some(&mut self.reviewer.model_filter),
             DialogField::ArbiterModel => Some(&mut self.arbiter.model_filter),
-            DialogField::ExecutorMiddle1
+            DialogField::SubInvestigation
+            | DialogField::SubImplementation
+            | DialogField::SubFix
+            | DialogField::SubReview
+            | DialogField::ExecutorMiddle1
             | DialogField::ExecutorMiddle2
             | DialogField::ExecutorMiddle3
             | DialogField::ExecutorCheap1
@@ -2716,7 +2730,11 @@ impl ModalState {
             DialogField::ReviewerAgent => &self.reviewer.agent_options,
             DialogField::ArbiterAgent => &self.arbiter.agent_options,
             DialogField::ReviewerOnChanges => &self.reviewer_on_changes_options,
-            DialogField::ExecutorMiddle1
+            DialogField::SubInvestigation
+            | DialogField::SubImplementation
+            | DialogField::SubFix
+            | DialogField::SubReview
+            | DialogField::ExecutorMiddle1
             | DialogField::ExecutorMiddle2
             | DialogField::ExecutorMiddle3
             | DialogField::ExecutorCheap1
@@ -2812,7 +2830,7 @@ impl ModalState {
             DialogField::Effort => self.input_select(key, SelectorKind::Effort),
             DialogField::Agent => self.input_select(key, SelectorKind::Agent),
             DialogField::AgentRole => {
-                cycle_text(&mut self.role, &["executor", "orchestrator"], key)
+                cycle_text(&mut self.role, &["executor", "orchestrator", "auto"], key)
             }
             DialogField::SubagentModel => cycle_text(
                 &mut self.subagent_model,
@@ -2992,7 +3010,11 @@ impl ModalState {
             DialogField::AutoModeMaxResolverRuns => {
                 input_single_line(&mut self.auto_mode_max_resolver_runs, key)
             }
-            DialogField::ExecutorMiddle1
+            DialogField::SubInvestigation
+            | DialogField::SubImplementation
+            | DialogField::SubFix
+            | DialogField::SubReview
+            | DialogField::ExecutorMiddle1
             | DialogField::ExecutorMiddle2
             | DialogField::ExecutorMiddle3
             | DialogField::ExecutorCheap1
@@ -3278,7 +3300,11 @@ impl ModalState {
             DialogField::AutoModeMaxResolverRuns => &mut self.auto_mode_max_resolver_runs,
             DialogField::ExecutorWeekThreshold => &mut self.executor_week_threshold,
             DialogField::ExecutorFiveHourThreshold => &mut self.executor_five_hour_threshold,
-            DialogField::ExecutorMiddle1
+            DialogField::SubInvestigation
+            | DialogField::SubImplementation
+            | DialogField::SubFix
+            | DialogField::SubReview
+            | DialogField::ExecutorMiddle1
             | DialogField::ExecutorMiddle2
             | DialogField::ExecutorMiddle3
             | DialogField::ExecutorCheap1
@@ -4028,7 +4054,7 @@ impl ModalState {
     }
 }
 
-/// Which executor-pool slot (0-5) a settings field edits. 0-2 are the
+/// Which model slot (6-9 are child phases) a settings field edits. 0-2 are the
 /// middle "smart" pool, 3-5 the cheap working pool; index order is priority.
 pub(crate) fn executor_slot_index(field: DialogField) -> usize {
     match field {
@@ -4038,6 +4064,10 @@ pub(crate) fn executor_slot_index(field: DialogField) -> usize {
         DialogField::ExecutorCheap1 => 3,
         DialogField::ExecutorCheap2 => 4,
         DialogField::ExecutorCheap3 => 5,
+        DialogField::SubInvestigation => 6,
+        DialogField::SubImplementation => 7,
+        DialogField::SubFix => 8,
+        DialogField::SubReview => 9,
         _ => 0,
     }
 }
@@ -4113,7 +4143,11 @@ fn selector_kind(field: DialogField) -> Option<SelectorKind> {
         | DialogField::ArbiterAgent => Some(SelectorKind::Agent),
         DialogField::ChainTo => Some(SelectorKind::ChainTo),
         DialogField::ReviewerOnChanges => Some(SelectorKind::ReviewerOnChanges),
-        DialogField::ExecutorMiddle1
+        DialogField::SubInvestigation
+        | DialogField::SubImplementation
+        | DialogField::SubFix
+        | DialogField::SubReview
+        | DialogField::ExecutorMiddle1
         | DialogField::ExecutorMiddle2
         | DialogField::ExecutorMiddle3
         | DialogField::ExecutorCheap1
@@ -4778,10 +4812,23 @@ fn render_settings_form(
 ) {
     let tab = modal.settings_tab;
     let tab_strip_height = 2u16;
-    // The Executor tab opens with the resolved order the board would run
-    // right now, so the priority slots read as live data, not labels.
     let status_line = match tab {
-        SettingsTab::Executor => app.executor_pool_status_line(modal),
+        SettingsTab::Agents
+            if matches!(
+                modal.active_field(),
+                DialogField::InheritExecutor
+                    | DialogField::ExecutorMiddle1
+                    | DialogField::ExecutorMiddle2
+                    | DialogField::ExecutorMiddle3
+                    | DialogField::ExecutorCheap1
+                    | DialogField::ExecutorCheap2
+                    | DialogField::ExecutorCheap3
+                    | DialogField::ExecutorWeekThreshold
+                    | DialogField::ExecutorFiveHourThreshold
+            ) =>
+        {
+            app.executor_pool_status_line(modal)
+        }
         _ => String::new(),
     };
     let strip_height = if status_line.is_empty() {
@@ -5464,6 +5511,10 @@ fn task_field_min_height(field: DialogField) -> u16 {
         | DialogField::ArbiterBackend
         | DialogField::ReviewerModel
         | DialogField::ArbiterModel
+        | DialogField::SubInvestigation
+        | DialogField::SubImplementation
+        | DialogField::SubFix
+        | DialogField::SubReview
         | DialogField::ExecutorMiddle1
         | DialogField::ExecutorMiddle2
         | DialogField::ExecutorMiddle3
@@ -5525,7 +5576,11 @@ fn task_selector_max_height(modal: &ModalState, field: DialogField) -> u16 {
         DialogField::PromptmaxEffort => modal.promptmax.effort_options.len(),
         DialogField::DesignerAgent => modal.designer.agent_options.len(),
         DialogField::PromptmaxAgent => modal.promptmax.agent_options.len(),
-        DialogField::ExecutorMiddle1
+        DialogField::SubInvestigation
+        | DialogField::SubImplementation
+        | DialogField::SubFix
+        | DialogField::SubReview
+        | DialogField::ExecutorMiddle1
         | DialogField::ExecutorMiddle2
         | DialogField::ExecutorMiddle3
         | DialogField::ExecutorCheap1
@@ -6502,21 +6557,28 @@ fn render_selector_field(
             app.is_hovered(HitAction::ModalField(field)),
         ),
         DialogField::IsolationStatus => render_isolation_status(frame, app, modal, area),
-        DialogField::ExecutorMiddle1
+        DialogField::SubInvestigation
+        | DialogField::SubImplementation
+        | DialogField::SubFix
+        | DialogField::SubReview
+        | DialogField::ExecutorMiddle1
         | DialogField::ExecutorMiddle2
         | DialogField::ExecutorMiddle3
         | DialogField::ExecutorCheap1
         | DialogField::ExecutorCheap2
         | DialogField::ExecutorCheap3 => {
             let slot = executor_slot_index(field);
-            let pool = if slot < 3 { "Middle" } else { "Cheap" };
-            let position = (slot % 3) + 1;
+            let label = match slot {
+                0..=2 => format!("Executor · Middle {}", slot + 1),
+                3..=5 => format!("Executor · Cheap {}", slot - 2),
+                _ => format!("Subagent · {}", crate::core::config::CHILD_PHASES[slot - 6]),
+            };
             let filter = &modal.executor_filters[slot];
             let selected = modal.executor_selected[slot];
             render_select_filtered(
                 frame,
                 app,
-                &format!("Executor · {pool} {position}"),
+                &label,
                 &modal.executor_slot_options,
                 selected,
                 area,
@@ -6656,7 +6718,7 @@ fn render_agent_launcher(
     };
     let role = (slot == AgentSlot::Primary)
         .then(|| raw_textarea_text(&modal.role))
-        .filter(|role| role.trim() == "orchestrator");
+        .filter(|role| matches!(role.trim(), "orchestrator" | "auto"));
     let values = [
         modal.backend_text_for(slot),
         modal.model_text_for(slot),
@@ -6903,7 +6965,11 @@ fn register_task_options(
             modal.reviewer_on_changes_options.len(),
             modal.reviewer_on_changes_selected,
         ),
-        DialogField::ExecutorMiddle1
+        DialogField::SubInvestigation
+        | DialogField::SubImplementation
+        | DialogField::SubFix
+        | DialogField::SubReview
+        | DialogField::ExecutorMiddle1
         | DialogField::ExecutorMiddle2
         | DialogField::ExecutorMiddle3
         | DialogField::ExecutorCheap1
@@ -8372,6 +8438,10 @@ fn field_owns_vertical_arrows(field: DialogField) -> bool {
             | DialogField::ReviewerAgent
             | DialogField::ArbiterAgent
             | DialogField::ReviewerOnChanges
+            | DialogField::SubInvestigation
+            | DialogField::SubImplementation
+            | DialogField::SubFix
+            | DialogField::SubReview
             | DialogField::ExecutorMiddle1
             | DialogField::ExecutorMiddle2
             | DialogField::ExecutorMiddle3

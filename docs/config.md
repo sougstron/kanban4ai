@@ -316,7 +316,7 @@ Controls how delegating a task spawns a background agent job (shared across all 
 - `auto_complete_on_exit`: false - whether agent exit auto-completes the task
 - `default_agent`: opencode - backend used when a task has no `agent_backend`. Creating or saving a task with Default selected writes this (and that backend's model/effort/agent) onto the task
 - `model` / `models` / `agent`: opencode back-compat mirrors of `agents.opencode.*`
-- `role`: `executor` (default, solo) or `orchestrator` (delegates to subagents)
+- `role`: `executor` (default, solo), `auto` (optional delegation) or `orchestrator` (delegates to subagents)
 - `subagent_model`: `same`, `executor_middle`, or `executor_cheap`; this is the
   primary child-model choice
 

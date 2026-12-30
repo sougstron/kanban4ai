@@ -143,7 +143,7 @@ fn validate_role_fields(role: Option<&str>, subagent_model: Option<&str>) -> Res
         && AgentRole::parse(role).is_none()
     {
         return Err(KanbanError::Invalid(format!(
-            "unknown role {role:?}; use executor or orchestrator"
+            "unknown role {role:?}; use executor, auto or orchestrator"
         )));
     }
     if let Some(model) = subagent_model
@@ -1137,7 +1137,7 @@ impl Operations {
                     Role::Executor => {}
                 }
                 if target_status == TaskStatus::Review.as_str()
-                    && config.task_role(&task) == AgentRole::Orchestrator
+                    && config.task_role(&task) != AgentRole::Executor
                 {
                     return Err(KanbanError::Permission(
                         "orchestrator cannot move a task to Review; finish with kanban done"

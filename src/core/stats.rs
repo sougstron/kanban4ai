@@ -802,19 +802,49 @@ pub fn family_report(
     let mut out =
         String::from("Task runs running_s waiting_s fresh cache_read cache_write output unsplit\n");
     let mut total = TaskAnalytics::default();
+    let board = super::config::Config::new(project).load()?;
+    let orch = super::config::OrchestrationSettings::from_mapping(&board.orchestration);
+    let caps = &orch.subagents;
+    let mut used = 0;
+    let mut live = 0;
+    let mut pending = 0;
+    let mut pressure = false;
     let mut children_fresh = 0;
     let mut fresh = HashMap::new();
     let mut sessions = HashSet::new();
     for task in std::iter::once(parent).chain(children) {
         let row = rows.remove(task.id.as_str()).unwrap().1.finish();
-        let b = row.breakdown;
+        let session = task
+            .session
+            .as_deref()
+            .filter(|id| !row.counted_sessions.contains(*id));
+        let progress = session.map(|id| {
+            super::telemetry::read_session_progress(
+                project,
+                id,
+                &crate::agent::resolve_backend_name(&board, task),
+            )
+        });
+        let b = row.tokens_with_live(
+            session,
+            progress.as_ref().and_then(|p| p.breakdown.as_ref()),
+        );
+        let partial = row.unsplit_tokens > 0
+            || b.is_empty()
+            || progress.is_some_and(|p| p.breakdown.is_none());
         let child = task.id != parent.id;
         sessions.extend(row.counted_sessions);
         fresh.insert(task.id.as_str(), b.input);
         if child {
             children_fresh += b.input;
+            if parent.completed_at.is_none_or(|t| task.created_at > t) {
+                used += 1;
+                live += usize::from(task.is_live_subagent());
+                pending += usize::from(!task.is_live_subagent() && task.sub_collected.is_none());
+                pressure |= budget > 0 && b.input.cast_unsigned() >= budget;
+            }
         }
-        let flag = if child && budget > 0 && b.input.cast_unsigned() > budget {
+        let flag = if child && budget > 0 && b.input.cast_unsigned() >= budget {
             " OVER"
         } else {
             ""
@@ -833,6 +863,19 @@ pub fn family_report(
             row.unsplit_tokens
         )
         .unwrap();
+        if child && budget > 0 {
+            writeln!(
+                out,
+                "  {} {:?} remaining_target={}{}",
+                coordination::phase(task),
+                task.sub_state,
+                budget.saturating_sub(b.input.cast_unsigned()),
+                if partial { " (partial)" } else { "" }
+            )
+            .unwrap();
+        } else if partial {
+            out.push_str("  usage partial or unknown\n");
+        }
         total.breakdown.add(&b);
         total.unsplit_tokens += row.unsplit_tokens;
         total.runs += row.runs;
@@ -859,6 +902,23 @@ pub fn family_report(
         children.len()
     )
     .unwrap();
+    let slots = caps
+        .max_children
+        .unwrap_or(orch.spawn.max_children)
+        .saturating_sub(used);
+    let parallel = caps.max_parallel_per_parent.saturating_sub(live);
+    let next = if pending > 0 {
+        "collect results first"
+    } else if live > 0 && (parallel == 0 || slots == 0) {
+        "wait for running children"
+    } else if slots == 0 || caps.max_depth == 0 || parallel == 0 {
+        "stop: no capacity"
+    } else if pressure {
+        "narrow scope and batch fixes before spawning"
+    } else {
+        "spawn only for new evidence or required work; reserve review capacity"
+    };
+    writeln!(out, "Attempt: slots_left={slots} parallel_free={parallel} live={live} pending={pending} next={next}").unwrap();
     use super::coordination;
     let (reads, repeats) = coordination::read_counts(project, parent)?;
     writeln!(out, "Source reads={reads} repeated_lines={repeats}").unwrap();

@@ -105,7 +105,7 @@ fn subagent_prompt_is_short_and_carries_no_board_rules() {
     for requirement in [
         "FIRST LINE is a one-line outcome",
         "`Files: <changed or inspected paths>`",
-        "decisions, risks, unclear points and checks with results",
+        "Changes:, Checks: (commands and outcomes), Decisions:, Risks:",
         "paths/lines or logs",
         "not patches or transcripts",
     ] {
@@ -298,6 +298,21 @@ fn global_prompt_text_is_segregated_on_fresh_and_resume_prompts() {
     .unwrap();
     assert!(resumed.contains("ROLE-ONLY"));
     assert!(resumed.find("ROLE-ONLY") < resumed.find("GLOBAL-COMMON"));
+}
+
+#[test]
+fn auto_delegation_is_optional_on_launch_and_resume() {
+    let (dir, ops, _) = common::ops_with_recorder(true);
+    let mut task = parent(&ops);
+    task.agent_role = Some("auto".into());
+    for prompt in [
+        build_agent_prompt(dir.path(), &task, "ses-parent", false, Role::Executor).unwrap(),
+        build_resume_prompt(dir.path(), &task, "ses-next", "ses-parent", Role::Executor).unwrap(),
+    ] {
+        assert!(prompt.contains("Delegation is optional"));
+        assert!(prompt.contains("stats --family") && prompt.contains("counterexamples"));
+        assert!(!prompt.contains("All implementation goes through children"));
+    }
 }
 
 #[test]

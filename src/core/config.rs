@@ -514,12 +514,14 @@ pub enum AgentRole {
     #[default]
     Executor,
     Orchestrator,
+    Auto,
 }
 
 impl AgentRole {
     pub fn parse(value: &str) -> Option<Self> {
         match value.trim().to_ascii_lowercase().as_str() {
             "executor" => Some(Self::Executor),
+            "auto" => Some(Self::Auto),
             "orchestrator" => Some(Self::Orchestrator),
             _ => None,
         }
@@ -528,6 +530,7 @@ impl AgentRole {
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::Executor => "executor",
+            Self::Auto => "auto",
             Self::Orchestrator => "orchestrator",
         }
     }
@@ -539,7 +542,16 @@ impl Default for BoardConfig {
     }
 }
 
+pub(crate) const CHILD_PHASES: [&str; 4] = ["investigation", "implementation", "fix", "review"];
+
 impl BoardConfig {
+    pub(crate) fn child_candidate(&self, phase: &str) -> Option<RoleCandidate> {
+        self.orchestration
+            .get("executors")?
+            .get(phase)
+            .and_then(parse_role_candidate)
+    }
+
     fn legacy_child_setting(&self, key: &str) -> Option<&str> {
         ["subagents", "spawn"]
             .into_iter()
@@ -2090,6 +2102,24 @@ fn validate_executor_pools(
             "orchestration.executors must be a mapping (middle, cheap, thresholds), got: {executors:?}"
         )));
     };
+    for phase in CHILD_PHASES {
+        if let Some(value) = executors.get(phase).filter(|v| !v.is_null()) {
+            let candidate = parse_role_candidate(value).ok_or_else(|| {
+                KanbanError::Invalid(format!(
+                    "Invalid orchestration.executors.{phase}: expected backend/model"
+                ))
+            })?;
+            if !candidate
+                .backend
+                .is_some_and(|b| known_backends.contains(&b))
+                || candidate.model.is_none()
+            {
+                return Err(KanbanError::Invalid(format!(
+                    "Invalid backend/model for orchestration.executors.{phase}"
+                )));
+            }
+        }
+    }
     for pool in ["middle", "cheap"] {
         let pool_key = Value::String(pool.to_owned());
         let Some(value) = executors

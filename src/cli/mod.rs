@@ -127,7 +127,7 @@ enum Command {
         /// Plan this task as a graph of subtasks first (planner mode)
         #[arg(long, visible_alias = "planner")]
         orchestrator: bool,
-        /// Primary agent role: executor (solo) or orchestrator (works through subagents)
+        /// Primary agent role: executor (solo), auto or orchestrator (works through subagents)
         #[arg(long)]
         role: Option<String>,
         /// Model roster for subagents: same, executor_middle or executor_cheap
@@ -165,7 +165,7 @@ enum Command {
         /// Opt this task into the reviewer (off follows the board setting)
         #[arg(long, value_enum)]
         reviewer: Option<Toggle>,
-        /// Primary agent role: executor or orchestrator (empty follows the board setting)
+        /// Primary agent role: executor, auto or orchestrator (empty follows the board setting)
         #[arg(long)]
         role: Option<String>,
         /// Subagent model roster: same, executor_middle or executor_cheap (empty follows the board)
@@ -1768,7 +1768,7 @@ fn dispatch(cli: Cli) -> Result<ExitCode> {
             }
             if agent
                 && let (Ok(config), Ok(Some(task))) = (ops.config.load(), ops.get_task(&task_id))
-                && config.task_role(&task) == crate::core::config::AgentRole::Orchestrator
+                && config.task_role(&task) != crate::core::config::AgentRole::Executor
             {
                 return Ok(ExitCode::FAILURE);
             }

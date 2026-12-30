@@ -285,12 +285,16 @@ pub(crate) fn read_counts(project: &Path, parent: &Task) -> Result<(usize, usize
 }
 
 pub(crate) fn phase(task: &Task) -> &'static str {
-    let title = task.title.to_lowercase();
-    if title.contains("review") || title.contains("ревью") {
+    child_phase(&task.title, task.permission() == Some("readonly"))
+}
+
+pub(crate) fn child_phase(title: &str, readonly: bool) -> &'static str {
+    let title = title.to_lowercase();
+    if title.starts_with("review") || title.starts_with("ревью") {
         "review"
     } else if title.starts_with("fix") || title.starts_with("исправ") {
         "fix"
-    } else if task.permission() == Some("readonly") || title.starts_with("investigat") {
+    } else if readonly || title.starts_with("investigat") {
         "investigation"
     } else {
         "implementation"

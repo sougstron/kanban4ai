@@ -1751,17 +1751,16 @@ fn project_settings_has_separate_role_agent_launchers() {
     app.handle_key(key(KeyCode::Char('s')))
         .expect("open settings");
 
-    // Then every tab carries its own launcher and the flat role fields are
-    // gone: the primary launcher lives on Common, the role launchers on
-    // their own tabs.
-    let modal = app.modal.as_ref().expect("settings");
-    assert!(
-        modal.fields().contains(&DialogField::AgentSettings),
-        "missing AgentSettings on the Common tab"
+    let modal = app.modal.as_mut().expect("settings");
+    assert!(!modal.fields().contains(&DialogField::AgentSettings));
+    modal.set_settings_tab(SettingsTab::Agents);
+    assert_eq!(
+        modal.fields()[..2],
+        [DialogField::InheritAgent, DialogField::AgentSettings]
     );
     for (tab, field) in [
-        (SettingsTab::Designer, DialogField::DesignerAgentSettings),
-        (SettingsTab::Reviewer, DialogField::ReviewerAgentSettings),
+        (SettingsTab::Agents, DialogField::DesignerAgentSettings),
+        (SettingsTab::Agents, DialogField::ReviewerAgentSettings),
     ] {
         let modal = app.modal.as_mut().expect("settings");
         modal.set_settings_tab(tab);
@@ -1788,44 +1787,40 @@ fn settings_tabs_split_fields_and_keep_buttons_on_every_tab() {
     for (tab, contains, excludes) in [
         (
             SettingsTab::Common,
-            &[
-                DialogField::Title,
-                DialogField::AgentSettings,
-                DialogField::IsolationStatus,
-            ][..],
+            &[DialogField::Title, DialogField::IsolationStatus][..],
             &[DialogField::DesignerEnabled, DialogField::ReviewerEnabled][..],
         ),
         (
-            SettingsTab::Designer,
+            SettingsTab::Agents,
             &[
                 DialogField::DesignerEnabled,
                 DialogField::DesignerAgentSettings,
             ][..],
-            &[DialogField::Title, DialogField::ReviewerEnabled][..],
+            &[DialogField::Title][..],
         ),
         (
-            SettingsTab::Reviewer,
+            SettingsTab::Agents,
             &[
                 DialogField::ReviewerEnabled,
                 DialogField::ReviewerOnChanges,
                 DialogField::ReviewerMaxRounds,
             ][..],
-            &[DialogField::Title, DialogField::DesignerEnabled][..],
+            &[DialogField::Title][..],
         ),
         (
-            SettingsTab::Executor,
+            SettingsTab::Agents,
             &[
                 DialogField::ExecutorMiddle1,
                 DialogField::ExecutorCheap3,
                 DialogField::ExecutorWeekThreshold,
                 DialogField::ExecutorFiveHourThreshold,
             ][..],
-            &[DialogField::Title, DialogField::ReviewerEnabled][..],
+            &[DialogField::Title][..],
         ),
         (
             SettingsTab::Decisions,
             &[DialogField::DecisionList, DialogField::DecisionTags][..],
-            &[DialogField::Title, DialogField::ReviewerEnabled][..],
+            &[DialogField::Title][..],
         ),
     ] {
         app.modal.as_mut().expect("settings").set_settings_tab(tab);
@@ -1856,7 +1851,7 @@ fn settings_arrows_switch_tabs_while_picking_blocks() {
     app.handle_key(key(KeyCode::Right)).expect("next tab");
     assert_eq!(
         app.modal.as_ref().unwrap().settings_tab,
-        SettingsTab::Designer
+        SettingsTab::Agents
     );
     app.handle_key(key(KeyCode::Left)).expect("previous tab");
     assert_eq!(
@@ -1883,7 +1878,7 @@ fn settings_arrows_switch_tabs_while_picking_blocks() {
     app.handle_key(key(KeyCode::Right)).expect("next tab");
     assert_eq!(
         app.modal.as_ref().unwrap().settings_tab,
-        SettingsTab::Designer
+        SettingsTab::Agents
     );
 
     // MaxRunningPerBackend is a textarea: inside, its arrows stay put.
@@ -1924,10 +1919,10 @@ fn settings_tab_arrows_wrap_and_tab_stays_in_page() {
         SettingsTab::Common
     );
 
-    // Tab walks the Executor page to its own Cancel, then wraps within it.
+    // Tab walks the Agents page to its own Cancel, then wraps within it.
     let modal = app.modal.as_mut().unwrap();
-    modal.set_settings_tab(SettingsTab::Executor);
-    assert_eq!(modal.active_field(), DialogField::InheritExecutor);
+    modal.set_settings_tab(SettingsTab::Agents);
+    assert_eq!(modal.active_field(), DialogField::InheritAgent);
     for _ in 0..(modal
         .fields()
         .iter()
@@ -1943,12 +1938,12 @@ fn settings_tab_arrows_wrap_and_tab_stays_in_page() {
     );
     assert_eq!(
         app.modal.as_ref().unwrap().settings_tab,
-        SettingsTab::Executor
+        SettingsTab::Agents
     );
     app.handle_key(key(KeyCode::Tab)).expect("wrap in page");
     assert_eq!(
         app.modal.as_ref().unwrap().active_field(),
-        DialogField::InheritExecutor
+        DialogField::InheritAgent
     );
 }
 
@@ -1960,31 +1955,31 @@ fn settings_tab_click_switches_tabs_and_field_click_focuses() {
     app.handle_key(key(KeyCode::Char('s')))
         .expect("open settings");
     let _ = render_at(&mut app, 120, 32);
-    let tab_hit = modal_hitbox(&app, HitAction::ModalTab(SettingsTab::Executor));
+    let tab_hit = modal_hitbox(&app, HitAction::ModalTab(SettingsTab::Agents));
     app.handle_mouse(MouseEvent {
         kind: MouseEventKind::Down(MouseButton::Left),
         column: tab_hit.x,
         row: tab_hit.y,
         modifiers: KeyModifiers::NONE,
     })
-    .expect("click Executor tab");
+    .expect("click Agents tab");
     assert_eq!(
         app.modal.as_ref().unwrap().settings_tab,
-        SettingsTab::Executor
+        SettingsTab::Agents
     );
 
     let _ = render_at(&mut app, 120, 32);
-    let field_hit = modal_hitbox(&app, HitAction::ModalField(DialogField::ExecutorMiddle1));
+    let field_hit = modal_hitbox(&app, HitAction::ModalField(DialogField::AgentSettings));
     app.handle_mouse(MouseEvent {
         kind: MouseEventKind::Down(MouseButton::Left),
         column: field_hit.x,
         row: field_hit.y,
         modifiers: KeyModifiers::NONE,
     })
-    .expect("click Middle 1st slot");
+    .expect("click primary agent");
     assert_eq!(
         app.modal.as_ref().unwrap().active_field(),
-        DialogField::ExecutorMiddle1
+        DialogField::Backend
     );
 }
 
@@ -1998,7 +1993,7 @@ fn settings_validation_error_focuses_the_field_tab() {
     {
         let modal = app.modal.as_mut().expect("settings");
         *modal.max_running_total = TextArea::new(vec!["not-a-number".to_string()]);
-        modal.set_settings_tab(SettingsTab::Executor);
+        modal.set_settings_tab(SettingsTab::Agents);
         modal.field_index = modal.fields().len() - 2;
     }
     app.handle_key(key(KeyCode::Enter)).expect("save rejected");
@@ -2020,7 +2015,7 @@ fn settings_alt_arrows_switch_tabs_from_owning_fields() {
     app.handle_key(alt_key(KeyCode::Right)).expect("alt right");
     assert_eq!(
         app.modal.as_ref().unwrap().settings_tab,
-        SettingsTab::Designer
+        SettingsTab::Agents
     );
     app.handle_key(alt_key(KeyCode::Left)).expect("alt left");
     assert_eq!(
@@ -2036,12 +2031,12 @@ fn settings_alt_arrows_switch_tabs_from_owning_fields() {
     app.handle_key(alt_key(KeyCode::Right)).expect("alt right");
     assert_eq!(
         app.modal.as_ref().unwrap().settings_tab,
-        SettingsTab::Designer
+        SettingsTab::Agents
     );
 
     // From a filtered selector (owns both arrows).
     let modal = app.modal.as_mut().unwrap();
-    modal.set_settings_tab(SettingsTab::Designer);
+    modal.set_settings_tab(SettingsTab::Agents);
     modal.focus_field(DialogField::DesignerBackend);
     app.handle_key(alt_key(KeyCode::Left)).expect("alt left");
     assert_eq!(
@@ -2339,18 +2334,19 @@ fn settings_edits_survive_tab_round_trips_and_one_save_persists_all() {
         .expect("open settings");
     {
         let modal = app.modal.as_mut().expect("settings");
-        modal.set_settings_tab(SettingsTab::Designer);
+        modal.set_settings_tab(SettingsTab::Agents);
         modal.designer_enabled = true;
     }
     {
         let modal = app.modal.as_mut().expect("settings");
-        modal.set_settings_tab(SettingsTab::Executor);
+        modal.set_settings_tab(SettingsTab::Agents);
         let sonnet = modal
             .executor_slot_options
             .iter()
             .position(|option| option.value.as_deref() == Some("claude/sonnet"))
             .expect("claude/sonnet option");
         modal.executor_selected[3] = sonnet;
+        modal.executor_selected[6..].fill(sonnet);
         *modal.executor_week_threshold = TextArea::new(vec!["9".to_string()]);
     }
 
@@ -2358,13 +2354,13 @@ fn settings_edits_survive_tab_round_trips_and_one_save_persists_all() {
     {
         let modal = app.modal.as_mut().expect("settings");
         modal.set_settings_tab(SettingsTab::Common);
-        modal.set_settings_tab(SettingsTab::Executor);
+        modal.set_settings_tab(SettingsTab::Agents);
     }
     let modal = app.modal.as_ref().expect("settings");
     assert!(modal.designer_enabled);
     assert_eq!(modal.executor_week_threshold.lines(), ["9"]);
 
-    // Save from the Executor tab persists both tabs' edits.
+    // Save persists all agent groups.
     let modal = app.modal.as_mut().expect("settings");
     modal.field_index = modal.fields().len() - 2;
     app.handle_key(key(KeyCode::Enter)).expect("save settings");
@@ -2372,6 +2368,12 @@ fn settings_edits_survive_tab_round_trips_and_one_save_persists_all() {
     let saved = app.ops.config.load_fresh().expect("reload");
     let orch = crate::core::config::OrchestrationSettings::from_mapping(&saved.orchestration);
     assert!(orch.designer.enabled);
+    for phase in crate::core::config::CHILD_PHASES {
+        assert_eq!(
+            saved.child_candidate(phase).unwrap().model.as_deref(),
+            Some("sonnet")
+        );
+    }
     assert_eq!(
         orch.executors
             .cheap
@@ -2423,14 +2425,8 @@ fn settings_tab_pages_render() {
         .expect("open settings");
     insta::assert_snapshot!("settings_tab_common", render_at(&mut app, 80, 24));
     let modal = app.modal.as_mut().unwrap();
-    modal.set_settings_tab(SettingsTab::Designer);
-    insta::assert_snapshot!("settings_tab_designer", render_at(&mut app, 80, 24));
-    let modal = app.modal.as_mut().unwrap();
-    modal.set_settings_tab(SettingsTab::Reviewer);
-    insta::assert_snapshot!("settings_tab_reviewer", render_at(&mut app, 80, 24));
-    let modal = app.modal.as_mut().unwrap();
-    modal.set_settings_tab(SettingsTab::Executor);
-    insta::assert_snapshot!("settings_tab_executor", render_at(&mut app, 80, 24));
+    modal.set_settings_tab(SettingsTab::Agents);
+    insta::assert_snapshot!("settings_tab_agents", render_at(&mut app, 80, 24));
     let modal = app.modal.as_mut().unwrap();
     modal.set_settings_tab(SettingsTab::Decisions);
     insta::assert_snapshot!("settings_tab_decisions", render_at(&mut app, 80, 24));
@@ -3628,7 +3624,7 @@ fn settings_decisions_tab_keeps_tab_strip_behavior() {
     app.handle_key(key(KeyCode::Left)).unwrap();
     assert_eq!(
         app.modal.as_ref().unwrap().settings_tab,
-        SettingsTab::Executor
+        SettingsTab::Agents
     );
 }
 
@@ -3741,7 +3737,7 @@ fn settings_executor_tab_annotates_slots_with_live_quota() {
     app.handle_key(key(KeyCode::Char('s')))
         .expect("open settings");
     let modal = app.modal.as_mut().expect("settings");
-    modal.set_settings_tab(SettingsTab::Executor);
+    modal.set_settings_tab(SettingsTab::Agents);
     modal.focus_field(DialogField::ExecutorMiddle1);
     // Only the first slot's first options fit the frame; filter it down to
     // the claude pairs so their annotations are on screen.
@@ -4052,10 +4048,8 @@ fn settings_hotkey_navigates_fields_and_reloads_backend_defaults() {
     assert_eq!(modal.title_text(), "Existing project");
     assert_eq!(modal.backend_text().as_deref(), Some("opencode"));
 
-    for _ in 0..4 {
-        app.handle_key(key(KeyCode::Tab))
-            .expect("theme, hyprland box, inherit box, agent settings");
-    }
+    app.handle_key(key(KeyCode::Right)).unwrap();
+    app.handle_key(key(KeyCode::Tab)).unwrap();
     assert_eq!(
         app.modal.as_ref().unwrap().active_field(),
         DialogField::AgentSettings
@@ -14607,7 +14601,7 @@ fn inherited_settings_tab_renders_dimmed_global_values() {
     app.modal
         .as_mut()
         .unwrap()
-        .set_settings_tab(SettingsTab::Designer);
+        .set_settings_tab(SettingsTab::Agents);
     insta::assert_snapshot!(
         "settings_tab_designer_inherited",
         render_at(&mut app, 80, 24)
@@ -14708,13 +14702,9 @@ fn global_settings_edit_and_save_the_inheritable_groups() {
         assert!(!modal.fields().contains(&DialogField::Title));
         *modal.spawn_max_children = TextArea::new(vec!["12".to_string()]);
         *modal.max_running_total = TextArea::new(vec!["9".to_string()]);
-        modal.set_settings_tab(SettingsTab::Designer);
-        assert_eq!(modal.active_field(), DialogField::DesignerEnabled);
+        modal.set_settings_tab(SettingsTab::Agents);
+        assert_eq!(modal.active_field(), DialogField::AgentSettings);
     }
-    app.modal
-        .as_mut()
-        .unwrap()
-        .set_settings_tab(SettingsTab::Common);
     app.modal
         .as_mut()
         .unwrap()
@@ -14731,7 +14721,7 @@ fn global_settings_edit_and_save_the_inheritable_groups() {
     app.modal
         .as_mut()
         .unwrap()
-        .set_settings_tab(SettingsTab::Designer);
+        .focus_field(DialogField::DesignerEnabled);
     app.handle_key(key(KeyCode::Char(' ')))
         .expect("enable designer");
     app.modal
@@ -14802,12 +14792,14 @@ fn project_agent_settings_inherit_and_round_trip() {
             DialogField::SubagentModel,
         ]
     );
-    // Enter opens each role/model block; Space then cycles its value.
+    // Cycle through Auto before wrapping to executor.
     app.modal
         .as_mut()
         .unwrap()
         .focus_field(DialogField::AgentRole);
     app.handle_key(key(KeyCode::Enter)).unwrap();
+    app.handle_key(key(KeyCode::Char(' '))).unwrap();
+    assert_eq!(app.modal.as_ref().unwrap().role.lines()[0], "auto");
     app.handle_key(key(KeyCode::Char(' '))).unwrap();
     app.handle_key(key(KeyCode::Tab)).unwrap();
     app.handle_key(key(KeyCode::Enter)).unwrap();
@@ -16305,7 +16297,7 @@ fn fanout_project_settings_snapshots() {
     app.modal
         .as_mut()
         .unwrap()
-        .set_settings_tab(SettingsTab::Executor);
+        .set_settings_tab(SettingsTab::Agents);
     app.modal
         .as_mut()
         .unwrap()
@@ -16338,7 +16330,7 @@ fn fanout_global_settings_snapshot() {
     app.modal
         .as_mut()
         .unwrap()
-        .set_settings_tab(SettingsTab::Executor);
+        .set_settings_tab(SettingsTab::Agents);
     app.modal
         .as_mut()
         .unwrap()
@@ -17160,7 +17152,7 @@ fn settings_designer_tab_edits_and_saves_the_promptmaxer() {
     app.modal
         .as_mut()
         .unwrap()
-        .set_settings_tab(SettingsTab::Designer);
+        .set_settings_tab(SettingsTab::Agents);
     insta::assert_snapshot!(
         "settings_tab_designer_promptmax",
         render_at(&mut app, 80, 40)
