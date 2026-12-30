@@ -210,6 +210,11 @@ pub(crate) fn board_peers(root: &Path) -> Result<Vec<BoardPeer>> {
             let pending = own.saturating_sub(cursor["pushed"].as_u64().unwrap_or(0));
             if let Some(node) = nodes.iter_mut().find(|n| n.role == NodeRole::Server) {
                 node.pending = pending;
+                // The server's own presence does not imply this client's
+                // last exchange succeeded.
+                if let Some(code) = status["code"].as_str() {
+                    node.code = code.into();
+                }
             } else {
                 nodes.insert(
                     0,
