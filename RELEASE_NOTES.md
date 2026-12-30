@@ -1,3 +1,16 @@
+# kanban4ai 0.9.5
+
+These notes come from the diff since 0.9.4. There were no `.changes/` logs.
+
+- Clearing a draft no longer blocks synchronization. Update the receiving
+  server as well as clients so queued changes can be applied.
+- Large journal entries no longer cause the next operation number to be
+  reused. This prevents new collisions; it does not repair existing ones.
+- A successful presence check no longer hides a failed sync. The error
+  clears after a successful exchange.
+
+No board, configuration, journal format or protocol changes.
+
 # kanban4ai 0.9.4
 
 These notes come from the diff since 0.9.3. There were no `.changes/` logs.

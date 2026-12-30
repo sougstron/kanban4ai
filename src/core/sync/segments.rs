@@ -107,21 +107,34 @@ fn last_complete_line(path: &Path) -> Result<Option<String>> {
     if len == 0 {
         return Ok(None);
     }
-    let start = len.saturating_sub(64 * 1024);
-    file.seek(SeekFrom::Start(start))?;
+    // A large record can fill the entire tail window. Only fall back to
+    // the previous segment if this one really has no complete record.
+    let mut window = 64 * 1024_u64;
     let mut bytes = Vec::new();
-    file.read_to_end(&mut bytes)?;
-    if start > 0 {
-        if let Some(pos) = bytes.iter().position(|b| *b == b'\n') {
-            bytes.drain(..=pos);
+    loop {
+        let start = len.saturating_sub(window);
+        file.seek(SeekFrom::Start(start))?;
+        bytes.clear();
+        file.read_to_end(&mut bytes)?;
+        let offset = if start == 0 {
+            0
+        } else {
+            bytes
+                .iter()
+                .position(|&b| b == b'\n')
+                .map_or(bytes.len(), |i| i + 1)
+        };
+        if let Some(line) = bytes[offset..]
+            .rsplit(|&b| b == b'\n')
+            .find(|l| !l.is_empty())
+        {
+            return Ok(Some(String::from_utf8_lossy(line).into_owned()));
         }
+        if start == 0 {
+            return Ok(None);
+        }
+        window = window.saturating_mul(2);
     }
-    let text = String::from_utf8_lossy(&bytes);
-    Ok(text
-        .lines()
-        .rev()
-        .find(|l| !l.is_empty())
-        .map(str::to_owned))
 }
 
 fn line_seq(line: &str) -> Result<u64> {
