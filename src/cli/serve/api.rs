@@ -481,6 +481,7 @@ async fn fetch_log(root: &Path, id: &str, task: &str, node_id: &str) -> Result<L
     if journal.node.role == NodeRole::Server {
         return runner_log::cached_tail(&root.join("projects").join(id), task, node_id);
     }
+    let task = crate::core::sync::task_uid(&*journal.state()?, &uid, task);
     let config = discovery::config(root)?;
     let peer = config
         .target
@@ -516,7 +517,6 @@ async fn fetch_log(root: &Path, id: &str, task: &str, node_id: &str) -> Result<L
         if snapshot.node_id != node_id || snapshot.project != uid || snapshot.task != task {
             return Err(invalid("SYNC_STORE_MISMATCH: log identity differs"));
         }
-        runner_log::validate_snapshot(root, &snapshot)?;
         runner_log::cache_snapshot(root, &snapshot)?;
         return Ok(snapshot);
     }

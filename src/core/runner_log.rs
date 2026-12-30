@@ -91,6 +91,7 @@ pub struct Snapshot {
     pub node_id: String,
     /// Stable project UID, never a machine-local path or display alias.
     pub project: String,
+    /// Stable task UID, not the runner's display ID.
     pub task: String,
     /// Reject a cached tail from an earlier run, including on the same node.
     pub generation: u64,
@@ -173,6 +174,20 @@ pub fn latest_run(board: &Path, task: &str) -> Result<RunDescriptor> {
         .ok_or_else(|| invalid("RUNNER_LOG_UNAVAILABLE: Task has no runner log"))
 }
 
+pub(crate) fn resolve_task(
+    state: &super::sync::JournalState,
+    project: &str,
+    uid: &str,
+) -> Result<String> {
+    let task = super::sync::task_display(state, project, uid);
+    // Unknown UIDs fall back to their literal value for legacy tasks. Never
+    // let that fallback select a display number assigned to a different UID.
+    if super::sync::task_uid(state, project, &task) != uid {
+        return Err(invalid("Runner log task identity differs"));
+    }
+    Ok(task)
+}
+
 pub fn validate_snapshot(store: &Path, snapshot: &Snapshot) -> Result<()> {
     if !super::sync::enabled(store) {
         return Err(invalid("Runner log owner is not paired with this store"));
@@ -201,13 +216,14 @@ pub fn validate_snapshot(store: &Path, snapshot: &Snapshot) -> Result<()> {
         .find(|(_, uid)| **uid == snapshot.project)
         .map(|(alias, _)| alias)
         .ok_or_else(|| invalid("Runner log project is not registered"))?;
+    let task = resolve_task(&state, &snapshot.project, &snapshot.task)?;
     if Storage::new(store.join("projects").join(alias))
-        .load_task(&snapshot.task)?
+        .load_task(&task)?
         .is_none()
     {
         return Err(invalid("Runner log task does not exist"));
     }
-    let run = owned_latest_run(store, alias, &snapshot.task, &snapshot.node_id)?;
+    let run = owned_latest_run(store, alias, &task, &snapshot.node_id)?;
     if run.started_at.is_none() {
         return Err(invalid("Runner log run has not started"));
     }
@@ -235,13 +251,13 @@ pub fn cached_tail(board: &Path, task: &str, node_id: &str) -> Result<Snapshot> 
             "RUNNER_LOG_UNAVAILABLE: No cached runner log is available",
         ));
     }
-    let uid = Journal::open(store)?
-        .state()?
+    let state = Journal::open(store)?.state()?;
+    let uid = state
         .project_uids
         .get(alias)
-        .cloned()
         .ok_or_else(|| invalid("Runner log project is not registered"))?;
-    let path = cache_path(store, node_id, &uid, task)?;
+    let task = super::sync::task_uid(&state, uid, task);
+    let path = cache_path(store, node_id, uid, &task)?;
     let limit = settings(store)?
         .log_tail_bytes
         .saturating_mul(6)
@@ -256,7 +272,7 @@ pub fn cached_tail(board: &Path, task: &str, node_id: &str) -> Result<Snapshot> 
     }
     let snapshot: Snapshot =
         serde_json::from_slice(&bytes).map_err(|_| invalid("Invalid runner log cache"))?;
-    if snapshot.node_id != node_id || snapshot.project != uid || snapshot.task != task {
+    if snapshot.node_id != node_id || snapshot.project != *uid || snapshot.task != task {
         return Err(invalid("Runner log cache identity does not match"));
     }
     validate_snapshot(store, &snapshot)?;
@@ -381,8 +397,8 @@ pub fn local_tail(board: &Path, task: &str) -> Result<Snapshot> {
         }
         text.drain(..start);
     }
-    let project = journal
-        .state()?
+    let state = journal.state()?;
+    let project = state
         .project_uids
         .get(alias)
         .cloned()
@@ -391,8 +407,8 @@ pub fn local_tail(board: &Path, task: &str) -> Result<Snapshot> {
         text,
         at_ms: chrono::Utc::now().timestamp_millis().max(0) as u64,
         node_id: journal.node.node_id,
+        task: super::sync::task_uid(&state, &project, task),
         project,
-        task: task.into(),
         generation: run.generation,
     };
     validate_snapshot(store, &snapshot)?;
@@ -490,6 +506,10 @@ mod tests {
             cached_tail(&board, &task, &snapshot.node_id).unwrap(),
             snapshot
         );
+        assert_ne!(snapshot.task, task);
+        let mut wrong = snapshot.clone();
+        wrong.task = task;
+        assert!(cache_snapshot(store, &wrong).is_err());
         let mut old = snapshot;
         old.generation = old.generation.saturating_sub(1);
         assert!(validate_snapshot(store, &old).is_err());

@@ -441,7 +441,6 @@ async fn put_log(
         if snapshot.node_id != id || snapshot.project != uid || snapshot.task != task {
             return Err(invalid("NODE_AUTH_FAILED: Runner log identity differs"));
         }
-        crate::core::runner_log::validate_snapshot(&root, &snapshot)?;
         crate::core::runner_log::cache_snapshot(&root, &snapshot)
     })
     .await
@@ -463,6 +462,8 @@ async fn get_log(
             .find(|(_, u)| u == &uid)
             .map(|(a, _)| a)
             .ok_or_else(|| invalid("Unknown project UID"))?;
+        let state = journal.state()?;
+        let task = crate::core::runner_log::resolve_task(&state, &uid, &task)?;
         let board = root.join("projects").join(alias);
         let run = crate::core::runner_log::latest_run(&board, &task)?;
         if run.node_id == journal.node.node_id {
