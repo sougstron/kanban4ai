@@ -431,6 +431,23 @@ fn independent_fields_drafts_and_dotted_settings_preserve_local_state() {
             .join("projects/demo/.kanban/threads/TASK-001.yaml"),
     );
     assert_eq!(thread["messages"][0]["draft"], "two");
+
+    let mut answer = op(
+        "c",
+        3,
+        7,
+        "message",
+        "b:3",
+        json!({"task_id":"TASK-001","draft":null,"answer":"sent"}),
+    );
+    answer.store = journal.node.store_id.clone();
+    journal.apply_remote(&[answer], 0).unwrap();
+    let thread = replicated_thread(
+        &dir.path()
+            .join("projects/demo/.kanban/threads/TASK-001.yaml"),
+    );
+    assert_eq!(thread["messages"][0]["answer"], "sent");
+    assert!(thread["messages"][0].get("draft").is_none());
 }
 
 #[test]

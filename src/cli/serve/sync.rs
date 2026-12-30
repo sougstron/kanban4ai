@@ -231,7 +231,8 @@ impl ServerLink {
                         p.last_seen = Some(chrono::Utc::now());
                         p.bye = None;
                     })?;
-                    link.status("ONLINE", "", reply.head)?;
+                    // A probe or log upload must not clear a failed sync.
+                    // The pull records ONLINE after applying the page.
                     return Ok((link, reply));
                 }
                 Ok(_) => last = invalid("SYNC_NOT_A_SERVER: another node answered"),
@@ -775,7 +776,8 @@ pub(super) fn start(root: &Path) -> Running {
                     // long-poll mode) reconnects at once: no gap without updates.
                     Ok(())=>{reported=None;continue;}
                     Err(e)=>{let text=e.to_string();if reported.as_ref()!=Some(&text){eprintln!("sync server: {text}");reported=Some(text.clone());}
-                        let _=atomic_write_text_raw(&root.join("sync/server-status.json"),&json!({"code":"NODE_UNREACHABLE","message":text}).to_string());}
+                        let code=if text.contains("NODE_UNREACHABLE"){"NODE_UNREACHABLE"}else{"SYNC_ERROR"};
+                        let _=atomic_write_text_raw(&root.join("sync/server-status.json"),&json!({"code":code,"message":text}).to_string());}
                 }
                 tokio::select!{_=kicks.changed()=>(),_=writes.changed()=>(),_=tokio::time::sleep(Duration::from_secs(config.interval))=>()}
             }
@@ -1072,6 +1074,19 @@ mod tests {
         let (running, base) = http(server.path()).await;
         let mut link = connect(client.path(), server.path(), &base).await;
         link.cycle(true).await.unwrap();
+        link.status("SYNC_ERROR", "rejected push", 0).unwrap();
+        server_nodes(client.path()).await.unwrap();
+        let server_code = || {
+            super::super::settings::board_peers(client.path())
+                .unwrap()
+                .into_iter()
+                .find(|peer| peer.role == crate::core::sync::NodeRole::Server)
+                .unwrap()
+                .code
+        };
+        assert_eq!(server_code(), "SYNC_ERROR");
+        link.cycle(true).await.unwrap();
+        assert_eq!(server_code(), "ONLINE");
         running.abort();
         let _ = running.await;
         let local = ProjectStore::at(client.path()).get(&p.id).unwrap().unwrap();

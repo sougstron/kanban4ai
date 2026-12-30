@@ -1203,6 +1203,13 @@ fn project_files(
                 .expect("message map")
                 .entry("updated_at")
                 .or_insert(Value::String(timestamp(&hlc)));
+            // Clearing a draft removes the serialized field. Its journal
+            // tombstone must remain in state, but Message expects omission.
+            if let Some(fields) = value.as_object_mut()
+                && fields.get("draft").is_some_and(Value::is_null)
+            {
+                fields.remove("draft");
+            }
             desired.messages.push(
                 serde_json::from_value::<Message>(value).map_err(|e| invalid(&e.to_string()))?,
             );
