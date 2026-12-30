@@ -377,6 +377,36 @@ fn deleting_projection_or_index_rebuilds_the_same_state() {
 }
 
 #[test]
+fn large_tail_record_does_not_rewind_the_next_operation() {
+    let dir = tempfile::tempdir().unwrap();
+    let storage = board(dir.path());
+    let path = storage.tasks_dir.join("todo/TASK-001.md");
+    atomic_write_text(&path, &task("initial")).unwrap();
+    let journal = Journal::open(dir.path()).unwrap();
+    let node = &journal.node.node_id;
+    let mut task = storage.load_task("TASK-001").unwrap().unwrap();
+    task.title = "x".repeat(80_000);
+    storage.save_task(&task).unwrap();
+    let segment = active_segment(dir.path(), node);
+    let seq = |path: &Path| {
+        let text = fs::read_to_string(path).unwrap();
+        let record: Value = serde_json::from_str(text.lines().last().unwrap()).unwrap();
+        record["op"]
+            .as_str()
+            .unwrap()
+            .rsplit(':')
+            .next()
+            .unwrap()
+            .parse::<u64>()
+            .unwrap()
+    };
+    let before = seq(&segment);
+    task.title = "next".into();
+    storage.save_task(&task).unwrap();
+    assert_eq!(seq(&active_segment(dir.path(), node)), before + 1);
+}
+
+#[test]
 fn segments_roll_and_ahead_drains_when_the_hole_closes() {
     let dir = tempfile::tempdir().unwrap();
     limits(dir.path(), 400);
